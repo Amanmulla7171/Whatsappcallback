@@ -617,3 +617,67 @@ test('Unified system control plane: /api/system/health, /api/system/upload, /api
   assert.equal(checkCfg.PROVIDER_MODE, 'cloud_api');
   assert.equal(checkCfg.WA_PHONE_NUMBER_ID, '1234567890');
 });
+
+test('JSON dashboard auth flow (/api/auth/check, /api/auth/login, /api/auth/logout) protects QR & routes', async t => {
+  const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'cb-gw-auth-'));
+  const config = loadConfig({
+    PORT: '0',
+    PROVIDER_MODE: 'baileys',
+    JOURNAL_DIR: tmpDir,
+    DASHBOARD_PASSWORD: 'simple123',
+  });
+  const journal = new RecoveryJournal(tmpDir);
+  const settingsStore = new SettingsStore(tmpDir, config);
+  const metrics = createMetrics();
+  const { sender } = createMockSender(false);
+  const server = createHttpServer(config, sender, journal, metrics, settingsStore);
+  const baseUrl = await startServer(server);
+
+  t.after(() => {
+    server.close();
+    fs.rmSync(tmpDir, { recursive: true, force: true });
+  });
+
+  // Unauthenticated check & /api/qr are blocked
+  const check0 = await fetch(`${baseUrl}/api/auth/check`);
+  assert.equal(check0.status, 401);
+  const qr0 = await fetch(`${baseUrl}/api/qr`);
+  assert.equal(qr0.status, 401);
+
+  // Wrong password fails cleanly
+  const badLogin = await fetch(`${baseUrl}/api/auth/login`, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ password: 'wrong' }),
+  });
+  assert.equal(badLogin.status, 401);
+
+  // Valid password sets session cookie
+  const goodLogin = await fetch(`${baseUrl}/api/auth/login`, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ password: 'simple123' }),
+  });
+  assert.equal(goodLogin.status, 200);
+  const rawCookie = goodLogin.headers.get('set-cookie') || '';
+  const cookiePair = rawCookie.split(';')[0] || '';
+  assert.match(cookiePair, /^cb_wa_auth_session=/);
+
+  // Authenticated check & /api/qr succeed with cookie
+  const check1 = await fetch(`${baseUrl}/api/auth/check`, { headers: { Cookie: cookiePair } });
+  assert.equal(check1.status, 200);
+  const checkJson = (await check1.json()) as { authenticated: boolean; passwordRequired: boolean };
+  assert.equal(checkJson.authenticated, true);
+  assert.equal(checkJson.passwordRequired, true);
+
+  const qr1 = await fetch(`${baseUrl}/api/qr`, { headers: { Cookie: cookiePair } });
+  assert.equal(qr1.status, 200);
+
+  // Logout clears cookie
+  const logoutRes = await fetch(`${baseUrl}/api/auth/logout`, {
+    method: 'POST',
+    headers: { Cookie: cookiePair },
+  });
+  assert.equal(logoutRes.status, 200);
+  assert.match(logoutRes.headers.get('set-cookie') || '', /Max-Age=0/);
+});

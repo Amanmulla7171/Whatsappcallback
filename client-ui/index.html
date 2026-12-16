@@ -7,7 +7,35 @@
   <link rel="stylesheet" href="./styles.css" />
 </head>
 <body>
-  <div class="app-shell">
+  <!-- Single-Password Login Gate (shown first when DASHBOARD_PASSWORD is set) -->
+  <div id="loginGate" class="login-gate hidden">
+    <form id="loginForm" class="login-card">
+      <div class="login-head">
+        <div class="brand-mark">CB</div>
+        <div>
+          <h1>Dispatch Confirmation Portal</h1>
+          <p class="subtitle">Enter dashboard password to unlock console</p>
+        </div>
+      </div>
+
+      <label for="loginPasswordInput">Dashboard Password</label>
+      <input
+        id="loginPasswordInput"
+        type="password"
+        autocomplete="current-password"
+        placeholder="Enter password..."
+        required
+      />
+
+      <div id="loginError" class="login-error hidden"></div>
+
+      <button id="loginSubmitBtn" class="btn btn-green btn-full" type="submit">
+        Unlock Dashboard
+      </button>
+    </form>
+  </div>
+
+  <div id="appShell" class="app-shell hidden">
     <!-- Top Header -->
     <header class="topbar">
       <div class="brand">
@@ -29,6 +57,7 @@
         </div>
         <button id="refreshAllBtn" class="btn btn-ghost" type="button">Refresh Live Data</button>
         <button id="openConnModalBtn" class="btn btn-primary" type="button">Connection Settings</button>
+        <button id="lockPortalBtn" class="btn btn-ghost hidden" type="button" title="Lock dashboard session">Lock</button>
       </div>
     </header>
 

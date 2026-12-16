@@ -65,7 +65,7 @@ services:
     networks:
       - cb_automation_net
     ports:
-      - "${GATEWAY_PORT:-3000}:3000"
+      - "127.0.0.1:${GATEWAY_PORT:-3000}:3000"
     healthcheck:
       test: ["CMD", "node", "-e", "fetch('http://127.0.0.1:3000/health/live').then(r => process.exit(r.ok ? 0 : 1)).catch(() => process.exit(1))"]
       interval: 15s
@@ -77,7 +77,7 @@ services:
   # 3. n8n Workflow Engine (auto-imports Postgres cred + CB-01..CB-05)
   # =========================================================================
   n8n:
-    image: docker.n8n.io/n8nio/n8n:latest
+    image: n8nio/n8n:2.49.9
     container_name: ${COMPOSE_PROJECT_NAME:-cb-automation}-n8n
     restart: unless-stopped
     entrypoint: ["sh", "/seed/n8n-entrypoint.sh"]
@@ -106,7 +106,7 @@ services:
     networks:
       - cb_automation_net
     ports:
-      - "${N8N_PORT:-5678}:5678"
+      - "127.0.0.1:${N8N_PORT:-5678}:5678"
     depends_on:
       postgres:
         condition: service_healthy

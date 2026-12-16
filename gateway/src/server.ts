@@ -84,6 +84,9 @@ export function createHttpServer(
       'Access-Control-Allow-Origin',
       typeof origin === 'string' && origin.trim() ? origin : '*'
     );
+    if (typeof origin === 'string' && origin.trim()) {
+      res.setHeader('Access-Control-Allow-Credentials', 'true');
+    }
     res.setHeader('Access-Control-Allow-Methods', 'GET, POST, PUT, DELETE, OPTIONS');
     res.setHeader('Access-Control-Allow-Headers', 'Content-Type, X-API-Key, Authorization');
     res.setHeader('Vary', 'Origin');
@@ -448,6 +451,63 @@ export function createHttpServer(
 
     // 7. Unified System Control Plane Proxy & Health Routes (/api/system/*)
     if (await handleSystemRoutes(req, res, url, method, config, sender, journal, settingsStore)) {
+      return;
+    }
+
+    // 7b. JSON Auth Endpoints for Client Portal UI & Nginx auth_request
+    if (method === 'GET' && url.pathname === '/api/auth/check') {
+      const passwordRequired = config.DASHBOARD_PASSWORD.trim().length > 0;
+      const authenticated = isDashboardAuthenticated(req, config.DASHBOARD_PASSWORD);
+      sendJson(res, authenticated ? 200 : 401, {
+        ok: authenticated,
+        authenticated,
+        passwordRequired,
+      });
+      return;
+    }
+
+    if (method === 'POST' && url.pathname === '/api/auth/login') {
+      const passwordRequired = config.DASHBOARD_PASSWORD.trim().length > 0;
+      if (!passwordRequired) {
+        sendJson(res, 200, { ok: true, authenticated: true, passwordRequired: false });
+        return;
+      }
+
+      try {
+        const body = await readJsonBody(req);
+        const password = typeof body.password === 'string' ? body.password : '';
+        if (password === config.DASHBOARD_PASSWORD) {
+          res.writeHead(200, {
+            'Content-Type': 'application/json',
+            'Set-Cookie': createAuthCookieHeader(config.DASHBOARD_PASSWORD),
+          });
+          res.end(JSON.stringify({ ok: true, authenticated: true, passwordRequired: true }));
+          return;
+        }
+        sendJson(res, 401, {
+          ok: false,
+          authenticated: false,
+          passwordRequired: true,
+          error: 'Incorrect password.',
+        });
+      } catch {
+        sendJson(res, 400, { ok: false, authenticated: false, error: 'Invalid JSON request body.' });
+      }
+      return;
+    }
+
+    if (method === 'POST' && url.pathname === '/api/auth/logout') {
+      res.writeHead(200, {
+        'Content-Type': 'application/json',
+        'Set-Cookie': createLogoutCookieHeader(),
+      });
+      res.end(
+        JSON.stringify({
+          ok: true,
+          authenticated: false,
+          passwordRequired: config.DASHBOARD_PASSWORD.trim().length > 0,
+        })
+      );
       return;
     }
 

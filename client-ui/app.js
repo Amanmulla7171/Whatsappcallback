@@ -883,7 +883,7 @@
   if (!waQrTimer) {
     waQrTimer = setInterval(() => {
       const panel = document.getElementById('tab-whatsapp');
-      if (panel && panel.classList.contains('active')) {
+      if (panel && panel.classList.contains('active') && !appShell.classList.contains('hidden')) {
         refreshWhatsAppSignupState();
       }
     }, 4500);
@@ -896,11 +896,95 @@
     refreshLiveDashboard();
   });
 
-  // Initial load
-  document.getElementById('uploadTenantInput').value = state.config.tenantSlug;
-  document.getElementById('repTenantSlug').value = state.config.tenantSlug;
-  document.getElementById('openGatewayLink').href = state.config.gatewayUrl;
-  renderTemplatePreview();
-  checkGatewayStatus();
-  refreshLiveDashboard();
+  // ---------- Built-in Single-Password Gate ----------
+  const loginGate = document.getElementById('loginGate');
+  const appShell = document.getElementById('appShell');
+  const loginForm = document.getElementById('loginForm');
+  const loginPasswordInput = document.getElementById('loginPasswordInput');
+  const loginError = document.getElementById('loginError');
+  const loginSubmitBtn = document.getElementById('loginSubmitBtn');
+  const lockPortalBtn = document.getElementById('lockPortalBtn');
+
+  function showLoginGate(errMsg = '') {
+    appShell.classList.add('hidden');
+    loginGate.classList.remove('hidden');
+    if (errMsg) {
+      loginError.textContent = errMsg;
+      loginError.classList.remove('hidden');
+    } else {
+      loginError.classList.add('hidden');
+      loginError.textContent = '';
+    }
+    setTimeout(() => loginPasswordInput && loginPasswordInput.focus(), 50);
+  }
+
+  function unlockDashboardUi(passwordRequired) {
+    loginGate.classList.add('hidden');
+    appShell.classList.remove('hidden');
+    lockPortalBtn.classList.toggle('hidden', !passwordRequired);
+    document.getElementById('uploadTenantInput').value = state.config.tenantSlug;
+    document.getElementById('repTenantSlug').value = state.config.tenantSlug;
+    document.getElementById('openGatewayLink').href = state.config.gatewayUrl;
+    renderTemplatePreview();
+    checkGatewayStatus();
+    refreshLiveDashboard();
+  }
+
+  async function initPortalSession() {
+    try {
+      const res = await fetch(`${state.config.gatewayUrl}/api/auth/check`, {
+        credentials: 'include'
+      });
+      const data = await res.json().catch(() => ({}));
+      if (res.ok && data.authenticated) {
+        unlockDashboardUi(Boolean(data.passwordRequired));
+        return;
+      }
+      showLoginGate();
+    } catch {
+      showLoginGate('Gateway unreachable right now. Enter password or wait a few seconds and retry.');
+    }
+  }
+
+  loginForm.addEventListener('submit', async e => {
+    e.preventDefault();
+    const password = loginPasswordInput.value;
+    loginSubmitBtn.disabled = true;
+    loginSubmitBtn.textContent = 'Checking...';
+    loginError.classList.add('hidden');
+
+    try {
+      const res = await fetch(`${state.config.gatewayUrl}/api/auth/login`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        credentials: 'include',
+        body: JSON.stringify({ password })
+      });
+      const data = await res.json().catch(() => ({}));
+      if (res.ok && data.authenticated) {
+        loginPasswordInput.value = '';
+        unlockDashboardUi(Boolean(data.passwordRequired));
+      } else {
+        showLoginGate(data.error || 'Incorrect password.');
+        loginPasswordInput.select();
+      }
+    } catch (err) {
+      showLoginGate(`Could not reach gateway: ${err.message}`);
+    } finally {
+      loginSubmitBtn.disabled = false;
+      loginSubmitBtn.textContent = 'Unlock Dashboard';
+    }
+  });
+
+  lockPortalBtn.addEventListener('click', async () => {
+    try {
+      await fetch(`${state.config.gatewayUrl}/api/auth/logout`, {
+        method: 'POST',
+        credentials: 'include'
+      });
+    } catch {}
+    showLoginGate();
+  });
+
+  initPortalSession();
 })();
