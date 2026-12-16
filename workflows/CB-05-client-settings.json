@@ -1,0 +1,120 @@
+{
+  "name": "CB-05: Client Settings & Customizations API",
+  "nodes": [
+    {
+      "parameters": {
+        "httpMethod": "POST",
+        "path": "cb-client-settings",
+        "responseMode": "responseNode",
+        "options": {}
+      },
+      "id": "cb05-webhook-01",
+      "name": "Webhook: Client Settings",
+      "type": "n8n-nodes-base.webhook",
+      "typeVersion": 2.1,
+      "position": [-640, 320],
+      "webhookId": "a1b2c3d4-5e6f-4789-9abc-def012345678"
+    },
+    {
+      "parameters": {
+        "jsCode": "const body = $json.body || {};\nconst action = String(body.action || 'get').trim().toLowerCase();\nlet supportWa = String(body.support_whatsapp_no || '').replace(/\\D/g, '');\nif (supportWa.length === 11 && supportWa.startsWith('0')) supportWa = supportWa.slice(1);\nif (supportWa.length === 10 && /^[6-9]/.test(supportWa)) supportWa = `91${supportWa}`;\n\nreturn [{\n  json: {\n    action: action === 'save' ? 'save' : 'get',\n    tenant_slug: String(body.tenant_slug || 'default-client').trim() || 'default-client',\n    support_whatsapp_no: supportWa || null,\n    report_email_to: body.report_email_to !== undefined ? String(body.report_email_to || '').trim() : null,\n    exclude_by_hand: body.exclude_by_hand !== undefined ? Boolean(body.exclude_by_hand) : null,\n    send_report_whatsapp: body.send_report_whatsapp !== undefined ? Boolean(body.send_report_whatsapp) : null,\n    send_report_email: body.send_report_email !== undefined ? Boolean(body.send_report_email) : null,\n    custom_followup_template: body.custom_followup_template !== undefined ? String(body.custom_followup_template || '') : null\n  }\n}];"
+      },
+      "id": "cb05-code-norm",
+      "name": "Code: Normalize Settings Payload",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [-400, 320]
+    },
+    {
+      "parameters": {
+        "conditions": {
+          "options": { "caseSensitive": true, "leftValue": "", "typeValidation": "strict", "version": 2 },
+          "conditions": [
+            {
+              "id": "cb05-is-save",
+              "leftValue": "={{ $json.action }}",
+              "rightValue": "save",
+              "operator": { "type": "string", "operation": "equals" }
+            }
+          ],
+          "combinator": "and"
+        },
+        "options": {}
+      },
+      "id": "cb05-if-save",
+      "name": "IF: Save Action?",
+      "type": "n8n-nodes-base.if",
+      "typeVersion": 2.2,
+      "position": [-176, 320]
+    },
+    {
+      "parameters": {
+        "operation": "executeQuery",
+        "query": "UPDATE cb_tenants\nSET\n  support_whatsapp_no = COALESCE(NULLIF($2, ''), support_whatsapp_no),\n  report_email_to = CASE WHEN $3::text IS NOT NULL THEN NULLIF($3, '') ELSE report_email_to END,\n  exclude_by_hand = COALESCE($4::boolean, exclude_by_hand),\n  send_report_whatsapp = COALESCE($5::boolean, send_report_whatsapp),\n  send_report_email = COALESCE($6::boolean, send_report_email),\n  custom_followup_template = CASE WHEN $7::text IS NOT NULL THEN NULLIF($7, '') ELSE custom_followup_template END,\n  updated_at = NOW()\nWHERE tenant_slug = $1\nRETURNING\n  id AS tenant_id,\n  tenant_slug,\n  support_whatsapp_no,\n  report_email_to,\n  exclude_by_hand,\n  send_report_whatsapp,\n  send_report_email,\n  custom_followup_template,\n  updated_at;",
+        "options": {
+          "queryReplacement": "={{ [$json.tenant_slug, $json.support_whatsapp_no, $json.report_email_to, $json.exclude_by_hand, $json.send_report_whatsapp, $json.send_report_email, $json.custom_followup_template] }}"
+        }
+      },
+      "id": "cb05-pg-save",
+      "name": "Postgres: Save Tenant Customizations",
+      "type": "n8n-nodes-base.postgres",
+      "typeVersion": 2.5,
+      "position": [64, 224],
+      "alwaysOutputData": true,
+      "credentials": { "postgres": { "id": "IB6g1iiCDs7UdgL4", "name": "Postgres account 2" } }
+    },
+    {
+      "parameters": {
+        "operation": "executeQuery",
+        "query": "SELECT\n  id AS tenant_id,\n  tenant_slug,\n  support_whatsapp_no,\n  report_email_to,\n  COALESCE(exclude_by_hand, TRUE) AS exclude_by_hand,\n  COALESCE(send_report_whatsapp, TRUE) AS send_report_whatsapp,\n  COALESCE(send_report_email, FALSE) AS send_report_email,\n  custom_followup_template,\n  updated_at\nFROM cb_tenants\nWHERE tenant_slug = $1\nLIMIT 1;",
+        "options": {
+          "queryReplacement": "={{ [$json.tenant_slug] }}"
+        }
+      },
+      "id": "cb05-pg-get",
+      "name": "Postgres: Load Tenant Customizations",
+      "type": "n8n-nodes-base.postgres",
+      "typeVersion": 2.5,
+      "position": [64, 432],
+      "alwaysOutputData": true,
+      "credentials": { "postgres": { "id": "IB6g1iiCDs7UdgL4", "name": "Postgres account 2" } }
+    },
+    {
+      "parameters": {
+        "respondWith": "json",
+        "responseBody": "={{ $json.tenant_id ? { ok: true, settings: $json } : { ok: false, error: 'Tenant not found' } }}",
+        "options": { "responseCode": "={{ $json.tenant_id ? 200 : 404 }}" }
+      },
+      "id": "cb05-respond",
+      "name": "Respond Settings JSON",
+      "type": "n8n-nodes-base.respondToWebhook",
+      "typeVersion": 1.1,
+      "position": [320, 320]
+    }
+  ],
+  "pinData": {},
+  "connections": {
+    "Webhook: Client Settings": {
+      "main": [[{ "node": "Code: Normalize Settings Payload", "type": "main", "index": 0 }]]
+    },
+    "Code: Normalize Settings Payload": {
+      "main": [[{ "node": "IF: Save Action?", "type": "main", "index": 0 }]]
+    },
+    "IF: Save Action?": {
+      "main": [
+        [{ "node": "Postgres: Save Tenant Customizations", "type": "main", "index": 0 }],
+        [{ "node": "Postgres: Load Tenant Customizations", "type": "main", "index": 0 }]
+      ]
+    },
+    "Postgres: Save Tenant Customizations": {
+      "main": [[{ "node": "Respond Settings JSON", "type": "main", "index": 0 }]]
+    },
+    "Postgres: Load Tenant Customizations": {
+      "main": [[{ "node": "Respond Settings JSON", "type": "main", "index": 0 }]]
+    }
+  },
+  "active": true,
+  "settings": { "executionOrder": "v1", "binaryMode": "separate", "availableInMCP": false },
+  "id": "cb05ClientSettings01",
+  "tags": []
+}

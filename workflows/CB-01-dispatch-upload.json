@@ -1,0 +1,744 @@
+{
+  "name": "CB-01: Audited Dispatch Upload (1 Consolidated Message Per Vendor)",
+  "nodes": [
+    {
+      "parameters": {
+        "httpMethod": "POST",
+        "path": "cb-dispatch-upload",
+        "responseMode": "responseNode",
+        "options": {}
+      },
+      "id": "83d89ec8-44bd-440b-96bc-6c9854408b9e",
+      "name": "Webhook: Upload Excel1",
+      "type": "n8n-nodes-base.webhook",
+      "typeVersion": 2.1,
+      "position": [
+        -4608,
+        896
+      ],
+      "webhookId": "989c29b9-3918-48bc-8854-8c242b9d5b00"
+    },
+    {
+      "parameters": {
+        "jsCode": "// Pure-JS SHA-256 (no Node 'crypto' builtin required in n8n task runner)\nfunction sha256Hex(bytes) {\n  const K = new Uint32Array([\n    0x428a2f98,0x71374491,0xb5c0fbcf,0xe9b5dba5,0x3956c25b,0x59f111f1,0x923f82a4,0xab1c5ed5,\n    0xd807aa98,0x12835b01,0x243185be,0x550c7dc3,0x72be5d74,0x80deb1fe,0x9bdc06a7,0xc19bf174,\n    0xe49b69c1,0xefbe4786,0x0fc19dc6,0x240ca1cc,0x2de92c6f,0x4a7484aa,0x5cb0a9dc,0x76f988da,\n    0x983e5152,0xa831c66d,0xb00327c8,0xbf597fc7,0xc6e00bf3,0xd5a79147,0x06ca6351,0x14292967,\n    0x27b70a85,0x2e1b2138,0x4d2c6dfc,0x53380d13,0x650a7354,0x766a0abb,0x81c2c92e,0x92722c85,\n    0xa2bfe8a1,0xa81a664b,0xc24b8b70,0xc76c51a3,0xd192e819,0xd6990624,0xf40e3585,0x106aa070,\n    0x19a4c116,0x1e376c08,0x2748774c,0x34b0bcb5,0x391c0cb3,0x4ed8aa4a,0x5b9cca4f,0x682e6ff3,\n    0x748f82ee,0x78a5636f,0x84c87814,0x8cc70208,0x90befffa,0xa4506ceb,0xbef9a3f7,0xc67178f2\n  ]);\n  const rotr = (n, x) => (x >>> n) | (x << (32 - n));\n  const len = bytes.length;\n  const bitLen = len * 8;\n  const paddedLen = Math.ceil((len + 9) / 64) * 64;\n  const padded = new Uint8Array(paddedLen);\n  padded.set(bytes);\n  padded[len] = 0x80;\n  const view = new DataView(padded.buffer);\n  view.setUint32(paddedLen - 8, Math.floor(bitLen / 0x100000000), false);\n  view.setUint32(paddedLen - 4, bitLen >>> 0, false);\n\n  let h0=0x6a09e667,h1=0xbb67ae85,h2=0x3c6ef372,h3=0xa54ff53a,h4=0x510e527f,h5=0x9b05688c,h6=0x1f83d9ab,h7=0x5be0cd19;\n  const w = new Uint32Array(64);\n  for (let offset = 0; offset < paddedLen; offset += 64) {\n    for (let i = 0; i < 16; i++) w[i] = view.getUint32(offset + i * 4, false);\n    for (let i = 16; i < 64; i++) {\n      const s0 = rotr(7, w[i-15]) ^ rotr(18, w[i-15]) ^ (w[i-15] >>> 3);\n      const s1 = rotr(17, w[i-2]) ^ rotr(19, w[i-2]) ^ (w[i-2] >>> 10);\n      w[i] = (w[i-16] + s0 + w[i-7] + s1) >>> 0;\n    }\n    let a=h0,b=h1,c=h2,d=h3,e=h4,f=h5,g=h6,h=h7;\n    for (let i = 0; i < 64; i++) {\n      const S1 = rotr(6,e) ^ rotr(11,e) ^ rotr(25,e);\n      const ch = (e & f) ^ (~e & g);\n      const temp1 = (h + S1 + ch + K[i] + w[i]) >>> 0;\n      const S0 = rotr(2,a) ^ rotr(13,a) ^ rotr(22,a);\n      const maj = (a & b) ^ (a & c) ^ (b & c);\n      const temp2 = (S0 + maj) >>> 0;\n      h=g; g=f; f=e; e=(d+temp1)>>>0; d=c; c=b; b=a; a=(temp1+temp2)>>>0;\n    }\n    h0=(h0+a)>>>0; h1=(h1+b)>>>0; h2=(h2+c)>>>0; h3=(h3+d)>>>0;\n    h4=(h4+e)>>>0; h5=(h5+f)>>>0; h6=(h6+g)>>>0; h7=(h7+h)>>>0;\n  }\n  return [h0,h1,h2,h3,h4,h5,h6,h7].map((x) => x.toString(16).padStart(8, '0')).join('');\n}\n\nconst item = $input.first();\nconst binKey = Object.keys(item.binary || {})[0];\n\nif (!binKey) {\n  return [{\n    json: {\n      hasFile: false,\n      error: 'Missing Excel/CSV file in multipart upload (expected field: file).'\n    }\n  }];\n}\n\nconst bin = item.binary[binKey];\nlet buf;\nif (this.helpers && typeof this.helpers.getBinaryDataBuffer === 'function') {\n  buf = await this.helpers.getBinaryDataBuffer(0, binKey);\n} else if (bin.data) {\n  buf = Buffer.from(bin.data, 'base64');\n} else {\n  buf = Buffer.alloc(0);\n}\n\nif (!buf || buf.length === 0) {\n  return [{\n    json: {\n      hasFile: false,\n      error: 'Uploaded file is empty or unreadable.'\n    }\n  }];\n}\n\nconst fileName = String(bin.fileName || 'dispatch_upload.xlsx');\nconst ext = fileName.includes('.') ? fileName.split('.').pop().toLowerCase() : '';\nconst isZip = buf.length >= 4 && buf[0] === 0x50 && buf[1] === 0x4b;\nconst hasNul = buf.subarray(0, Math.min(buf.length, 4096)).includes(0);\n\nif (ext === 'xls') {\n  return [{\n    json: {\n      hasFile: false,\n      error: 'Legacy .xls binary workbooks are not supported. Please Save As .xlsx or .csv and upload again.'\n    }\n  }];\n}\n\nlet fileType = '';\nif (isZip) {\n  fileType = 'xlsx';\n} else if (ext === 'csv' && !hasNul) {\n  fileType = 'csv';\n} else if (ext === 'xlsx' && !isZip) {\n  return [{\n    json: {\n      hasFile: false,\n      error: 'Invalid .xlsx file (corrupted or password-protected workbook). Please upload an unencrypted .xlsx or .csv file.'\n    }\n  }];\n} else {\n  return [{\n    json: {\n      hasFile: false,\n      error: 'Unsupported file format. Please upload a valid .xlsx Excel workbook or .csv file.'\n    }\n  }];\n}\n\nconst fileHash = sha256Hex(new Uint8Array(buf));\n\nreturn [{\n  json: {\n    hasFile: true,\n    binaryKey: binKey,\n    fileName,\n    fileType,\n    fileHash,\n    tenantSlug: String(item.json?.body?.tenant_slug || 'default-client').trim() || 'default-client'\n  },\n  binary: item.binary\n}];"
+      },
+      "id": "2427a0e7-713b-47bf-9f3a-e29a187a48ec",
+      "name": "Code: Inspect File & SHA-256",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        -4384,
+        896
+      ]
+    },
+    {
+      "parameters": {
+        "conditions": {
+          "options": {
+            "caseSensitive": true,
+            "leftValue": "",
+            "typeValidation": "strict",
+            "version": 2
+          },
+          "conditions": [
+            {
+              "id": "cb01a-has-file",
+              "leftValue": "={{ $json.hasFile }}",
+              "rightValue": true,
+              "operator": {
+                "type": "boolean",
+                "operation": "equals"
+              }
+            }
+          ],
+          "combinator": "and"
+        },
+        "options": {}
+      },
+      "id": "517170db-96d5-4b4a-9d81-bb9e01509290",
+      "name": "IF: File Present?",
+      "type": "n8n-nodes-base.if",
+      "typeVersion": 2.2,
+      "position": [
+        -4160,
+        896
+      ]
+    },
+    {
+      "parameters": {
+        "respondWith": "json",
+        "responseBody": "={{ { status: 'BAD_REQUEST', error: $json.error } }}",
+        "options": {
+          "responseCode": 400
+        }
+      },
+      "id": "6350821f-5bc0-489a-8755-b65cfd2edc9d",
+      "name": "Respond 400 Missing File",
+      "type": "n8n-nodes-base.respondToWebhook",
+      "typeVersion": 1.1,
+      "position": [
+        -3936,
+        1072
+      ]
+    },
+    {
+      "parameters": {
+        "operation": "executeQuery",
+        "query": "SELECT u.id AS existing_upload_id, u.created_at\nFROM cb_uploads u\nJOIN cb_tenants t ON t.id = u.tenant_id\nWHERE t.tenant_slug = $1 AND u.file_sha256 = $2\nLIMIT 1;",
+        "options": {
+          "queryReplacement": "={{ [$json.tenantSlug, $json.fileHash] }}"
+        }
+      },
+      "id": "ec124b93-048f-42c6-9482-49115909d80f",
+      "name": "Postgres: Check Duplicate Hash1",
+      "type": "n8n-nodes-base.postgres",
+      "typeVersion": 2.5,
+      "position": [
+        -3936,
+        816
+      ],
+      "alwaysOutputData": true,
+      "credentials": {
+        "postgres": {
+          "id": "IB6g1iiCDs7UdgL4",
+          "name": "Postgres account 2"
+        }
+      }
+    },
+    {
+      "parameters": {
+        "conditions": {
+          "options": {
+            "caseSensitive": true,
+            "leftValue": "",
+            "typeValidation": "strict",
+            "version": 2
+          },
+          "conditions": [
+            {
+              "id": "cb01a-cond-new",
+              "leftValue": "={{ Boolean($json.existing_upload_id) }}",
+              "rightValue": false,
+              "operator": {
+                "type": "boolean",
+                "operation": "equals"
+              }
+            }
+          ],
+          "combinator": "and"
+        },
+        "options": {}
+      },
+      "id": "a375b15c-56e1-4b93-8ed5-08b3e84ada1b",
+      "name": "IF: Is New File?1",
+      "type": "n8n-nodes-base.if",
+      "typeVersion": 2.2,
+      "position": [
+        -3728,
+        816
+      ]
+    },
+    {
+      "parameters": {
+        "respondWith": "json",
+        "responseBody": "={{ { status: 'DUPLICATE_REJECTED', existing_upload_id: $json.existing_upload_id, uploaded_at: $json.created_at } }}",
+        "options": {
+          "responseCode": 409
+        }
+      },
+      "id": "3cdffb0d-c4ff-4912-9236-5d95b2afeaa3",
+      "name": "Respond 409 Duplicate1",
+      "type": "n8n-nodes-base.respondToWebhook",
+      "typeVersion": 1.1,
+      "position": [
+        -3504,
+        976
+      ]
+    },
+    {
+      "parameters": {
+        "jsCode": "const src = $('Code: Inspect File & SHA-256').first();\nreturn [{ json: src.json, binary: src.binary }];"
+      },
+      "id": "ed0128ed-fef3-4c1b-9446-a1d7aaa85ec8",
+      "name": "Code: Restore Binary Context",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        -3504,
+        752
+      ]
+    },
+    {
+      "parameters": {
+        "operation": "xlsx",
+        "binaryPropertyName": "={{ $json.binaryKey }}",
+        "options": {}
+      },
+      "id": "7fd571d5-0c47-45bb-b80f-7e8cb87a4265",
+      "name": "Extract From XLSX1",
+      "type": "n8n-nodes-base.extractFromFile",
+      "typeVersion": 1,
+      "position": [
+        -3200,
+        620
+      ],
+      "onError": "continueErrorOutput",
+      "alwaysOutputData": true
+    },
+    {
+      "parameters": {
+        "operation": "executeQuery",
+        "query": "SELECT\n  t.id AS tenant_id,\n  t.exclude_by_hand,\n  COALESCE(\n    jsonb_object_agg(UPPER(TRIM(fm.rmf_code)), fm.whatsapp_no)\n      FILTER (WHERE fm.rmf_code IS NOT NULL AND fm.whatsapp_no IS NOT NULL AND fm.whatsapp_no <> ''),\n    '{}'::jsonb\n  ) AS phone_map\nFROM cb_tenants t\nLEFT JOIN cb_franchisee_master fm ON fm.tenant_id = t.id\nWHERE t.tenant_slug = $1\nGROUP BY t.id, t.exclude_by_hand;",
+        "options": {
+          "queryReplacement": "={{ [$('Code: Inspect File & SHA-256').first().json.tenantSlug] }}"
+        }
+      },
+      "id": "350ea51f-7e37-428c-a38d-37589d4794a4",
+      "name": "Postgres: Load Tenant & Master Phones1",
+      "type": "n8n-nodes-base.postgres",
+      "typeVersion": 2.5,
+      "position": [
+        -3056,
+        752
+      ],
+      "executeOnce": true,
+      "alwaysOutputData": true,
+      "credentials": {
+        "postgres": {
+          "id": "IB6g1iiCDs7UdgL4",
+          "name": "Postgres account 2"
+        }
+      }
+    },
+    {
+      "parameters": {
+        "conditions": {
+          "options": {
+            "caseSensitive": true,
+            "leftValue": "",
+            "typeValidation": "strict",
+            "version": 2
+          },
+          "conditions": [
+            {
+              "id": "cb01a-tenant-ok",
+              "leftValue": "={{ Boolean($json.tenant_id) }}",
+              "rightValue": true,
+              "operator": {
+                "type": "boolean",
+                "operation": "equals"
+              }
+            }
+          ],
+          "combinator": "and"
+        },
+        "options": {}
+      },
+      "id": "b14a79d1-8c9d-4c22-8f7a-9c52b346aa01",
+      "name": "IF: Tenant Found?",
+      "type": "n8n-nodes-base.if",
+      "typeVersion": 2.2,
+      "position": [
+        -2940,
+        752
+      ]
+    },
+    {
+      "parameters": {
+        "respondWith": "json",
+        "responseBody": "={{ { status: 'TENANT_NOT_FOUND', tenant_slug: $('Code: Inspect File & SHA-256').first().json.tenantSlug, error: 'No matching tenant in cb_tenants.' } }}",
+        "options": {
+          "responseCode": 404
+        }
+      },
+      "id": "b14a79d1-8c9d-4c22-8f7a-9c52b346aa02",
+      "name": "Respond 404 Tenant Not Found",
+      "type": "n8n-nodes-base.respondToWebhook",
+      "typeVersion": 1.1,
+      "position": [
+        -2720,
+        960
+      ]
+    },
+    {
+      "parameters": {
+        "jsCode": "const meta = $('Code: Inspect File & SHA-256').first().json;\nconst cfg = $('Postgres: Load Tenant & Master Phones1').first().json;\nconst phoneMap = cfg.phone_map || {};\nconst excludeByHand = cfg.exclude_by_hand !== false;\nconst extracted = $('Code: Collect Extracted Rows').all().map((i) => i.json);\n\nfunction normalizeRowKeys(raw) {\n  const norm = {};\n  for (const [k, v] of Object.entries(raw || {})) {\n    norm[String(k).trim().toLowerCase()] = v;\n  }\n  return norm;\n}\n\nfunction rowFingerprint(str) {\n  let h1 = 0xdeadbeef >>> 0;\n  let h2 = 0x41c6ce57 >>> 0;\n  for (let i = 0; i < str.length; i++) {\n    const ch = str.charCodeAt(i);\n    h1 = Math.imul(h1 ^ ch, 2654435761) >>> 0;\n    h2 = Math.imul(h2 ^ ch, 1597334677) >>> 0;\n  }\n  h1 = (Math.imul(h1 ^ (h1 >>> 16), 2246822507) ^ Math.imul(h2 ^ (h2 >>> 13), 3266489909)) >>> 0;\n  h2 = (Math.imul(h2 ^ (h2 >>> 16), 2246822507) ^ Math.imul(h1 ^ (h1 >>> 13), 3266489909)) >>> 0;\n  return `${h1.toString(16).padStart(8, '0')}${h2.toString(16).padStart(8, '0')}`;\n}\n\nfunction pick(norm, aliases) {\n  for (const a of aliases) {\n    if (norm[a] !== undefined && norm[a] !== null && String(norm[a]).trim() !== '') {\n      return norm[a];\n    }\n  }\n  return '';\n}\n\nfunction parseNum(val) {\n  if (typeof val === 'number') return Number.isFinite(val) ? val : 0;\n  const cleaned = String(val || '').replace(/[^0-9.-]/g, '');\n  const n = Number(cleaned);\n  return Number.isFinite(n) ? n : 0;\n}\n\nfunction formatValidYmd(y, m, d) {\n  if (y < 1990 || y > 2100 || m < 1 || m > 12 || d < 1 || d > 31) return null;\n  const dt = new Date(Date.UTC(y, m - 1, d));\n  if (dt.getUTCFullYear() !== y || dt.getUTCMonth() !== m - 1 || dt.getUTCDate() !== d) return null;\n  return `${y}-${String(m).padStart(2, '0')}-${String(d).padStart(2, '0')}`;\n}\n\nconst MONTHS = {\n  jan:1,feb:2,mar:3,apr:4,may:5,jun:6,jul:7,aug:8,sep:9,sept:9,oct:10,nov:11,dec:12\n};\n\nfunction parseDateToISO(val) {\n  if (val === null || val === undefined || val === '') return null;\n  if (typeof val === 'number' && val > 25000 && val < 80000) {\n    const utcDays = Math.floor(val - 25569);\n    return new Date(utcDays * 86400 * 1000).toISOString().slice(0, 10);\n  }\n  const s = String(val).trim();\n  if (/^\\d{5}$/.test(s)) {\n    const num = Number(s);\n    if (num > 25000 && num < 80000) {\n      return new Date(Math.floor(num - 25569) * 86400 * 1000).toISOString().slice(0, 10);\n    }\n  }\n  // DD-MM-YYYY or DD/MM/YYYY (falls back to MM/DD/YYYY if middle > 12)\n  let m = s.match(/^(\\d{1,2})[-/.](\\d{1,2})[-/.](\\d{4})$/);\n  if (m) {\n    const p1 = Number(m[1]), p2 = Number(m[2]), y = Number(m[3]);\n    return p2 > 12 ? formatValidYmd(y, p1, p2) : formatValidYmd(y, p2, p1);\n  }\n  // YYYY-MM-DD\n  m = s.match(/^(\\d{4})[-/.](\\d{1,2})[-/.](\\d{1,2})$/);\n  if (m) return formatValidYmd(Number(m[1]), Number(m[2]), Number(m[3]));\n  // DD-Mon-YYYY or DD Mon YYYY (timezone-independent UTC parsing)\n  m = s.match(/^(\\d{1,2})[-\\s]([A-Za-z]{3,4})[-\\s,]+(\\d{4})$/);\n  if (m && MONTHS[m[2].toLowerCase()]) {\n    return formatValidYmd(Number(m[3]), MONTHS[m[2].toLowerCase()], Number(m[1]));\n  }\n  // ISO timestamp string\n  if (/^\\d{4}-\\d{2}-\\d{2}T/.test(s)) {\n    const d = new Date(s);\n    if (!isNaN(d.getTime())) return d.toISOString().slice(0, 10);\n  }\n  return null;\n}\n\nfunction cleanPhone(p) {\n  let d = String(p || '').replace(/\\D/g, '');\n  if (d.length === 11 && d.startsWith('0')) d = d.slice(1);\n  if (d.length === 10 && /^[6-9]/.test(d)) return `91${d}`;\n  if (d.length >= 11 && d.length <= 15 && !d.startsWith('0') && !/^0+$/.test(d)) return d;\n  return '';\n}\n\nconst warnings = [];\nconst missingPhoneVendors = new Set();\nconst vendorMap = new Map();\nconst masterUpserts = new Map();\nconst itemRecords = [];\nconst seenBizKeys = new Map();\nlet skippedRows = 0;\n\nextracted.forEach((rawRow, idx) => {\n  const excelRowNo = idx + 2;\n  const norm = normalizeRowKeys(rawRow);\n\n  const rawName = String(pick(norm, ['franchisee name', 'vendor name', 'party name'])).trim();\n  if (!rawName) {\n    skippedRows++;\n    return;\n  }\n\n  const rmfMatch = rawName.match(/\\((RMF[^)]+)\\)/i);\n  const explicitRmf = String(pick(norm, ['rmf code', 'vendor code'])).trim().toUpperCase();\n  const enterpriseName = rawName.replace(/\\s*\\(RMF[^)]+\\)/i, '').trim() || rawName;\n  const slugFallback =\n    'VND_' +\n    enterpriseName\n      .toUpperCase()\n      .replace(/[^A-Z0-9]+/g, '_')\n      .replace(/^_|_$/g, '')\n      .slice(0, 24);\n  const rmfCode = explicitRmf || (rmfMatch ? rmfMatch[1].toUpperCase().trim() : slugFallback);\n\n  const deliveryMode = String(pick(norm, ['delivery mode', 'mode'])).trim();\n  if (excludeByHand && /by\\s*hand/i.test(deliveryMode)) {\n    skippedRows++;\n    warnings.push(`Row ${excelRowNo} (${enterpriseName}): Skipped 'By Hand' delivery.`);\n    return;\n  }\n\n  const dispatchNo = String(pick(norm, ['dispatch doc no.', 'dispatch doc no', 'docket no', 'lr no', 'awb'])).trim();\n  if (!dispatchNo || /xyz/i.test(dispatchNo)) {\n    skippedRows++;\n    warnings.push(`Row ${excelRowNo} (${enterpriseName}): Skipped dummy/missing Dispatch Doc No '${dispatchNo}'.`);\n    return;\n  }\n\n  const rawDate = pick(norm, ['date', 'billing date', 'invoice date']);\n  const billingDate = parseDateToISO(rawDate);\n  if (!billingDate) {\n    skippedRows++;\n    warnings.push(`Row ${excelRowNo} (${enterpriseName}): Invalid Date '${rawDate}'.`);\n    return;\n  }\n\n  const sheetPhone = cleanPhone(pick(norm, ['franchisee number', 'whatsapp no', 'mobile', 'phone']));\n  const whatsappNo = sheetPhone || cleanPhone(phoneMap[rmfCode]);\n\n  if (sheetPhone && !rmfCode.startsWith('VND_')) {\n    masterUpserts.set(rmfCode, {\n      rmf_code: rmfCode,\n      enterprise_name: enterpriseName,\n      whatsapp_no: sheetPhone\n    });\n  }\n\n  const qty = parseNum(pick(norm, ['qty', 'quantity']));\n  const totalAmount = parseNum(pick(norm, ['total', 'total amount', 'amount']));\n  const productName = String(pick(norm, ['product name', 'item name', 'description']) || 'Material').trim();\n  const invoiceNo = String(pick(norm, ['invoice no.', 'invoice no', 'bill no'])).trim();\n  const courierName = String(pick(norm, ['courier name', 'transporter']) || 'Courier').trim();\n\n  // Business-key deduplication across re-exports (no fileHash or row index dependency)\n  const bizKey = `${rmfCode}|${billingDate}|${invoiceNo}|${dispatchNo}|${productName}|${qty}|${totalAmount}`;\n  const occ = (seenBizKeys.get(bizKey) || 0) + 1;\n  seenBizKeys.set(bizKey, occ);\n  const rowHash = rowFingerprint(`${bizKey}#${occ}`);\n\n  const vendorGroupKey = `VGRP|${rmfCode}|${billingDate}`;\n\n  if (!vendorMap.has(vendorGroupKey)) {\n    vendorMap.set(vendorGroupKey, {\n      group_key: vendorGroupKey,\n      rmf_code: rmfCode,\n      enterprise_name: enterpriseName,\n      whatsapp_no: whatsappNo,\n      billing_date: billingDate,\n      dispatch_set: new Set(),\n      invoice_set: new Set(),\n      courier_set: new Set(),\n      delivery_mode: deliveryMode || 'By Courier',\n      product_lines: [],\n      item_count: 0,\n      total_amount: 0\n    });\n  }\n\n  const g = vendorMap.get(vendorGroupKey);\n  if (!g.whatsapp_no && whatsappNo) g.whatsapp_no = whatsappNo;\n  if (dispatchNo) g.dispatch_set.add(dispatchNo);\n  if (invoiceNo) g.invoice_set.add(invoiceNo);\n  if (courierName) g.courier_set.add(courierName);\n  g.product_lines.push(`${qty > 0 ? qty + ' x ' : ''}${productName}`);\n  g.item_count += 1;\n  g.total_amount = Number((g.total_amount + totalAmount).toFixed(2));\n\n  itemRecords.push({\n    group_key: vendorGroupKey,\n    row_hash: rowHash,\n    excel_row_no: excelRowNo,\n    sr_no: String(pick(norm, ['sr. no.', 'sr no', 's.no']) || ''),\n    billing_date: billingDate,\n    invoice_no: invoiceNo,\n    product_name: productName,\n    qty,\n    total_amount: totalAmount,\n    dispatch_no: dispatchNo,\n    franchisee_location: String(pick(norm, ['franchisee location', 'location', 'city']) || ''),\n    delivery_mode: deliveryMode || 'By Courier',\n    courier_name: courierName,\n    admin_remark: String(pick(norm, ['admin remark', 'remark']) || ''),\n    raw_row_json: Object.fromEntries(Object.entries(rawRow || {}).filter(([, v]) => v !== null && v !== undefined && String(v).trim() !== ''))\n  });\n});\n\nconst vendorGroups = Array.from(vendorMap.values()).map((g) => {\n  if (!g.whatsapp_no) {\n    missingPhoneVendors.add(`${g.enterprise_name} (${g.rmf_code})`);\n  }\n  return {\n    group_key: g.group_key,\n    rmf_code: g.rmf_code,\n    enterprise_name: g.enterprise_name,\n    whatsapp_no: g.whatsapp_no,\n    billing_date: g.billing_date,\n    dispatch_nos: Array.from(g.dispatch_set).join(', '),\n    invoice_nos: Array.from(g.invoice_set).join(', '),\n    courier_names: Array.from(g.courier_set).join(', '),\n    delivery_mode: g.delivery_mode,\n    product_summary:\n      g.product_lines.slice(0, 6).map((p) => `• ${p}`).join('\\n') +\n      (g.product_lines.length > 6 ? `\\n• +${g.product_lines.length - 6} more items` : ''),\n    item_count: g.item_count,\n    total_amount: g.total_amount\n  };\n});\n\nfor (const mp of missingPhoneVendors) {\n  warnings.unshift(`MISSING_PHONE: ${mp} has no phone in sheet or cb_franchisee_master.`);\n}\n\nreturn [{\n  json: {\n    gatesPassed: vendorGroups.length > 0,\n    tenantId: cfg.tenant_id,\n    fileName: meta.fileName,\n    fileHash: meta.fileHash,\n    totalRows: extracted.length,\n    groupedVendors: vendorGroups.length,\n    validItemRows: itemRecords.length,\n    missingPhoneCount: missingPhoneVendors.size,\n    skippedRows,\n    warnings,\n    masterUpsertsJson: JSON.stringify(Array.from(masterUpserts.values())),\n    groupsJson: JSON.stringify(vendorGroups),\n    itemsJson: JSON.stringify(itemRecords)\n  }\n}];"
+      },
+      "id": "345c2a2a-503e-4e17-a158-8d7762eb99d0",
+      "name": "Code: Audited Validator & Vendor Consolidator",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        -2720,
+        752
+      ]
+    },
+    {
+      "parameters": {
+        "conditions": {
+          "options": {
+            "caseSensitive": true,
+            "leftValue": "",
+            "typeValidation": "strict",
+            "version": 2
+          },
+          "conditions": [
+            {
+              "id": "cb01a-cond-valid",
+              "leftValue": "={{ $json.gatesPassed }}",
+              "rightValue": true,
+              "operator": {
+                "type": "boolean",
+                "operation": "equals"
+              }
+            }
+          ],
+          "combinator": "and"
+        },
+        "options": {}
+      },
+      "id": "a58909c5-68ca-4943-802d-0c8cf7a4497b",
+      "name": "IF: Has Valid Vendors?1",
+      "type": "n8n-nodes-base.if",
+      "typeVersion": 2.2,
+      "position": [
+        -2512,
+        752
+      ]
+    },
+    {
+      "parameters": {
+        "respondWith": "json",
+        "responseBody": "={{ { status: 'VALIDATION_FAILED', totalRows: $json.totalRows, skippedRows: $json.skippedRows, warnings: $json.warnings } }}",
+        "options": {
+          "responseCode": 422
+        }
+      },
+      "id": "324315f3-03b5-45ba-aeb7-a35b7e48936b",
+      "name": "Respond 422 Validation Failed",
+      "type": "n8n-nodes-base.respondToWebhook",
+      "typeVersion": 1.1,
+      "position": [
+        -2304,
+        928
+      ]
+    },
+    {
+      "parameters": {
+        "operation": "executeQuery",
+        "query": "WITH learn_phones AS (\n  INSERT INTO cb_franchisee_master (tenant_id, rmf_code, enterprise_name, whatsapp_no)\n  SELECT\n    $1::uuid, m.rmf_code, m.enterprise_name, m.whatsapp_no\n  FROM jsonb_to_recordset(COALESCE(NULLIF($8, '')::jsonb, '[]'::jsonb)) AS m(\n    rmf_code text, enterprise_name text, whatsapp_no text\n  )\n  ON CONFLICT (tenant_id, rmf_code) DO UPDATE SET\n    whatsapp_no = COALESCE(NULLIF(EXCLUDED.whatsapp_no, ''), cb_franchisee_master.whatsapp_no),\n    enterprise_name = COALESCE(NULLIF(EXCLUDED.enterprise_name, ''), cb_franchisee_master.enterprise_name),\n    updated_at = NOW()\n),\nins_upload AS (\n  INSERT INTO cb_uploads (\n    tenant_id, file_name, file_sha256, total_rows, grouped_vendors, skipped_rows, status, warnings_json\n  )\n  VALUES (\n    $1::uuid, $2, $3, $4::int, $5::int, $6::int, 'COMMITTED', COALESCE(NULLIF($7, '')::jsonb, '[]'::jsonb)\n  )\n  RETURNING id AS upload_id, tenant_id\n),\nins_groups AS (\n  INSERT INTO cb_vendor_groups (\n    tenant_id, upload_id, group_key, rmf_code, enterprise_name, whatsapp_no, billing_date,\n    dispatch_nos, invoice_nos, courier_names, delivery_mode, product_summary, item_count, total_amount\n  )\n  SELECT\n    iu.tenant_id, iu.upload_id, g.group_key, g.rmf_code, g.enterprise_name, NULLIF(g.whatsapp_no, ''),\n    g.billing_date::date, g.dispatch_nos, g.invoice_nos, g.courier_names, g.delivery_mode,\n    g.product_summary, g.item_count, COALESCE(g.total_amount, 0)\n  FROM ins_upload iu\n  CROSS JOIN jsonb_to_recordset(COALESCE(NULLIF($9, '')::jsonb, '[]'::jsonb)) AS g(\n    group_key text, rmf_code text, enterprise_name text, whatsapp_no text, billing_date text,\n    dispatch_nos text, invoice_nos text, courier_names text, delivery_mode text,\n    product_summary text, item_count int, total_amount numeric\n  )\n  ON CONFLICT (tenant_id, group_key) DO UPDATE SET\n    upload_id = EXCLUDED.upload_id,\n    whatsapp_no = COALESCE(EXCLUDED.whatsapp_no, cb_vendor_groups.whatsapp_no),\n    updated_at = NOW()\n  RETURNING id AS group_id, tenant_id, upload_id, group_key\n)\nSELECT group_id, tenant_id, upload_id, group_key FROM ins_groups;",
+        "options": {
+          "queryReplacement": "={{ [$json.tenantId, $json.fileName, $json.fileHash, $json.totalRows, $json.groupedVendors, $json.skippedRows, JSON.stringify($json.warnings || []), $json.masterUpsertsJson, $json.groupsJson] }}"
+        }
+      },
+      "id": "392347f7-0569-453a-a852-688a86e52050",
+      "name": "Postgres: Upsert Master, Upload & Vendor Groups",
+      "type": "n8n-nodes-base.postgres",
+      "typeVersion": 2.5,
+      "position": [
+        -2304,
+        688
+      ],
+      "credentials": {
+        "postgres": {
+          "id": "IB6g1iiCDs7UdgL4",
+          "name": "Postgres account 2"
+        }
+      }
+    },
+    {
+      "parameters": {
+        "jsCode": "const insertedGroups = $input.all().map((i) => i.json);\nconst valNode = $('Code: Audited Validator & Vendor Consolidator').first().json;\nconst allItems = JSON.parse(valNode.itemsJson || '[]');\n\nconst groupIdByKey = {};\nfor (const g of insertedGroups) {\n  groupIdByKey[g.group_key] = g.group_id;\n}\n\nconst enrichedItems = allItems\n  .filter((r) => Boolean(groupIdByKey[r.group_key]))\n  .map((r) => ({\n    ...r,\n    group_id: groupIdByKey[r.group_key]\n  }));\n\nreturn [{\n  json: {\n    tenant_id: insertedGroups[0]?.tenant_id || valNode.tenantId,\n    upload_id: insertedGroups[0]?.upload_id,\n    group_ids: insertedGroups.map((g) => g.group_id),\n    enrichedItemsJson: JSON.stringify(enrichedItems)\n  }\n}];"
+      },
+      "id": "02192337-9d36-4600-8d79-b4655b2cc72d",
+      "name": "Code: Collapse to 1 Batch & Attach Group IDs",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        -2080,
+        688
+      ]
+    },
+    {
+      "parameters": {
+        "operation": "executeQuery",
+        "query": "WITH ins AS (\n  INSERT INTO cb_dispatch_items (\n    tenant_id, group_id, upload_id, row_hash, excel_row_no, sr_no, billing_date,\n    invoice_no, product_name, qty, total_amount, dispatch_doc_no, franchisee_location,\n    delivery_mode, courier_name, admin_remark, raw_row_json\n  )\n  SELECT\n    $1::uuid, r.group_id::uuid, $2::uuid, r.row_hash, r.excel_row_no, r.sr_no, r.billing_date::date,\n    r.invoice_no, r.product_name, COALESCE(r.qty, 0), COALESCE(r.total_amount, 0), r.dispatch_no,\n    r.franchisee_location, r.delivery_mode, r.courier_name, r.admin_remark, COALESCE(r.raw_row_json, '{}'::jsonb)\n  FROM jsonb_to_recordset(COALESCE(NULLIF($3, '')::jsonb, '[]'::jsonb)) AS r(\n    group_id text, row_hash text, excel_row_no int, sr_no text, billing_date text,\n    invoice_no text, product_name text, qty numeric, total_amount numeric, dispatch_no text,\n    franchisee_location text, delivery_mode text, courier_name text, admin_remark text, raw_row_json jsonb\n  )\n  ON CONFLICT (tenant_id, row_hash) DO NOTHING\n  RETURNING id, group_id\n),\nnewly_added_groups AS (\n  SELECT group_id, COUNT(*) AS new_items FROM ins GROUP BY group_id\n),\nrecalc AS (\n  SELECT\n    di.group_id,\n    COUNT(*)::int AS item_count,\n    COALESCE(SUM(di.total_amount), 0) AS total_amount,\n    COALESCE(STRING_AGG(DISTINCT NULLIF(di.dispatch_doc_no, ''), ', '), '') AS dispatch_nos,\n    COALESCE(STRING_AGG(DISTINCT NULLIF(di.invoice_no, ''), ', '), '') AS invoice_nos,\n    COALESCE(STRING_AGG(DISTINCT NULLIF(di.courier_name, ''), ', '), '') AS courier_names\n  FROM cb_dispatch_items di\n  WHERE di.group_id = ANY($4::uuid[])\n  GROUP BY di.group_id\n),\nupd_groups AS (\n  UPDATE cb_vendor_groups g\n  SET\n    item_count = rc.item_count,\n    total_amount = rc.total_amount,\n    dispatch_nos = rc.dispatch_nos,\n    invoice_nos = rc.invoice_nos,\n    courier_names = rc.courier_names,\n    status = CASE WHEN COALESCE(na.new_items, 0) > 0 AND g.status IN ('YES', 'NO_REPLY') THEN 'PENDING' ELSE g.status END,\n    followup_stage = CASE WHEN COALESCE(na.new_items, 0) > 0 AND g.status IN ('YES', 'NO_REPLY') THEN 'UPLOADED' ELSE g.followup_stage END,\n    updated_at = NOW()\n  FROM recalc rc\n  LEFT JOIN newly_added_groups na ON na.group_id = rc.group_id\n  WHERE g.id = rc.group_id\n  RETURNING g.id\n)\nSELECT\n  (SELECT COUNT(*)::int FROM ins) AS newly_inserted_items,\n  (SELECT COUNT(*)::int FROM upd_groups) AS updated_groups;",
+        "options": {
+          "queryReplacement": "={{ [$json.tenant_id, $json.upload_id, $json.enrichedItemsJson, $json.group_ids] }}"
+        }
+      },
+      "id": "17ee8e9f-c566-4c84-bf25-4bf6c9234351",
+      "name": "Postgres: Bulk Insert All Child Items Once",
+      "type": "n8n-nodes-base.postgres",
+      "typeVersion": 2.5,
+      "position": [
+        -1840,
+        688
+      ],
+      "alwaysOutputData": true,
+      "credentials": {
+        "postgres": {
+          "id": "IB6g1iiCDs7UdgL4",
+          "name": "Postgres account 2"
+        }
+      }
+    },
+    {
+      "parameters": {
+        "jsCode": "const v = $('Code: Audited Validator & Vendor Consolidator').first().json;\nconst batch = $('Code: Collapse to 1 Batch & Attach Group IDs').first().json;\nconst dbRes = $input.first().json || {};\nreturn [{\n  json: {\n    status: 'COMMITTED',\n    upload_id: batch.upload_id,\n    vendor_group_ids: batch.group_ids,\n    summary: {\n      totalExcelRows: v.totalRows,\n      consolidatedVendorsToMessage: v.groupedVendors,\n      validItemRowsInFile: v.validItemRows,\n      newlyInsertedItems: Number(dbRes.newly_inserted_items ?? v.validItemRows),\n      deduplicatedSkippedItems: Math.max(0, Number(v.validItemRows || 0) - Number(dbRes.newly_inserted_items ?? v.validItemRows)),\n      skippedRows: v.skippedRows,\n      missingPhoneVendors: v.missingPhoneCount\n    },\n    warnings: v.warnings\n  }\n}];"
+      },
+      "id": "17e479b8-8326-4e24-b07f-51a18a8d044e",
+      "name": "Code: Build Clean Single Response",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        -1616,
+        688
+      ]
+    },
+    {
+      "parameters": {
+        "respondWith": "json",
+        "responseBody": "={{ $json }}",
+        "options": {
+          "responseCode": 200
+        }
+      },
+      "id": "8c9065d4-ce72-4a9e-9980-df12ef863e6f",
+      "name": "Respond 200 Committed1",
+      "type": "n8n-nodes-base.respondToWebhook",
+      "typeVersion": 1.1,
+      "position": [
+        -1392,
+        688
+      ]
+    },
+    {
+      "parameters": {
+        "conditions": {
+          "options": {
+            "caseSensitive": true,
+            "leftValue": "",
+            "typeValidation": "strict",
+            "version": 2
+          },
+          "conditions": [
+            {
+              "id": "cb01a-is-csv",
+              "leftValue": "={{ $json.fileType }}",
+              "rightValue": "csv",
+              "operator": {
+                "type": "string",
+                "operation": "equals"
+              }
+            }
+          ],
+          "combinator": "and"
+        },
+        "options": {}
+      },
+      "id": "b14a79d1-8c9d-4c22-8f7a-9c52b346ab01",
+      "name": "IF: Is CSV File?",
+      "type": "n8n-nodes-base.if",
+      "typeVersion": 2.2,
+      "position": [
+        -3360,
+        752
+      ]
+    },
+    {
+      "parameters": {
+        "jsCode": "const src = $input.first();\nconst binKey = src.json.binaryKey || Object.keys(src.binary || {})[0];\nlet buf;\nif (this.helpers && typeof this.helpers.getBinaryDataBuffer === 'function') {\n  buf = await this.helpers.getBinaryDataBuffer(0, binKey);\n} else if (src.binary?.[binKey]?.data) {\n  buf = Buffer.from(src.binary[binKey].data, 'base64');\n} else {\n  buf = Buffer.alloc(0);\n}\n\nconst text = buf.toString('utf8').replace(/^\\uFEFF/, '');\nconst firstLine = text.split(/\\r?\\n/)[0] || '';\nconst commaCount = (firstLine.match(/,/g) || []).length;\nconst semiCount = (firstLine.match(/;/g) || []).length;\nconst delim = semiCount > commaCount ? ';' : ',';\n\nfunction parseCsv(input, sep) {\n  const rows = [];\n  let row = [];\n  let cell = '';\n  let inQuotes = false;\n  for (let i = 0; i < input.length; i++) {\n    const ch = input[i];\n    if (inQuotes) {\n      if (ch === '\"') {\n        if (input[i + 1] === '\"') {\n          cell += '\"';\n          i++;\n        } else {\n          inQuotes = false;\n        }\n      } else {\n        cell += ch;\n      }\n    } else if (ch === '\"') {\n      inQuotes = true;\n    } else if (ch === sep) {\n      row.push(cell);\n      cell = '';\n    } else if (ch === '\\r') {\n      if (input[i + 1] === '\\n') i++;\n      row.push(cell);\n      rows.push(row);\n      row = [];\n      cell = '';\n    } else if (ch === '\\n') {\n      row.push(cell);\n      rows.push(row);\n      row = [];\n      cell = '';\n    } else {\n      cell += ch;\n    }\n  }\n  if (cell.length > 0 || row.length > 0) {\n    row.push(cell);\n    rows.push(row);\n  }\n  return rows.filter(r => r.some(c => String(c || '').trim() !== ''));\n}\n\nconst table = parseCsv(text, delim);\nif (table.length < 2) {\n  return [{ json: {} }];\n}\nconst headers = table[0].map(h => String(h || '').trim());\nconst out = [];\nfor (let r = 1; r < table.length; r++) {\n  const obj = {};\n  for (let c = 0; c < headers.length; c++) {\n    if (headers[c]) obj[headers[c]] = table[r][c] ?? '';\n  }\n  out.push({ json: obj });\n}\nreturn out.length > 0 ? out : [{ json: {} }];"
+      },
+      "id": "b14a79d1-8c9d-4c22-8f7a-9c52b346ab02",
+      "name": "Code: Parse CSV Rows",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        -3200,
+        880
+      ]
+    },
+    {
+      "parameters": {
+        "jsCode": "return $input.all();"
+      },
+      "id": "b14a79d1-8c9d-4c22-8f7a-9c52b346ab03",
+      "name": "Code: Collect Extracted Rows",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        -3020,
+        752
+      ]
+    },
+    {
+      "parameters": {
+        "respondWith": "json",
+        "responseBody": "={{ { status: 'BAD_REQUEST', error: 'Unable to parse .xlsx file. Ensure it is an unencrypted, valid .xlsx workbook or .csv.' } }}",
+        "options": {
+          "responseCode": 400
+        }
+      },
+      "id": "b14a79d1-8c9d-4c22-8f7a-9c52b346ab04",
+      "name": "Respond 400 Invalid Workbook",
+      "type": "n8n-nodes-base.respondToWebhook",
+      "typeVersion": 1.1,
+      "position": [
+        -3020,
+        500
+      ]
+    }
+  ],
+  "pinData": {},
+  "connections": {
+    "Webhook: Upload Excel1": {
+      "main": [
+        [
+          {
+            "node": "Code: Inspect File & SHA-256",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Code: Inspect File & SHA-256": {
+      "main": [
+        [
+          {
+            "node": "IF: File Present?",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "IF: File Present?": {
+      "main": [
+        [
+          {
+            "node": "Postgres: Check Duplicate Hash1",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "Respond 400 Missing File",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Postgres: Check Duplicate Hash1": {
+      "main": [
+        [
+          {
+            "node": "IF: Is New File?1",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "IF: Is New File?1": {
+      "main": [
+        [
+          {
+            "node": "Code: Restore Binary Context",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "Respond 409 Duplicate1",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Code: Restore Binary Context": {
+      "main": [
+        [
+          {
+            "node": "IF: Is CSV File?",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Extract From XLSX1": {
+      "main": [
+        [
+          {
+            "node": "Code: Collect Extracted Rows",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "Respond 400 Invalid Workbook",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Postgres: Load Tenant & Master Phones1": {
+      "main": [
+        [
+          {
+            "node": "IF: Tenant Found?",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "IF: Tenant Found?": {
+      "main": [
+        [
+          {
+            "node": "Code: Audited Validator & Vendor Consolidator",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "Respond 404 Tenant Not Found",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Code: Audited Validator & Vendor Consolidator": {
+      "main": [
+        [
+          {
+            "node": "IF: Has Valid Vendors?1",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "IF: Has Valid Vendors?1": {
+      "main": [
+        [
+          {
+            "node": "Postgres: Upsert Master, Upload & Vendor Groups",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "Respond 422 Validation Failed",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Postgres: Upsert Master, Upload & Vendor Groups": {
+      "main": [
+        [
+          {
+            "node": "Code: Collapse to 1 Batch & Attach Group IDs",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Code: Collapse to 1 Batch & Attach Group IDs": {
+      "main": [
+        [
+          {
+            "node": "Postgres: Bulk Insert All Child Items Once",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Postgres: Bulk Insert All Child Items Once": {
+      "main": [
+        [
+          {
+            "node": "Code: Build Clean Single Response",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Code: Build Clean Single Response": {
+      "main": [
+        [
+          {
+            "node": "Respond 200 Committed1",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "IF: Is CSV File?": {
+      "main": [
+        [
+          {
+            "node": "Code: Parse CSV Rows",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "Extract From XLSX1",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Code: Parse CSV Rows": {
+      "main": [
+        [
+          {
+            "node": "Code: Collect Extracted Rows",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Code: Collect Extracted Rows": {
+      "main": [
+        [
+          {
+            "node": "Postgres: Load Tenant & Master Phones1",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    }
+  },
+  "active": true,
+  "settings": {
+    "executionOrder": "v1",
+    "binaryMode": "separate",
+    "availableInMCP": false
+  },
+  "id": "tCnVyCMyQlBWw7Ym",
+  "tags": []
+}

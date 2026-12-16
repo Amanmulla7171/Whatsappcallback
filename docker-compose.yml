@@ -1,0 +1,156 @@
+services:
+  # =========================================================================
+  # 1. PostgreSQL Database (auto-initialized from ./sql/schema_and_fixes.sql)
+  # =========================================================================
+  postgres:
+    image: postgres:16-alpine
+    container_name: ${COMPOSE_PROJECT_NAME:-cb-automation}-postgres
+    restart: unless-stopped
+    environment:
+      - POSTGRES_DB=${POSTGRES_DB:-dispatch_callback}
+      - POSTGRES_USER=${POSTGRES_USER:-postgres}
+      - POSTGRES_PASSWORD=${POSTGRES_PASSWORD:-cb_postgres_2026}
+      - TZ=${GENERIC_TIMEZONE:-Asia/Kolkata}
+    volumes:
+      - cb_postgres_data:/var/lib/postgresql/data
+      - ./sql/schema_and_fixes.sql:/docker-entrypoint-initdb.d/01-schema.sql:ro
+    networks:
+      - cb_automation_net
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U ${POSTGRES_USER:-postgres} -d ${POSTGRES_DB:-dispatch_callback}"]
+      interval: 10s
+      timeout: 5s
+      retries: 10
+      start_period: 10s
+
+  # =========================================================================
+  # 2. CB WhatsApp Gateway (Baileys QR Session + Unified Control Plane)
+  # =========================================================================
+  whatsapp-gateway:
+    build:
+      context: ./gateway
+      dockerfile: Dockerfile
+    container_name: ${COMPOSE_PROJECT_NAME:-cb-automation}-whatsapp-gateway
+    restart: unless-stopped
+    environment:
+      - NODE_ENV=production
+      - PORT=3000
+      - HOST=0.0.0.0
+      - SESSION_ID=${SESSION_ID:-cb-whatsapp-session}
+      - PROVIDER_MODE=${PROVIDER_MODE:-baileys}
+      - WA_CLOUD_ENABLED=${WA_CLOUD_ENABLED:-false}
+      - WA_GRAPH_VERSION=${WA_GRAPH_VERSION:-v24.0}
+      - WA_PHONE_NUMBER_ID=${WA_PHONE_NUMBER_ID:-}
+      - WA_ACCESS_TOKEN=${WA_ACCESS_TOKEN:-}
+      - WA_VERIFY_TOKEN=${WA_VERIFY_TOKEN:-}
+      - DEFAULT_COUNTRY_CODE=${DEFAULT_COUNTRY_CODE:-91}
+      - N8N_REPLY_WEBHOOK_URL=http://n8n:5678/webhook/cb-whatsapp-reply
+      - N8N_WEBHOOK_SECRET=${N8N_WEBHOOK_SECRET:-}
+      - N8N_MAX_RETRIES=${N8N_MAX_RETRIES:-3}
+      - N8N_RETRY_DELAY_MS=${N8N_RETRY_DELAY_MS:-1000}
+      - N8N_TIMEOUT_MS=${N8N_TIMEOUT_MS:-10000}
+      - OUTBOUND_MIN_DELAY_MS=${OUTBOUND_MIN_DELAY_MS:-1200}
+      - FORWARD_GROUP_MESSAGES=${FORWARD_GROUP_MESSAGES:-false}
+      - ALLOW_OUTGOING_FOR_TESTING=${ALLOW_OUTGOING_FOR_TESTING:-false}
+      - DASHBOARD_PASSWORD=${DASHBOARD_PASSWORD:-}
+      - GATEWAY_API_KEY=${GATEWAY_API_KEY:-}
+      - LOG_LEVEL=${LOG_LEVEL:-info}
+      - AUTH_DIR=/app/data/session
+      - JOURNAL_DIR=/app/data/journal
+    volumes:
+      - cb_whatsapp_session_data:/app/data/session
+      - cb_whatsapp_journal_data:/app/data/journal
+    extra_hosts:
+      - "host.docker.internal:host-gateway"
+    networks:
+      - cb_automation_net
+    ports:
+      - "${GATEWAY_PORT:-3000}:3000"
+    healthcheck:
+      test: ["CMD", "node", "-e", "fetch('http://127.0.0.1:3000/health/live').then(r => process.exit(r.ok ? 0 : 1)).catch(() => process.exit(1))"]
+      interval: 15s
+      timeout: 5s
+      retries: 5
+      start_period: 15s
+
+  # =========================================================================
+  # 3. n8n Workflow Engine (auto-imports Postgres cred + CB-01..CB-05)
+  # =========================================================================
+  n8n:
+    image: docker.n8n.io/n8nio/n8n:latest
+    container_name: ${COMPOSE_PROJECT_NAME:-cb-automation}-n8n
+    restart: unless-stopped
+    entrypoint: ["sh", "/seed/n8n-entrypoint.sh"]
+    environment:
+      - GENERIC_TIMEZONE=${GENERIC_TIMEZONE:-Asia/Kolkata}
+      - TZ=${GENERIC_TIMEZONE:-Asia/Kolkata}
+      - N8N_DEFAULT_BINARY_DATA_MODE=filesystem
+      - N8N_ENCRYPTION_KEY=${N8N_ENCRYPTION_KEY:-cb_automation_n8n_key_2026_change_me}
+      - N8N_BLOCK_ENV_ACCESS_IN_NODE=false
+      - EXECUTIONS_DATA_PRUNE=true
+      - EXECUTIONS_DATA_MAX_AGE=48
+      - EXECUTIONS_DATA_PRUNE_MAX_COUNT=5000
+      - WEBHOOK_URL=${N8N_PUBLIC_URL:-http://localhost:5678}
+      - GATEWAY_API_KEY=${GATEWAY_API_KEY:-}
+      - POSTGRES_HOST=postgres
+      - POSTGRES_PORT=5432
+      - POSTGRES_DB=${POSTGRES_DB:-dispatch_callback}
+      - POSTGRES_USER=${POSTGRES_USER:-postgres}
+      - POSTGRES_PASSWORD=${POSTGRES_PASSWORD:-cb_postgres_2026}
+    extra_hosts:
+      - "host.docker.internal:host-gateway"
+    volumes:
+      - cb_n8n_data:/home/node/.n8n
+      - ./workflows:/seed/workflows:ro
+      - ./seed/n8n-entrypoint.sh:/seed/n8n-entrypoint.sh:ro
+    networks:
+      - cb_automation_net
+    ports:
+      - "${N8N_PORT:-5678}:5678"
+    depends_on:
+      postgres:
+        condition: service_healthy
+      whatsapp-gateway:
+        condition: service_healthy
+    healthcheck:
+      test: ["CMD", "node", "-e", "fetch('http://127.0.0.1:5678/healthz').then(r => process.exit(r.ok ? 0 : 1)).catch(() => process.exit(1))"]
+      interval: 15s
+      timeout: 5s
+      retries: 10
+      start_period: 20s
+
+  # =========================================================================
+  # 4. Client Portal UI (Pure HTML/CSS/JS served via Nginx + Same-Origin Proxy)
+  # =========================================================================
+  client-ui:
+    image: nginx:alpine
+    container_name: ${COMPOSE_PROJECT_NAME:-cb-automation}-client-ui
+    restart: unless-stopped
+    volumes:
+      - ./client-ui:/usr/share/nginx/html:ro
+      - ./nginx/nginx.conf:/etc/nginx/conf.d/default.conf:ro
+    networks:
+      - cb_automation_net
+    ports:
+      - "${CLIENT_UI_PORT:-8080}:80"
+    depends_on:
+      whatsapp-gateway:
+        condition: service_healthy
+      n8n:
+        condition: service_healthy
+    healthcheck:
+      test: ["CMD", "wget", "-qO-", "http://127.0.0.1:80/"]
+      interval: 15s
+      timeout: 5s
+      retries: 5
+      start_period: 5s
+
+volumes:
+  cb_postgres_data:
+  cb_whatsapp_session_data:
+  cb_whatsapp_journal_data:
+  cb_n8n_data:
+
+networks:
+  cb_automation_net:
+    driver: bridge

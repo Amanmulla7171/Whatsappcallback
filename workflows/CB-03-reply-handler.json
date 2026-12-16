@@ -1,0 +1,180 @@
+{
+  "name": "CB-03: Audited 2-Option Reply Handler + Support Escalation",
+  "nodes": [
+    {
+      "parameters": {
+        "httpMethod": "POST",
+        "path": "cb-whatsapp-reply",
+        "responseMode": "responseNode",
+        "options": {}
+      },
+      "id": "345f8de6-a13d-4265-bb41-0fa558b7b89b",
+      "name": "Webhook: WhatsApp Reply1",
+      "type": "n8n-nodes-base.webhook",
+      "typeVersion": 2.1,
+      "position": [-912, 592],
+      "webhookId": "3c36e74c-a943-4322-9ddb-5530a11cc807"
+    },
+    {
+      "parameters": {
+        "conditions": {
+          "options": { "caseSensitive": true, "leftValue": "", "typeValidation": "strict", "version": 2 },
+          "conditions": [
+            {
+              "id": "cb03a-inbound",
+              "leftValue": "={{ Boolean($json.body?.fromMe) }}",
+              "rightValue": false,
+              "operator": { "type": "boolean", "operation": "equals" }
+            }
+          ],
+          "combinator": "and"
+        },
+        "options": {}
+      },
+      "id": "7f3629d6-a404-4a27-9d2e-027b6c5a77b7",
+      "name": "IF: Inbound From Vendor?",
+      "type": "n8n-nodes-base.if",
+      "typeVersion": 2.2,
+      "position": [-688, 592]
+    },
+    {
+      "parameters": {
+        "jsCode": "const body = $json.body || {};\nlet digits = String(body.from || body.chatId || body.phone || '').replace(/\\D/g, '');\nif (digits.length === 11 && digits.startsWith('0')) digits = digits.slice(1);\nconst whatsappNo = digits.length === 10 ? `91${digits}` : digits;\nconst text = String(body.text || body.message || '').trim();\nconst messageId = String(body.messageId || body.id || `in_${Date.now()}`);\nconst tenantSlug = String(body.tenant_slug || 'default-client').trim() || 'default-client';\nconst clean = text.toLowerCase();\n\nlet intent = 'CUSTOM_MESSAGE';\nif (/^(1|yes|y|yes[,\\s]*arrived|arrived|received|ok|haan|ha|mil\\s*gaya)$/i.test(clean)) {\n  intent = 'YES';\n} else if (/^(2|no|n|no[,\\s]*not\\s*arrived|not\\s*arrived|not\\s*received|nahi|nhi)$/i.test(clean)) {\n  intent = 'NO';\n} else if (/^(stop|unsubscribe)$/i.test(clean)) {\n  intent = 'STOP';\n}\n\nreturn [{ json: { whatsappNo, text, messageId, intent, tenantSlug } }];"
+      },
+      "id": "999da89b-aef2-45b9-b9b1-42fbba387a12",
+      "name": "Code: Classify 1 / 2 / Custom Message",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [-464, 480]
+    },
+    {
+      "parameters": {
+        "operation": "executeQuery",
+        "query": "WITH tenant_cfg AS (\n  SELECT id AS tenant_id, support_whatsapp_no\n  FROM cb_tenants\n  WHERE tenant_slug = $5\n  LIMIT 1\n),\ntargets AS (\n  SELECT g.*, tc.support_whatsapp_no\n  FROM cb_vendor_groups g\n  JOIN tenant_cfg tc ON tc.tenant_id = g.tenant_id\n  WHERE REGEXP_REPLACE(COALESCE(g.whatsapp_no, ''), '\\D', '', 'g') = $1\n    AND g.followup_stage IN ('DAY_3_SENT', 'DAY_5_SENT')\n    AND g.status IN ('PENDING', 'NO', 'NO_REPLY')\n),\nopt_out AS (\n  UPDATE cb_franchisee_master fm\n  SET is_opted_out = TRUE, updated_at = NOW()\n  FROM tenant_cfg tc\n  WHERE $2 = 'STOP'\n    AND fm.tenant_id = tc.tenant_id\n    AND REGEXP_REPLACE(COALESCE(fm.whatsapp_no, ''), '\\D', '', 'g') = $1\n),\nupd AS (\n  UPDATE cb_vendor_groups g\n  SET\n    status = CASE\n      WHEN $2 = 'YES' THEN 'YES'\n      WHEN $2 = 'NO' THEN 'NO'\n      ELSE g.status\n    END,\n    last_reply_text = $3,\n    last_replied_at = NOW(),\n    followup1_text = CASE\n      WHEN g.followup_stage = 'DAY_3_SENT' THEN\n        CASE\n          WHEN $2 = 'YES' THEN 'Yes Arrived (' || TO_CHAR(NOW() AT TIME ZONE 'Asia/Kolkata', 'DD-Mon HH12:MI AM') || ')'\n          WHEN $2 = 'NO' THEN 'No, Not Arrived (' || TO_CHAR(NOW() AT TIME ZONE 'Asia/Kolkata', 'DD-Mon HH12:MI AM') || ')'\n          ELSE COALESCE(g.followup1_text, 'Msg: ' || LEFT($3, 80))\n        END\n      ELSE g.followup1_text\n    END,\n    followup2_text = CASE\n      WHEN g.followup_stage = 'DAY_5_SENT' THEN\n        CASE\n          WHEN $2 = 'YES' THEN 'Yes Arrived (' || TO_CHAR(NOW() AT TIME ZONE 'Asia/Kolkata', 'DD-Mon HH12:MI AM') || ')'\n          WHEN $2 = 'NO' THEN 'No, Not Arrived (' || TO_CHAR(NOW() AT TIME ZONE 'Asia/Kolkata', 'DD-Mon HH12:MI AM') || ')'\n          ELSE COALESCE(g.followup2_text, 'Msg: ' || LEFT($3, 80))\n        END\n      ELSE g.followup2_text\n    END,\n    support_notified_at = CASE\n      WHEN $2 = 'CUSTOM_MESSAGE' OR ($2 = 'NO' AND g.followup_stage = 'DAY_5_SENT') THEN NOW()\n      ELSE g.support_notified_at\n    END,\n    support_reason = CASE\n      WHEN $2 = 'CUSTOM_MESSAGE' THEN 'VENDOR_CUSTOM_MSG: ' || LEFT($3, 120)\n      WHEN $2 = 'NO' AND g.followup_stage = 'DAY_5_SENT' THEN 'DAY_5_NOT_ARRIVED'\n      ELSE g.support_reason\n    END,\n    updated_at = NOW()\n  FROM targets tg\n  WHERE g.id = tg.id\n  RETURNING g.*\n),\nins_logs AS (\n  INSERT INTO cb_message_logs (\n    tenant_id, group_id, direction, wa_message_id, whatsapp_no, stage, message_body, parsed_intent, resolved_by\n  )\n  SELECT\n    tc.tenant_id,\n    u.id,\n    'INBOUND',\n    NULLIF($4, ''),\n    $1,\n    COALESCE(u.followup_stage, 'UNMATCHED'),\n    $3,\n    $2,\n    CASE\n      WHEN u.id IS NULL THEN 'UNMATCHED_INBOUND'\n      WHEN $2 IN ('YES', 'NO', 'STOP') THEN 'DETERMINISTIC_2OPT'\n      ELSE 'ESCALATED_TO_SUPPORT'\n    END\n  FROM tenant_cfg tc\n  LEFT JOIN upd u ON TRUE\n),\nsummary AS (\n  SELECT\n    COUNT(*)::int AS matched_batches,\n    MIN(u.id::text) AS group_id,\n    MAX(u.rmf_code) AS rmf_code,\n    MAX(u.enterprise_name) AS enterprise_name,\n    STRING_AGG(DISTINCT NULLIF(u.dispatch_nos, ''), ', ') AS dispatch_nos,\n    STRING_AGG(DISTINCT NULLIF(u.invoice_nos, ''), ', ') AS invoice_nos,\n    STRING_AGG(DISTINCT NULLIF(u.courier_names, ''), ', ') AS courier_names,\n    COALESCE(SUM(u.item_count), 0)::int AS item_count,\n    COALESCE(SUM(u.total_amount), 0) AS total_amount,\n    BOOL_OR(u.followup_stage = 'DAY_5_SENT') AS any_day5_sent,\n    MAX(u.status) AS status\n  FROM upd u\n)\nSELECT\n  s.*,\n  tc.support_whatsapp_no\nFROM tenant_cfg tc\nCROSS JOIN summary s;",
+        "options": {
+          "queryReplacement": "={{ [$json.whatsappNo, $json.intent, $json.text, $json.messageId, $json.tenantSlug] }}"
+        }
+      },
+      "id": "e7b40ffb-6270-4025-ac18-40705dfbb64a",
+      "name": "Postgres: Update Active Vendor Batch",
+      "type": "n8n-nodes-base.postgres",
+      "typeVersion": 2.5,
+      "position": [-256, 480],
+      "alwaysOutputData": true,
+      "credentials": { "postgres": { "id": "IB6g1iiCDs7UdgL4", "name": "Postgres account 2" } }
+    },
+    {
+      "parameters": {
+        "jsCode": "const parsed = $('Code: Classify 1 / 2 / Custom Message').first().json;\nconst db = $input.first().json || {};\nconst supportPhone = String(db.support_whatsapp_no || '').replace(/\\D/g, '');\nconst messages = [];\n\nif (Number(db.matched_batches || 0) > 0 && db.group_id) {\n  if (parsed.intent === 'YES') {\n    messages.push({\n      chatId: `${parsed.whatsappNo}@c.us`,\n      text: `✅ *Thank you!* We have marked your dispatch (${db.dispatch_nos}) as *Arrived*.`\n    });\n  } else if (parsed.intent === 'NO' && !db.any_day5_sent) {\n    messages.push({\n      chatId: `${parsed.whatsappNo}@c.us`,\n      text: `⏳ *Noted.* Dispatch (${db.dispatch_nos}) is marked as *Not Arrived* yet. We will check again on Day +5—or reply *1* anytime once received.`\n    });\n  } else if (parsed.intent === 'NO' && db.any_day5_sent) {\n    messages.push({\n      chatId: `${parsed.whatsappNo}@c.us`,\n      text: `🚨 *Noted.* Since Dispatch (${db.dispatch_nos}) has still not arrived, we have alerted our Support Team to check with ${db.courier_names}.`\n    });\n  } else if (parsed.intent === 'CUSTOM_MESSAGE') {\n    messages.push({\n      chatId: `${parsed.whatsappNo}@c.us`,\n      text: `📩 *Received:* We have shared your message regarding Dispatch (${db.dispatch_nos}) with our Support Team. They will contact you shortly.`\n    });\n  } else if (parsed.intent === 'STOP') {\n    messages.push({\n      chatId: `${parsed.whatsappNo}@c.us`,\n      text: `🔕 You have been opted out of automated dispatch follow-up messages.`\n    });\n  }\n\n  const escalate = parsed.intent === 'CUSTOM_MESSAGE' || (parsed.intent === 'NO' && db.any_day5_sent);\n  if (escalate && supportPhone.length >= 11) {\n    const title = parsed.intent === 'CUSTOM_MESSAGE'\n      ? `🔔 *Support Alert — Vendor Sent Custom Message*`\n      : `🚨 *Support Alert — Material Not Arrived on Day +5*`;\n    messages.push({\n      chatId: `${supportPhone}@c.us`,\n      text: [\n        title,\n        ``,\n        `🏢 *Franchise:* ${db.enterprise_name} (${db.rmf_code})`,\n        `📞 *WhatsApp:* +${parsed.whatsappNo}`,\n        `🚚 *Dispatch Docs:* ${db.dispatch_nos}`,\n        `🧾 *Invoices:* ${db.invoice_nos} (${db.item_count} orders | ₹${Number(db.total_amount || 0).toFixed(2)})`,\n        `🚛 *Courier:* ${db.courier_names}`,\n        `💬 *Vendor Reply:* \"${parsed.text}\"`\n      ].join('\\n')\n    });\n  }\n} else if (parsed.text && (parsed.intent === 'CUSTOM_MESSAGE' || parsed.intent === 'NO') && supportPhone.length >= 11) {\n  // No open batch found (already closed or unmatched number) — still forward complaint/message to Support\n  messages.push({\n    chatId: `${supportPhone}@c.us`,\n    text: `💬 *Unmatched WhatsApp Reply (${parsed.intent})*\\n📞 *From:* +${parsed.whatsappNo}\\n📝 *Message:* \"${parsed.text}\"`\n  });\n}\n\nif (messages.length === 0) {\n  return [{ json: { hasOutbound: false, matchedBatches: Number(db.matched_batches || 0), intent: parsed.intent } }];\n}\nreturn messages.map((m) => ({ json: { hasOutbound: true, matchedBatches: Number(db.matched_batches || 0), intent: parsed.intent, ...m } }));"
+      },
+      "id": "e82b302b-2787-492c-912d-7bfcfec83ba7",
+      "name": "Code: Prepare Outbound Notifications",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [-16, 480]
+    },
+    {
+      "parameters": {
+        "conditions": {
+          "options": { "caseSensitive": true, "leftValue": "", "typeValidation": "strict", "version": 2 },
+          "conditions": [
+            {
+              "id": "cb03a-has-out",
+              "leftValue": "={{ $json.hasOutbound }}",
+              "rightValue": true,
+              "operator": { "type": "boolean", "operation": "equals" }
+            }
+          ],
+          "combinator": "and"
+        },
+        "options": {}
+      },
+      "id": "cc8ffded-7568-4a27-9157-0d88451ea630",
+      "name": "IF: Has Outbound Notification?",
+      "type": "n8n-nodes-base.if",
+      "typeVersion": 2.2,
+      "position": [208, 480]
+    },
+    {
+      "parameters": {
+        "method": "POST",
+        "url": "http://whatsapp-gateway:3000/api/messages/send",
+        "sendHeaders": true,
+        "headerParameters": {
+          "parameters": [
+            { "name": "X-API-Key", "value": "={{ $env.GATEWAY_API_KEY || '' }}" }
+          ]
+        },
+        "sendBody": true,
+        "specifyBody": "json",
+        "jsonBody": "={{ JSON.stringify({ chatId: $json.chatId, text: $json.text }) }}",
+        "options": { "timeout": 10000 }
+      },
+      "id": "79d47c79-3b52-4feb-8a3f-34aaefb9748b",
+      "name": "HTTP: Send Ack / Support Alert",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [448, 368],
+      "onError": "continueRegularOutput"
+    },
+    {
+      "parameters": {
+        "jsCode": "const parsed = $('Code: Classify 1 / 2 / Custom Message').first().json;\nconst prep = $('Code: Prepare Outbound Notifications').first().json;\nreturn [{\n  json: {\n    ok: true,\n    intent: parsed.intent,\n    matchedBatches: prep.matchedBatches || 0,\n    processedItems: $input.all().length\n  }\n}];"
+      },
+      "id": "a96a167b-ec66-48f7-8763-46611d0da01e",
+      "name": "Code: Collapse Before Respond",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [640, 496]
+    },
+    {
+      "parameters": {
+        "respondWith": "json",
+        "responseBody": "={{ $json }}",
+        "options": { "responseCode": 200 }
+      },
+      "id": "08f17527-e127-4f50-aaa6-5071580cc6ec",
+      "name": "Respond 200 OK1",
+      "type": "n8n-nodes-base.respondToWebhook",
+      "typeVersion": 1.1,
+      "position": [880, 608]
+    }
+  ],
+  "pinData": {},
+  "connections": {
+    "Webhook: WhatsApp Reply1": {
+      "main": [[{ "node": "IF: Inbound From Vendor?", "type": "main", "index": 0 }]]
+    },
+    "IF: Inbound From Vendor?": {
+      "main": [
+        [{ "node": "Code: Classify 1 / 2 / Custom Message", "type": "main", "index": 0 }],
+        [{ "node": "Respond 200 OK1", "type": "main", "index": 0 }]
+      ]
+    },
+    "Code: Classify 1 / 2 / Custom Message": {
+      "main": [[{ "node": "Postgres: Update Active Vendor Batch", "type": "main", "index": 0 }]]
+    },
+    "Postgres: Update Active Vendor Batch": {
+      "main": [[{ "node": "Code: Prepare Outbound Notifications", "type": "main", "index": 0 }]]
+    },
+    "Code: Prepare Outbound Notifications": {
+      "main": [[{ "node": "IF: Has Outbound Notification?", "type": "main", "index": 0 }]]
+    },
+    "IF: Has Outbound Notification?": {
+      "main": [
+        [{ "node": "HTTP: Send Ack / Support Alert", "type": "main", "index": 0 }],
+        [{ "node": "Code: Collapse Before Respond", "type": "main", "index": 0 }]
+      ]
+    },
+    "HTTP: Send Ack / Support Alert": {
+      "main": [[{ "node": "Code: Collapse Before Respond", "type": "main", "index": 0 }]]
+    },
+    "Code: Collapse Before Respond": {
+      "main": [[{ "node": "Respond 200 OK1", "type": "main", "index": 0 }]]
+    }
+  },
+  "active": true,
+  "settings": { "executionOrder": "v1", "binaryMode": "separate", "availableInMCP": false },
+  "id": "0NmCqbmJVVXI121x",
+  "tags": []
+}

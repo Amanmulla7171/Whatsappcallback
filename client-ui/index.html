@@ -1,0 +1,441 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>Dispatch Confirmation Portal &mdash; Live Client Console</title>
+  <link rel="stylesheet" href="./styles.css" />
+</head>
+<body>
+  <div class="app-shell">
+    <!-- Top Header -->
+    <header class="topbar">
+      <div class="brand">
+        <div class="brand-mark">CB</div>
+        <div>
+          <h1>Dispatch Confirmation Portal</h1>
+          <p class="subtitle">Live Vendor Follow-Up, Reporting &amp; Customizations (Connected to n8n)</p>
+        </div>
+      </div>
+
+      <div class="status-bar">
+        <button id="waStatusBtn" class="pill pill-warn" type="button" title="Click to view WhatsApp QR / connection">
+          <span class="dot"></span>
+          <span id="waStatusText">WhatsApp: Checking...</span>
+        </button>
+        <div id="n8nStatusPill" class="pill pill-muted">
+          <span class="dot"></span>
+          <span id="n8nStatusText">n8n: Ready</span>
+        </div>
+        <button id="refreshAllBtn" class="btn btn-ghost" type="button">Refresh Live Data</button>
+        <button id="openConnModalBtn" class="btn btn-primary" type="button">Connection Settings</button>
+      </div>
+    </header>
+
+    <!-- Navigation Tabs -->
+    <nav class="tabs" role="tablist">
+      <button class="tab active" data-tab="dashboard" type="button">Live Operations</button>
+      <button class="tab" data-tab="whatsapp" type="button">WhatsApp Signup</button>
+      <button class="tab" data-tab="upload" type="button">Upload Excel (CB-01)</button>
+      <button class="tab" data-tab="reports" type="button">Reports &amp; Channels (CB-04)</button>
+      <button class="tab" data-tab="customize" type="button">Customizations &amp; Simulator</button>
+    </nav>
+
+    <!-- Global Alert Banner -->
+    <div id="toastBanner" class="toast hidden"></div>
+
+    <!-- TAB 1: LIVE OPERATIONS -->
+    <section id="tab-dashboard" class="tab-panel active">
+      <div class="kpi-grid">
+        <div class="kpi-card">
+          <span class="kpi-label">Messaged Today</span>
+          <strong class="kpi-value" id="kpiMessagedToday">-</strong>
+          <span class="kpi-sub">Vendors contacted today</span>
+        </div>
+        <div class="kpi-card kpi-green">
+          <span class="kpi-label">Confirmed Today</span>
+          <strong class="kpi-value" id="kpiReceivedToday">-</strong>
+          <span class="kpi-sub" id="kpiReceivedAmount">₹0.00 confirmed</span>
+        </div>
+        <div class="kpi-card kpi-green">
+          <span class="kpi-label">Received (YES)</span>
+          <strong class="kpi-value" id="kpiYesTotal">-</strong>
+          <span class="kpi-sub" id="kpiYesOrders">0 orders</span>
+        </div>
+        <div class="kpi-card kpi-red">
+          <span class="kpi-label">Not Arrived (NO)</span>
+          <strong class="kpi-value" id="kpiNoTotal">-</strong>
+          <span class="kpi-sub" id="kpiNoOrders">0 orders</span>
+        </div>
+        <div class="kpi-card kpi-amber">
+          <span class="kpi-label">No Reply Escalated</span>
+          <strong class="kpi-value" id="kpiNoReplyTotal">-</strong>
+          <span class="kpi-sub" id="kpiNoReplyOrders">0 orders</span>
+        </div>
+        <div class="kpi-card kpi-blue">
+          <span class="kpi-label">Pending / In Window</span>
+          <strong class="kpi-value" id="kpiPendingTotal">-</strong>
+          <span class="kpi-sub" id="kpiPendingOrders">0 orders</span>
+        </div>
+      </div>
+
+      <div class="card">
+        <div class="card-head">
+          <div>
+            <h2>Live Vendor Dispatch Tracker</h2>
+            <p class="muted" id="trackerMeta">Showing live data from n8n CB-04 (paginated for large datasets)</p>
+          </div>
+          <div class="actions-row">
+            <button id="dashDigestToggleBtn" class="btn btn-ghost" type="button">Show Daily Summary</button>
+            <button id="runDueBatchBtn" class="btn btn-green" type="button">Run Due Follow-Ups (CB-02)</button>
+            <button id="exportCsvTopBtn" class="btn btn-ghost" type="button">Download Excel CSV</button>
+          </div>
+        </div>
+
+        <div class="schedule-strip">
+          <span><strong>Auto Follow-Ups:</strong> Daily 9:30 AM IST (CB-02)</span>
+          <span>&bull;</span>
+          <span><strong>Auto Daily Report:</strong> Daily 7:00 PM IST (CB-04)</span>
+        </div>
+
+        <div id="dashDigestPanel" class="wa-bubble-wrap hidden" style="margin-bottom:14px;">
+          <div class="muted" style="font-size:11px; margin-bottom:6px;">LATEST DAILY DISPATCH REPORT SUMMARY</div>
+          <div id="dashDigestText" class="wa-bubble">Loading...</div>
+        </div>
+
+        <div class="toolbar">
+          <input id="vendorSearch" class="search-input" type="search" placeholder="Search franchisee, RMF code, phone, dispatch doc, or invoice..." />
+          <div class="actions-row">
+            <select id="dashDaysBack" class="compact-select" title="Date window">
+              <option value="7">Last 7 days</option>
+              <option value="15">Last 15 days</option>
+              <option value="30">Last 30 days</option>
+              <option value="60" selected>Last 60 days</option>
+              <option value="90">Last 90 days</option>
+              <option value="365">Last 365 days</option>
+            </select>
+            <select id="dashPageSize" class="compact-select" title="Rows per page">
+              <option value="25">25 / page</option>
+              <option value="50" selected>50 / page</option>
+              <option value="100">100 / page</option>
+            </select>
+            <div class="filter-pills">
+              <button class="filter-pill active" data-status="ALL" type="button">All</button>
+              <button class="filter-pill" data-status="PENDING" type="button">Pending</button>
+              <button class="filter-pill" data-status="YES" type="button">YES</button>
+              <button class="filter-pill" data-status="NO" type="button">NO</button>
+              <button class="filter-pill" data-status="NO_REPLY" type="button">No Reply</button>
+            </div>
+          </div>
+        </div>
+
+        <div class="table-wrap">
+          <table class="data-table">
+            <thead>
+              <tr>
+                <th>Billing Date</th>
+                <th>Franchisee / RMF</th>
+                <th>WhatsApp</th>
+                <th>Dispatch &amp; Invoices</th>
+                <th>Orders / Value</th>
+                <th>Stage</th>
+                <th>Follow-Up Notes</th>
+                <th>Live Status</th>
+                <th>Action</th>
+              </tr>
+            </thead>
+            <tbody id="vendorTableBody">
+              <tr><td colspan="9" class="empty-cell">Loading live dispatch status from n8n...</td></tr>
+            </tbody>
+          </table>
+        </div>
+
+        <div class="pagination-bar" id="paginationBar">
+          <span class="muted" id="paginationInfo">Showing 0 batches</span>
+          <div class="actions-row">
+            <button id="prevPageBtn" class="btn btn-ghost btn-sm" type="button" disabled>&larr; Previous</button>
+            <span class="muted" id="pageIndicator">Page 1 of 1</span>
+            <button id="nextPageBtn" class="btn btn-ghost btn-sm" type="button" disabled>Next &rarr;</button>
+          </div>
+        </div>
+      </div>
+    </section>
+
+    <!-- TAB 2: UPLOAD EXCEL (CB-01) -->
+    <section id="tab-upload" class="tab-panel">
+      <div class="two-col">
+        <div class="card">
+          <h2>Upload Daily Dispatch Excel (CB-01)</h2>
+          <p class="muted">Upload your dispatch sheet (<code>.xlsx</code>, <code>.xls</code>, <code>.csv</code>). CB-01 automatically deduplicates rows, skips <em>By Hand</em> deliveries (if enabled), and groups orders into 1 consolidated message per vendor.</p>
+
+          <label class="dropzone" id="dropzone">
+            <input id="excelFileInput" type="file" accept=".xlsx,.csv" hidden />
+            <div class="dropzone-icon">📄</div>
+            <div class="dropzone-title" id="dropzoneTitle">Drop Excel file here or click to browse</div>
+            <div class="muted" id="dropzoneHint">Expected field: file &bull; Max 25 MB</div>
+          </label>
+
+          <div class="form-row">
+            <label for="uploadTenantInput">Client / Tenant Slug</label>
+            <input id="uploadTenantInput" type="text" value="default-client" />
+          </div>
+
+          <button id="uploadSubmitBtn" class="btn btn-primary btn-full" type="button">Upload &amp; Process Sheet</button>
+        </div>
+
+        <div class="card">
+          <h2>Upload Audit Summary</h2>
+          <p class="muted">Real-time validation, SHA-256 duplicate protection, and consolidation metrics.</p>
+          <div id="uploadSummaryBox" class="summary-placeholder">
+            No file uploaded in this session yet.
+          </div>
+          <pre id="uploadRawOut" class="code-out hidden"></pre>
+        </div>
+      </div>
+    </section>
+
+    <!-- TAB 3: REPORTS & CHANNELS (CB-04) -->
+    <section id="tab-reports" class="tab-panel">
+      <div class="two-col">
+        <div class="card">
+          <h2>Multi-Channel Report Delivery (CB-04)</h2>
+          <p class="muted">Choose where to send the Daily Dispatch Report and escalation action list (scheduled automatically at 7:00 PM IST, or trigger on-demand here).</p>
+
+          <div class="channel-box">
+            <label class="checkbox-row">
+              <input id="repSendWhatsapp" type="checkbox" checked />
+              <span><strong>Send via WhatsApp</strong> (Support / Admin Digest)</span>
+            </label>
+            <input id="repWaOverride" type="text" placeholder="Optional override WhatsApp (e.g. 9198XXXXXXXX — leave blank for tenant default)" />
+          </div>
+
+          <div class="channel-box">
+            <label class="checkbox-row">
+              <input id="repSendEmail" type="checkbox" />
+              <span><strong>Send via Email</strong> (HTML Summary Table)</span>
+            </label>
+            <input id="repEmailTo" type="email" placeholder="Recipient email(s), e.g. ops@company.com" />
+            <input id="repEmailSubject" type="text" placeholder="Custom subject (optional)" />
+          </div>
+
+          <div class="form-grid-2">
+            <div>
+              <label for="repDaysBack">Lookback Window (Days)</label>
+              <select id="repDaysBack">
+                <option value="7">Last 7 days</option>
+                <option value="15">Last 15 days</option>
+                <option value="30">Last 30 days</option>
+                <option value="60" selected>Last 60 days</option>
+                <option value="90">Last 90 days</option>
+              </select>
+            </div>
+            <div>
+              <label for="repTenantSlug">Tenant Slug</label>
+              <input id="repTenantSlug" type="text" value="default-client" />
+            </div>
+          </div>
+
+          <div class="actions-row">
+            <button id="repPreviewBtn" class="btn btn-ghost" type="button">Preview Only (No Send)</button>
+            <button id="repSendNowBtn" class="btn btn-green" type="button">Send Report Now</button>
+            <button id="repDownloadCsvBtn" class="btn btn-primary" type="button" disabled>Download Excel CSV</button>
+          </div>
+        </div>
+
+        <div class="card">
+          <h2>WhatsApp &amp; Email Preview</h2>
+          <p class="muted">Exact message and metrics returned by CB-04.</p>
+          <div class="wa-bubble-wrap">
+            <div id="repDigestPreview" class="wa-bubble">Click "Preview Only" or "Send Report Now" to generate the latest report.</div>
+          </div>
+          <div id="repChannelStatus" class="muted" style="margin-top:10px;"></div>
+        </div>
+      </div>
+    </section>
+
+    <!-- TAB 4: CUSTOMIZATIONS & SIMULATOR -->
+    <section id="tab-customize" class="tab-panel">
+      <div class="two-col">
+        <div class="card">
+          <h2>Client Workflow Customizations (CB-05)</h2>
+          <p class="muted">Customize delivery channels, filtering rules, and your follow-up message template. Saved directly to PostgreSQL via n8n (<code>/webhook/cb-client-settings</code>).</p>
+
+          <div class="form-grid-2">
+            <div>
+              <label for="custSupportWa">Default Support WhatsApp No.</label>
+              <input id="custSupportWa" type="text" placeholder="9198XXXXXXXX" />
+            </div>
+            <div>
+              <label for="custReportEmail">Default Report Email(s)</label>
+              <input id="custReportEmail" type="text" placeholder="ops@company.com" />
+            </div>
+          </div>
+
+          <div class="checkbox-grid">
+            <label class="checkbox-row">
+              <input id="custExcludeByHand" type="checkbox" checked />
+              <span>Skip &ldquo;By Hand&rdquo; deliveries on upload</span>
+            </label>
+            <label class="checkbox-row">
+              <input id="custDefaultWa" type="checkbox" checked />
+              <span>Enable 7 PM WhatsApp Digest</span>
+            </label>
+            <label class="checkbox-row">
+              <input id="custDefaultEmail" type="checkbox" />
+              <span>Enable 7 PM Email Report</span>
+            </label>
+          </div>
+
+          <label for="custTemplate">Custom Follow-Up WhatsApp Template (optional &mdash; leave blank for default)</label>
+          <div class="token-row" id="templateTokens">
+            <button type="button" class="token-chip" data-token="{{stage_label}}">{{stage_label}}</button>
+            <button type="button" class="token-chip" data-token="{{enterprise_name}}">{{enterprise_name}}</button>
+            <button type="button" class="token-chip" data-token="{{rmf_code}}">{{rmf_code}}</button>
+            <button type="button" class="token-chip" data-token="{{item_count}}">{{item_count}}</button>
+            <button type="button" class="token-chip" data-token="{{total_amount}}">{{total_amount}}</button>
+            <button type="button" class="token-chip" data-token="{{billing_date}}">{{billing_date}}</button>
+            <button type="button" class="token-chip" data-token="{{dispatch_nos}}">{{dispatch_nos}}</button>
+            <button type="button" class="token-chip" data-token="{{items}}">{{items}}</button>
+          </div>
+          <textarea id="custTemplate" rows="6" placeholder="📦 *Delivery Confirmation — {{stage_label}}*&#10;🏢 *Franchise:* {{enterprise_name}} ({{rmf_code}})&#10;🚚 *Docs:* {{dispatch_nos}}&#10;Please reply *1* for YES or *2* for NO."></textarea>
+
+          <div class="wa-bubble-wrap" style="margin-bottom:12px;">
+            <div class="muted" style="font-size:11px; margin-bottom:6px;">LIVE WHATSAPP MESSAGE PREVIEW</div>
+            <div id="custTemplatePreview" class="wa-bubble"></div>
+          </div>
+
+          <div class="actions-row">
+            <button id="loadSettingsBtn" class="btn btn-ghost" type="button">Load from n8n</button>
+            <button id="saveSettingsBtn" class="btn btn-green" type="button">Save Customizations</button>
+            <button id="resetTemplateBtn" class="btn btn-ghost" type="button">Reset Default Template</button>
+          </div>
+        </div>
+
+        <div class="card">
+          <h2>Test Vendor Reply Flow (CB-03 Simulator)</h2>
+          <p class="muted">Test how n8n classifies <code>1</code> (YES), <code>2</code> (NO), <code>STOP</code>, or custom messages and updates live vendor status.</p>
+
+          <label for="simPhone">Vendor WhatsApp Number</label>
+          <input id="simPhone" type="text" placeholder="919730971586" />
+
+          <label for="simText">Simulated Reply</label>
+          <input id="simText" type="text" value="1" />
+
+          <div class="token-row">
+            <button type="button" class="token-chip sim-preset" data-val="1">1 (Yes, Arrived)</button>
+            <button type="button" class="token-chip sim-preset" data-val="2">2 (No, Not Arrived)</button>
+            <button type="button" class="token-chip sim-preset" data-val="Courier delayed, please call">Custom Escalation</button>
+          </div>
+
+          <button id="simSendBtn" class="btn btn-primary btn-full" type="button">Simulate Inbound Reply</button>
+          <pre id="simOut" class="code-out hidden" style="margin-top:12px;"></pre>
+        </div>
+      </div>
+    </section>
+
+    <!-- TAB 5: WHATSAPP QR SIGNUP -->
+    <section id="tab-whatsapp" class="tab-panel">
+      <div class="card">
+        <div class="card-head" style="margin-bottom:0;">
+          <div>
+            <h2>WhatsApp QR Signup &amp; Device Link</h2>
+            <p class="muted" id="waSignupSummary">Checking WhatsApp QR connection status...</p>
+          </div>
+          <div class="actions-row">
+            <span id="waSignupBadge" class="badge badge-pending">Checking...</span>
+            <button id="waRefreshStateBtn" class="btn btn-ghost btn-sm" type="button">Refresh Status</button>
+            <button id="waDisconnectBtn" class="btn btn-ghost btn-sm hidden" type="button">Disconnect / Switch Number</button>
+          </div>
+        </div>
+      </div>
+
+      <div class="two-col">
+        <div class="card">
+          <h2>Scan QR Code to Connect WhatsApp</h2>
+          <p class="muted" style="margin-bottom:12px;">Link your dedicated WhatsApp or WhatsApp Business mobile number in seconds.</p>
+
+          <ol style="padding-left:18px; font-size:13px; color:var(--muted); margin-bottom:14px; line-height:1.65;">
+            <li>Use a <strong>dedicated WhatsApp / WhatsApp Business</strong> number (not linked to another active bot).</li>
+            <li>On your phone, open <strong>WhatsApp &rarr; Settings &rarr; Linked Devices &rarr; Link a Device</strong>.</li>
+            <li>Point your camera at the QR code below.</li>
+          </ol>
+
+          <div id="waSignupQrBox" style="background:var(--surface-2); border:1px solid var(--border); border-radius:12px; padding:22px; text-align:center; margin-bottom:14px;">
+            <div class="muted">Checking QR session...</div>
+          </div>
+
+          <div class="actions-row" style="justify-content:center;">
+            <button id="waRefreshQrBtn" class="btn btn-primary" type="button">Refresh QR</button>
+            <button id="waResetQrBtn" class="btn btn-ghost" type="button">Generate New QR</button>
+          </div>
+        </div>
+
+        <div class="card">
+          <h2>Verify Your WhatsApp Connection</h2>
+          <p class="muted" style="margin-bottom:14px;">Once the QR scan finishes, send a quick test message to confirm your WhatsApp is ready for automated follow-ups and daily reports.</p>
+
+          <label for="waTestPhone">Recipient Phone (e.g. your own number 9197XXXXXXXX)</label>
+          <input id="waTestPhone" type="text" placeholder="9198XXXXXXXX" />
+
+          <label for="waTestMsg">Test Message</label>
+          <textarea id="waTestMsg" rows="3">✅ WhatsApp QR signup verified! Ready for CB dispatch follow-ups.</textarea>
+
+          <button id="waSendTestBtn" class="btn btn-green btn-full" type="button">Send Verification Message</button>
+          <pre id="waTestOut" class="code-out hidden"></pre>
+        </div>
+      </div>
+    </section>
+  </div>
+
+  <!-- Connection Settings Modal -->
+  <div id="connModal" class="modal hidden">
+    <div class="modal-card">
+      <div class="modal-head">
+        <h2>n8n &amp; Gateway Connection Settings</h2>
+        <button id="closeConnModalBtn" class="btn btn-ghost btn-sm" type="button">&times;</button>
+      </div>
+      <p class="muted" style="margin-bottom:14px;">This static UI runs with zero external Node.js &mdash; it talks directly to your n8n container webhooks, or optionally through the gateway proxy.</p>
+
+      <label for="cfgMode">Connection Mode</label>
+      <select id="cfgMode">
+        <option value="direct_n8n">Direct to n8n Container (No Extra Backend Needed)</option>
+        <option value="gateway_proxy">Via Gateway Proxy (/api/system/*)</option>
+      </select>
+
+      <label for="cfgN8nUrl">n8n Container Base URL</label>
+      <input id="cfgN8nUrl" type="url" value="http://localhost:5678" />
+
+      <label for="cfgGatewayUrl">WhatsApp Gateway URL (for QR &amp; Status)</label>
+      <input id="cfgGatewayUrl" type="url" value="http://localhost:3000" />
+
+      <label for="cfgApiKey">Gateway X-API-Key</label>
+      <input id="cfgApiKey" type="password" placeholder="cbwa_..." />
+
+      <label for="cfgTenantSlug">Default Tenant Slug</label>
+      <input id="cfgTenantSlug" type="text" value="default-client" />
+
+      <div class="actions-row" style="margin-top:14px;">
+        <button id="saveConnBtn" class="btn btn-green" type="button">Save &amp; Reconnect</button>
+        <button id="cancelConnBtn" class="btn btn-ghost" type="button">Cancel</button>
+      </div>
+    </div>
+  </div>
+
+  <!-- WhatsApp QR Modal -->
+  <div id="qrModal" class="modal hidden">
+    <div class="modal-card" style="text-align:center;">
+      <div class="modal-head">
+        <h2>WhatsApp Device Link</h2>
+        <button id="closeQrModalBtn" class="btn btn-ghost btn-sm" type="button">&times;</button>
+      </div>
+      <div id="qrModalBody" class="muted" style="padding:16px 0;">Checking WhatsApp status...</div>
+      <div class="actions-row" style="justify-content:center; margin-top:10px;">
+        <button id="refreshQrModalBtn" class="btn btn-primary btn-sm" type="button">Refresh QR</button>
+        <a id="openGatewayLink" href="http://localhost:3000" target="_blank" rel="noopener" class="btn btn-ghost btn-sm">Open Gateway Panel</a>
+      </div>
+    </div>
+  </div>
+
+  <script src="./app.js"></script>
+</body>
+</html>

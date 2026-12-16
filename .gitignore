@@ -1,0 +1,13 @@
+# Local environment overrides and secrets
+.env
+nginx/.htpasswd
+
+# Dependencies and build outputs
+node_modules/
+gateway/node_modules/
+gateway/dist/
+
+# Logs and OS junk
+*.log
+.DS_Store
+Thumbs.db

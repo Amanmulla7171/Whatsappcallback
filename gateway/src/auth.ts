@@ -1,0 +1,123 @@
+import crypto from 'node:crypto';
+import type * as http from 'node:http';
+import type { GatewayConfig } from './types.ts';
+import type { SettingsStore } from './settings-store.ts';
+import { timingSafeEqualHex } from './settings-store.ts';
+
+const SESSION_COOKIE_NAME = 'cb_wa_auth_session';
+
+export function computeSessionToken(password: string): string {
+  return crypto.createHmac('sha256', 'cb_gateway_salt_v1_2026').update(password).digest('hex');
+}
+
+export function parseCookies(req: http.IncomingMessage): Record<string, string> {
+  const list: Record<string, string> = {};
+  const rc = req.headers.cookie;
+  if (!rc) return list;
+
+  for (const cookie of rc.split(';')) {
+    const parts = cookie.split('=');
+    const key = parts.shift()?.trim();
+    if (key) {
+      list[key] = decodeURIComponent(parts.join('=') || '');
+    }
+  }
+  return list;
+}
+
+export function isDashboardAuthenticated(req: http.IncomingMessage, dashboardPassword?: string): boolean {
+  if (!dashboardPassword || dashboardPassword.trim().length === 0) {
+    return true;
+  }
+
+  const expectedToken = computeSessionToken(dashboardPassword);
+  const cookies = parseCookies(req);
+  if (cookies[SESSION_COOKIE_NAME] === expectedToken) {
+    return true;
+  }
+
+  const authHeader = req.headers.authorization;
+  if (authHeader && authHeader.startsWith('Bearer ')) {
+    const bearer = authHeader.slice(7).trim();
+    if (bearer === expectedToken || bearer === dashboardPassword) {
+      return true;
+    }
+  }
+
+  return false;
+}
+
+export function extractApiKeyFromRequest(req: http.IncomingMessage): string {
+  const headerKey = req.headers['x-api-key'];
+  if (typeof headerKey === 'string' && headerKey.trim().length > 0) {
+    return headerKey.trim();
+  }
+
+  const authHeader = req.headers.authorization;
+  if (authHeader && authHeader.startsWith('Bearer ')) {
+    return authHeader.slice(7).trim();
+  }
+
+  return '';
+}
+
+export function isApiKeyConfigured(config: GatewayConfig, settingsStore?: SettingsStore): boolean {
+  return Boolean(config.GATEWAY_API_KEY.trim()) || Boolean(settingsStore?.hasConfiguredKeys());
+}
+
+export function isApiKeyAuthorized(
+  req: http.IncomingMessage,
+  apiKey?: string,
+  settingsStore?: SettingsStore
+): boolean {
+  const hasEnvKey = Boolean(apiKey && apiKey.trim().length > 0);
+  const hasStoredKeys = Boolean(settingsStore?.hasConfiguredKeys());
+
+  if (!hasEnvKey && !hasStoredKeys) {
+    return true;
+  }
+
+  const candidate = extractApiKeyFromRequest(req);
+  if (!candidate) {
+    return false;
+  }
+
+  if (hasEnvKey && apiKey && timingSafeEqualHex(candidate, apiKey.trim())) {
+    return true;
+  }
+
+  if (settingsStore && settingsStore.verifyApiKey(candidate)) {
+    return true;
+  }
+
+  return false;
+}
+
+export function isApiRequestAuthorized(
+  req: http.IncomingMessage,
+  config: GatewayConfig,
+  settingsStore?: SettingsStore
+): boolean {
+  if (!isApiKeyConfigured(config, settingsStore)) {
+    return true;
+  }
+
+  if (isApiKeyAuthorized(req, config.GATEWAY_API_KEY, settingsStore)) {
+    return true;
+  }
+
+  if (config.DASHBOARD_PASSWORD.trim().length > 0) {
+    return isDashboardAuthenticated(req, config.DASHBOARD_PASSWORD);
+  }
+
+  return false;
+}
+
+export function createAuthCookieHeader(password: string): string {
+  const token = computeSessionToken(password);
+  return `${SESSION_COOKIE_NAME}=${token}; Path=/; Max-Age=604800; HttpOnly; SameSite=Lax`;
+}
+
+export function createLogoutCookieHeader(): string {
+  return `${SESSION_COOKIE_NAME}=; Path=/; Max-Age=0; HttpOnly; SameSite=Lax`;
+}

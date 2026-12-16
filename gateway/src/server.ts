@@ -1,0 +1,739 @@
+import * as http from 'node:http';
+import type {
+  CbReplyEvent,
+  GatewayConfig,
+  GatewayMetrics,
+} from './types.ts';
+import type { WhatsAppSender } from './baileys-client.ts';
+import type { RecoveryJournal } from './journal.ts';
+import {
+  extractCloudApiReplyEvent,
+  sendTemplateViaCloudApi,
+  sendTextViaCloudApi,
+} from './cloud-api.ts';
+import { forwardReplyToN8n, pipelineHealth } from './forwarder.ts';
+import {
+  normalizePhone,
+  renderTemplateFallbackText,
+  toCanonicalChatId,
+} from './phone.ts';
+import {
+  createAuthCookieHeader,
+  createLogoutCookieHeader,
+  isApiKeyConfigured,
+  isApiRequestAuthorized,
+  isDashboardAuthenticated,
+} from './auth.ts';
+import { SettingsStore } from './settings-store.ts';
+import {
+  renderApiKeysPageHtml,
+  renderControlPlanePageHtml,
+  renderDashboardHtml,
+  renderLoginPage,
+} from './ui.ts';
+import { handleSystemRoutes } from './system-routes.ts';
+import { logger } from './logger.ts';
+
+const MAX_BODY_BYTES = 5 * 1024 * 1024;
+
+function readBody(req: http.IncomingMessage): Promise<string> {
+  return new Promise((resolve, reject) => {
+    const chunks: Buffer[] = [];
+    let total = 0;
+
+    req.on('data', (chunk: Buffer) => {
+      total += chunk.length;
+      if (total > MAX_BODY_BYTES) {
+        reject(new Error('Payload too large'));
+        req.destroy();
+        return;
+      }
+      chunks.push(chunk);
+    });
+
+    req.on('end', () => resolve(Buffer.concat(chunks).toString('utf8')));
+    req.on('error', reject);
+  });
+}
+
+async function readJsonBody(req: http.IncomingMessage): Promise<Record<string, unknown>> {
+  const raw = await readBody(req);
+  if (!raw.trim()) return {};
+  return JSON.parse(raw) as Record<string, unknown>;
+}
+
+function sendJson(res: http.ServerResponse, statusCode: number, data: unknown): void {
+  res.writeHead(statusCode, { 'Content-Type': 'application/json' });
+  res.end(JSON.stringify(data));
+}
+
+export function createHttpServer(
+  config: GatewayConfig,
+  sender: WhatsAppSender,
+  journal: RecoveryJournal,
+  metrics: GatewayMetrics,
+  settingsStore: SettingsStore = new SettingsStore(config.JOURNAL_DIR, config)
+): http.Server {
+  return http.createServer(async (req, res) => {
+    const url = new URL(req.url || '/', `http://${req.headers.host || 'localhost'}`);
+    const method = (req.method || 'GET').toUpperCase();
+
+    // Allow standalone HTML/CSS/JS UIs (file://, static server, Nginx) to call gateway APIs
+    const origin = req.headers.origin;
+    res.setHeader(
+      'Access-Control-Allow-Origin',
+      typeof origin === 'string' && origin.trim() ? origin : '*'
+    );
+    res.setHeader('Access-Control-Allow-Methods', 'GET, POST, PUT, DELETE, OPTIONS');
+    res.setHeader('Access-Control-Allow-Headers', 'Content-Type, X-API-Key, Authorization');
+    res.setHeader('Vary', 'Origin');
+
+    if (method === 'OPTIONS') {
+      res.writeHead(204);
+      res.end();
+      return;
+    }
+
+    // 1. Liveness probe for Docker HEALTHCHECK
+    if (method === 'GET' && url.pathname === '/health/live') {
+      sendJson(res, 200, { status: 'ok', uptimeSeconds: Math.floor(process.uptime()) });
+      return;
+    }
+
+    // 2. Public Status / Health endpoint (matches both /api/status and /health contracts)
+    if (method === 'GET' && (url.pathname === '/api/status' || url.pathname === '/health')) {
+      const connected = config.WA_CLOUD_ENABLED
+        ? Boolean(config.WA_PHONE_NUMBER_ID && config.WA_ACCESS_TOKEN)
+        : sender.isConnected;
+
+      sendJson(res, 200, {
+        ok: true,
+        connected,
+        provider: config.PROVIDER_MODE,
+        cloudApiEnabled: config.WA_CLOUD_ENABLED,
+        hasPhoneNumberId: Boolean(config.WA_PHONE_NUMBER_ID),
+        hasAccessToken: Boolean(config.WA_ACCESS_TOKEN),
+        userJid: sender.userJid,
+        userPhone: sender.userPhone,
+        userName: sender.userName,
+        n8nReplyWebhook: config.N8N_REPLY_WEBHOOK_URL,
+        replyWebhook: config.N8N_REPLY_WEBHOOK_URL,
+        hasWebhookSecret: Boolean(config.N8N_WEBHOOK_SECRET),
+        apiKeyRequired: isApiKeyConfigured(config, settingsStore),
+        activeApiKeysCount:
+          settingsStore.getActiveKeyCount() + (config.GATEWAY_API_KEY.trim() ? 1 : 0),
+        pendingJournalRecords: journal.getPendingCount(),
+        uptimeSeconds: Math.floor(process.uptime()),
+        pipelineHealth,
+        metrics,
+      });
+      return;
+    }
+
+    // 3. Outbound Text Message Endpoint (called by n8n CB-02 & CB-04)
+    if (method === 'POST' && (url.pathname === '/api/messages/send' || url.pathname === '/api/send')) {
+      if (!isApiRequestAuthorized(req, config, settingsStore)) {
+        sendJson(res, 401, { sent: false, error: 'Unauthorized: invalid API key.' });
+        return;
+      }
+
+      try {
+        const body = await readJsonBody(req);
+        const target = String(body.phone || body.chatId || body.groupId || body.to || '').trim();
+        const text = String(body.text ?? body.message ?? '');
+
+        if (!target || !text.trim()) {
+          sendJson(res, 400, {
+            sent: false,
+            error: 'Both phone/chatId and text are required.',
+          });
+          return;
+        }
+
+        if (config.WA_CLOUD_ENABLED) {
+          const result = await sendTextViaCloudApi(config, target, text);
+          metrics.outboundSent++;
+          sender.recordActivity({
+            id: result.messageId,
+            direction: 'outbound',
+            timestamp: new Date().toISOString(),
+            peer: result.chatId,
+            preview: text.length > 90 ? `${text.slice(0, 90)}...` : text,
+            status: 'sent',
+          });
+          sendJson(res, 200, {
+            sent: true,
+            messageId: result.messageId,
+            to: result.to,
+            chatId: result.chatId,
+            provider: 'cloud_api',
+          });
+          return;
+        }
+
+        const result = await sender.sendTextMessage(target, text);
+        sendJson(res, 200, {
+          ...result,
+          provider: 'baileys',
+        });
+      } catch (err) {
+        metrics.outboundFailed++;
+        const e = err as Error & { statusCode?: number; providerResponse?: unknown };
+        const isDisconnected = e.message.toLowerCase().includes('not connected');
+        const status = e.statusCode || (isDisconnected ? 503 : 500);
+        logger.error('Outbound /api/messages/send failed', { error: e.message, status });
+        sendJson(res, status, {
+          sent: false,
+          error: e.message,
+          ...(e.providerResponse ? { providerResponse: e.providerResponse } : {}),
+        });
+      }
+      return;
+    }
+
+    // 4. Outbound Template Endpoint (Cloud API templates or Baileys readable fallback)
+    if (method === 'POST' && url.pathname === '/api/messages/send-template') {
+      if (!isApiRequestAuthorized(req, config, settingsStore)) {
+        sendJson(res, 401, { sent: false, error: 'Unauthorized: invalid API key.' });
+        return;
+      }
+
+      try {
+        const body = await readJsonBody(req);
+        const target = String(body.phone || body.chatId || body.to || '').trim();
+        const templateName = String(body.templateName || '').trim();
+        const params = Array.isArray(body.params) ? body.params : [];
+        const languageCode = String(body.languageCode || 'en').trim() || 'en';
+        const fallbackText = typeof body.fallbackText === 'string' ? body.fallbackText : undefined;
+
+        if (!target || !templateName) {
+          sendJson(res, 400, {
+            sent: false,
+            error: 'Both phone/chatId and templateName are required.',
+          });
+          return;
+        }
+
+        if (config.WA_CLOUD_ENABLED) {
+          const result = await sendTemplateViaCloudApi(
+            config,
+            target,
+            templateName,
+            params,
+            languageCode
+          );
+          metrics.outboundSent++;
+          sender.recordActivity({
+            id: result.messageId,
+            direction: 'outbound',
+            timestamp: new Date().toISOString(),
+            peer: result.chatId,
+            preview: `[${templateName}] ${params.join(' | ')}`.slice(0, 90),
+            status: 'sent',
+          });
+          sendJson(res, 200, {
+            sent: true,
+            messageId: result.messageId,
+            to: result.to,
+            chatId: result.chatId,
+            templateName,
+            provider: 'cloud_api',
+          });
+          return;
+        }
+
+        const rendered = renderTemplateFallbackText(templateName, params, fallbackText);
+        const result = await sender.sendTextMessage(target, rendered);
+        sendJson(res, 200, {
+          ...result,
+          templateName,
+          provider: 'baileys',
+        });
+      } catch (err) {
+        metrics.outboundFailed++;
+        const e = err as Error & { statusCode?: number; providerResponse?: unknown };
+        const isDisconnected = e.message.toLowerCase().includes('not connected');
+        const status = e.statusCode || (isDisconnected ? 503 : 500);
+        sendJson(res, status, {
+          sent: false,
+          error: e.message,
+          ...(e.providerResponse ? { providerResponse: e.providerResponse } : {}),
+        });
+      }
+      return;
+    }
+
+    // 5. Meta WhatsApp Cloud API Webhook Verification & Inbound Receiver
+    if (url.pathname === '/webhook/whatsapp') {
+      if (method === 'GET') {
+        const mode = url.searchParams.get('hub.mode');
+        const token = url.searchParams.get('hub.verify_token');
+        const challenge = url.searchParams.get('hub.challenge') || '';
+
+        if (mode === 'subscribe' && config.WA_VERIFY_TOKEN && token === config.WA_VERIFY_TOKEN) {
+          res.writeHead(200, { 'Content-Type': 'text/plain' });
+          res.end(challenge);
+          return;
+        }
+        res.writeHead(403, { 'Content-Type': 'text/plain' });
+        res.end('Forbidden');
+        return;
+      }
+
+      if (method === 'POST') {
+        let payload: Record<string, unknown> = {};
+        try {
+          payload = await readJsonBody(req);
+        } catch {
+          sendJson(res, 400, { received: false, error: 'Invalid JSON payload' });
+          return;
+        }
+
+        // Respond quickly to Meta to avoid webhook retries
+        sendJson(res, 200, { received: true });
+
+        const event = extractCloudApiReplyEvent(payload, config.DEFAULT_COUNTRY_CODE);
+        if (event) {
+          metrics.inboundReceived++;
+          forwardReplyToN8n(event, config, journal)
+            .then(result => {
+              if (result.success) metrics.inboundForwarded++;
+              else metrics.inboundFailedJournaled++;
+
+              sender.recordActivity({
+                id: event.messageId,
+                direction: 'inbound',
+                timestamp: new Date().toISOString(),
+                peer: event.from,
+                preview: event.text.length > 90 ? `${event.text.slice(0, 90)}...` : event.text,
+                status: result.success ? 'forwarded' : 'failed_journaled',
+              });
+            })
+            .catch(err => logger.error('Cloud webhook forward failed', { error: String(err) }));
+        }
+        return;
+      }
+    }
+
+    // 6. Local CB-03 Reply Simulator
+    if (method === 'POST' && url.pathname === '/api/simulate-reply') {
+      if (!isApiRequestAuthorized(req, config, settingsStore)) {
+        sendJson(res, 401, { error: 'Unauthorized' });
+        return;
+      }
+
+      try {
+        const body = await readJsonBody(req);
+        const fromRaw = String(body.from || body.phone || body.chatId || '').trim();
+        const text = String(body.text ?? '').trim();
+        const messageId = String(body.messageId || `sim_${Date.now()}`);
+
+        if (!fromRaw || !text) {
+          sendJson(res, 400, { error: 'Both from/phone and text are required.' });
+          return;
+        }
+
+        const phone = normalizePhone(fromRaw, config.DEFAULT_COUNTRY_CODE);
+        const event: CbReplyEvent = {
+          fromMe: false,
+          messageId,
+          from: toCanonicalChatId(phone, config.DEFAULT_COUNTRY_CODE),
+          phone,
+          text,
+          timestamp: new Date().toISOString(),
+          provider: 'simulator',
+        };
+
+        const result = await forwardReplyToN8n(event, config, journal);
+        sender.recordActivity({
+          id: messageId,
+          direction: 'inbound',
+          timestamp: new Date().toISOString(),
+          peer: event.from,
+          preview: `[SIM] ${text}`.slice(0, 90),
+          status: result.success ? 'forwarded' : 'failed_journaled',
+        });
+
+        sendJson(res, result.success ? 200 : 502, {
+          forwardedTo: config.N8N_REPLY_WEBHOOK_URL,
+          n8nStatus: result.statusCode || 0,
+          n8nResponse: result.responseText || result.error || '',
+          payload: event,
+        });
+      } catch (err) {
+        sendJson(res, 500, { error: err instanceof Error ? err.message : String(err) });
+      }
+      return;
+    }
+
+    // 6b. WhatsApp Signup & Provider Mode Config (used by client-ui & dashboard)
+    if (url.pathname === '/api/whatsapp/config') {
+      if (
+        !isApiRequestAuthorized(req, config, settingsStore) &&
+        !isDashboardAuthenticated(req, config.DASHBOARD_PASSWORD)
+      ) {
+        sendJson(res, 401, { ok: false, error: 'Unauthorized' });
+        return;
+      }
+
+      if (method === 'GET') {
+        sendJson(res, 200, {
+          ok: true,
+          providerMode: config.PROVIDER_MODE,
+          cloudApiEnabled: config.WA_CLOUD_ENABLED,
+          waGraphVersion: config.WA_GRAPH_VERSION,
+          waPhoneNumberId: config.WA_PHONE_NUMBER_ID,
+          hasAccessToken: Boolean(config.WA_ACCESS_TOKEN),
+          hasVerifyToken: Boolean(config.WA_VERIFY_TOKEN),
+          connected: config.WA_CLOUD_ENABLED
+            ? Boolean(config.WA_PHONE_NUMBER_ID && config.WA_ACCESS_TOKEN)
+            : sender.isConnected,
+          userPhone: sender.userPhone,
+          userName: sender.userName,
+        });
+        return;
+      }
+
+      if (method === 'POST') {
+        try {
+          const body = await readJsonBody(req);
+          const modeRaw = String(body.providerMode || config.PROVIDER_MODE).trim().toLowerCase();
+          const providerMode = modeRaw === 'cloud_api' ? 'cloud_api' : 'baileys';
+
+          if (providerMode === 'cloud_api') {
+            const phoneId = String(body.waPhoneNumberId || config.WA_PHONE_NUMBER_ID || '').trim();
+            const token = String(body.waAccessToken || config.WA_ACCESS_TOKEN || '').trim();
+            if (!phoneId || !token) {
+              sendJson(res, 400, {
+                ok: false,
+                error: 'WA Phone Number ID and Access Token are required for Cloud API mode.',
+              });
+              return;
+            }
+          }
+
+          settingsStore.updateWhatsAppConfig(config, {
+            providerMode,
+            waGraphVersion: typeof body.waGraphVersion === 'string' ? body.waGraphVersion : undefined,
+            waPhoneNumberId: typeof body.waPhoneNumberId === 'string' ? body.waPhoneNumberId : undefined,
+            waAccessToken: typeof body.waAccessToken === 'string' ? body.waAccessToken : undefined,
+            waVerifyToken: typeof body.waVerifyToken === 'string' ? body.waVerifyToken : undefined,
+          });
+
+          if (providerMode === 'baileys' && !sender.isConnected && !sender.qrCodeDataUrl && sender.start) {
+            sender.start().catch(err => logger.error('Failed to start Baileys after mode switch', { error: String(err) }));
+          }
+
+          logger.info('Updated WhatsApp provider configuration from signup UI', {
+            providerMode: config.PROVIDER_MODE,
+            hasPhoneNumberId: Boolean(config.WA_PHONE_NUMBER_ID),
+            hasAccessToken: Boolean(config.WA_ACCESS_TOKEN),
+          });
+
+          sendJson(res, 200, {
+            ok: true,
+            providerMode: config.PROVIDER_MODE,
+            cloudApiEnabled: config.WA_CLOUD_ENABLED,
+            waGraphVersion: config.WA_GRAPH_VERSION,
+            waPhoneNumberId: config.WA_PHONE_NUMBER_ID,
+            hasAccessToken: Boolean(config.WA_ACCESS_TOKEN),
+            hasVerifyToken: Boolean(config.WA_VERIFY_TOKEN),
+          });
+        } catch (err) {
+          sendJson(res, 400, { ok: false, error: err instanceof Error ? err.message : String(err) });
+        }
+        return;
+      }
+    }
+
+    // 7. Unified System Control Plane Proxy & Health Routes (/api/system/*)
+    if (await handleSystemRoutes(req, res, url, method, config, sender, journal, settingsStore)) {
+      return;
+    }
+
+    // 8. Optional Dashboard Login / Logout (skipped when DASHBOARD_PASSWORD is blank)
+    if (url.pathname === '/login') {
+      if (!config.DASHBOARD_PASSWORD) {
+        res.writeHead(302, { Location: '/' });
+        res.end();
+        return;
+      }
+      if (method === 'GET') {
+        res.writeHead(200, { 'Content-Type': 'text/html; charset=utf-8' });
+        res.end(renderLoginPage(false));
+        return;
+      }
+      if (method === 'POST') {
+        const raw = await readBody(req);
+        const params = new URLSearchParams(raw);
+        const password = params.get('password') || '';
+        if (password === config.DASHBOARD_PASSWORD) {
+          res.writeHead(302, {
+            Location: '/',
+            'Set-Cookie': createAuthCookieHeader(password),
+          });
+          res.end();
+        } else {
+          res.writeHead(401, { 'Content-Type': 'text/html; charset=utf-8' });
+          res.end(renderLoginPage(true));
+        }
+        return;
+      }
+    }
+
+    if (url.pathname === '/logout' && method === 'POST') {
+      res.writeHead(302, {
+        Location: config.DASHBOARD_PASSWORD ? '/login' : '/',
+        'Set-Cookie': createLogoutCookieHeader(),
+      });
+      res.end();
+      return;
+    }
+
+    // 8. Dashboard Authentication Gate (only enforced if DASHBOARD_PASSWORD is non-empty)
+    if (!isDashboardAuthenticated(req, config.DASHBOARD_PASSWORD)) {
+      if (url.pathname.startsWith('/api/')) {
+        sendJson(res, 401, { error: 'Unauthorized. Please login to dashboard.' });
+        return;
+      }
+      res.writeHead(302, { Location: '/login' });
+      res.end();
+      return;
+    }
+
+    // 9. API Keys & n8n Connection Management Routes
+    if (method === 'GET' && url.pathname === '/api/keys') {
+      sendJson(res, 200, {
+        apiKeyRequired: isApiKeyConfigured(config, settingsStore),
+        envKeyConfigured: Boolean(config.GATEWAY_API_KEY.trim()),
+        keys: settingsStore.listApiKeys(),
+        n8nReplyWebhookUrl: config.N8N_REPLY_WEBHOOK_URL,
+        hasWebhookSecret: Boolean(config.N8N_WEBHOOK_SECRET),
+      });
+      return;
+    }
+
+    if (method === 'POST' && url.pathname === '/api/keys') {
+      try {
+        const body = await readJsonBody(req);
+        const name = String(body.name || 'n8n Key');
+        const created = settingsStore.createApiKey(name);
+        logger.info('Created new gateway API key', { id: created.record.id, name: created.record.name });
+        sendJson(res, 201, {
+          key: created.record,
+          plainKey: created.plainKey,
+        });
+      } catch (err) {
+        sendJson(res, 400, { error: err instanceof Error ? err.message : 'Invalid request body' });
+      }
+      return;
+    }
+
+    const revokeMatch = url.pathname.match(/^\/api\/keys\/([^/]+)\/revoke$/);
+    if (method === 'POST' && revokeMatch) {
+      const id = decodeURIComponent(revokeMatch[1] || '');
+      const ok = settingsStore.revokeApiKey(id);
+      if (!ok) {
+        sendJson(res, 404, { error: 'API key not found' });
+        return;
+      }
+      logger.info('Revoked gateway API key', { id });
+      sendJson(res, 200, { ok: true, id });
+      return;
+    }
+
+    const deleteMatch = url.pathname.match(/^\/api\/keys\/([^/]+)$/);
+    if (method === 'DELETE' && deleteMatch) {
+      const id = decodeURIComponent(deleteMatch[1] || '');
+      const ok = settingsStore.deleteApiKey(id);
+      if (!ok) {
+        sendJson(res, 404, { error: 'API key not found' });
+        return;
+      }
+      logger.info('Deleted gateway API key', { id });
+      sendJson(res, 200, { ok: true, id });
+      return;
+    }
+
+    if (method === 'POST' && url.pathname === '/api/n8n/config') {
+      try {
+        const body = await readJsonBody(req);
+        const webhookUrl = String(body.n8nReplyWebhookUrl || '').trim();
+        const secret = typeof body.n8nWebhookSecret === 'string' ? body.n8nWebhookSecret : undefined;
+        const clearSecret = body.clearSecret === true;
+
+        let parsed: URL;
+        try {
+          parsed = new URL(webhookUrl);
+        } catch {
+          sendJson(res, 400, { ok: false, error: 'Invalid n8n webhook URL.' });
+          return;
+        }
+        if (parsed.protocol !== 'http:' && parsed.protocol !== 'https:') {
+          sendJson(res, 400, { ok: false, error: 'Webhook URL must use http:// or https://.' });
+          return;
+        }
+
+        settingsStore.updateN8nConfig(config, parsed.toString(), secret, clearSecret);
+        logger.info('Updated n8n connection settings from UI', {
+          n8nReplyWebhookUrl: config.N8N_REPLY_WEBHOOK_URL,
+          hasWebhookSecret: Boolean(config.N8N_WEBHOOK_SECRET),
+        });
+        sendJson(res, 200, {
+          ok: true,
+          n8nReplyWebhookUrl: config.N8N_REPLY_WEBHOOK_URL,
+          hasWebhookSecret: Boolean(config.N8N_WEBHOOK_SECRET),
+        });
+      } catch (err) {
+        sendJson(res, 400, { ok: false, error: err instanceof Error ? err.message : String(err) });
+      }
+      return;
+    }
+
+    if (method === 'POST' && url.pathname === '/api/n8n/test') {
+      const startedAt = Date.now();
+      try {
+        const body = await readJsonBody(req);
+        const mode = body.mode === 'webhook' ? 'webhook' : 'ping';
+        const rawTarget = String(body.n8nReplyWebhookUrl || config.N8N_REPLY_WEBHOOK_URL || '').trim();
+
+        let parsed: URL;
+        try {
+          parsed = new URL(rawTarget);
+        } catch {
+          sendJson(res, 400, { reachable: false, error: 'Invalid n8n webhook URL.' });
+          return;
+        }
+        if (parsed.protocol !== 'http:' && parsed.protocol !== 'https:') {
+          sendJson(res, 400, { reachable: false, error: 'Webhook URL must use http:// or https://.' });
+          return;
+        }
+
+        if (mode === 'ping') {
+          const healthzUrl = `${parsed.origin}/healthz`;
+          try {
+            const resp = await fetch(healthzUrl, {
+              method: 'GET',
+              signal: AbortSignal.timeout(5000),
+            });
+            const text = await resp.text().catch(() => '');
+            sendJson(res, 200, {
+              reachable: resp.ok,
+              mode: 'ping',
+              healthzUrl,
+              webhookUrl: parsed.toString(),
+              statusCode: resp.status,
+              latencyMs: Date.now() - startedAt,
+              response: text.slice(0, 300),
+            });
+          } catch (err) {
+            sendJson(res, 502, {
+              reachable: false,
+              mode: 'ping',
+              healthzUrl,
+              webhookUrl: parsed.toString(),
+              latencyMs: Date.now() - startedAt,
+              error: err instanceof Error ? err.message : String(err),
+            });
+          }
+          return;
+        }
+
+        const headers: Record<string, string> = {
+          'Content-Type': 'application/json',
+          'X-CB-Message-Id': `gw_test_${Date.now()}`,
+          'X-CB-Session-Id': config.SESSION_ID,
+          'X-CB-Test-Ping': 'true',
+        };
+        if (config.N8N_WEBHOOK_SECRET) {
+          headers['X-Webhook-Secret'] = config.N8N_WEBHOOK_SECRET;
+        }
+
+        const testPayload: CbReplyEvent = {
+          fromMe: false,
+          messageId: `gw_test_${Date.now()}`,
+          from: '910000000000@c.us',
+          phone: '910000000000',
+          text: '__gateway_connection_test__',
+          timestamp: new Date().toISOString(),
+          provider: 'simulator',
+          senderName: 'Gateway Test',
+        };
+
+        try {
+          const resp = await fetch(parsed.toString(), {
+            method: 'POST',
+            headers,
+            body: JSON.stringify(testPayload),
+            signal: AbortSignal.timeout(config.N8N_TIMEOUT_MS),
+          });
+          const text = await resp.text().catch(() => '');
+          sendJson(res, resp.ok ? 200 : 502, {
+            reachable: resp.ok,
+            mode: 'webhook',
+            webhookUrl: parsed.toString(),
+            statusCode: resp.status,
+            latencyMs: Date.now() - startedAt,
+            response: text.slice(0, 500),
+          });
+        } catch (err) {
+          sendJson(res, 502, {
+            reachable: false,
+            mode: 'webhook',
+            webhookUrl: parsed.toString(),
+            latencyMs: Date.now() - startedAt,
+            error: err instanceof Error ? err.message : String(err),
+          });
+        }
+      } catch (err) {
+        sendJson(res, 400, { reachable: false, error: err instanceof Error ? err.message : String(err) });
+      }
+      return;
+    }
+
+    // 10. QR Status JSON, Activity Feed, Logout & Control Panel HTML
+    if (method === 'GET' && url.pathname === '/api/qr') {
+      sendJson(res, 200, {
+        connected: sender.isConnected,
+        provider: config.PROVIDER_MODE,
+        qrDataUrl: sender.qrCodeDataUrl,
+        qrRawString: sender.qrRawString,
+      });
+      return;
+    }
+
+    if (method === 'GET' && url.pathname === '/api/activity') {
+      sendJson(res, 200, { activity: sender.getRecentActivity() });
+      return;
+    }
+
+    if (method === 'POST' && url.pathname === '/api/session/logout') {
+      await sender.logoutSession();
+      sendJson(res, 200, {
+        success: true,
+        message: 'Logged out. Scan the new QR code to reconnect.',
+      });
+      return;
+    }
+
+    if (method === 'GET' && (url.pathname === '/control-plane' || url.pathname === '/system')) {
+      res.writeHead(200, { 'Content-Type': 'text/html; charset=utf-8' });
+      res.end(renderControlPlanePageHtml(Boolean(config.DASHBOARD_PASSWORD)));
+      return;
+    }
+
+    if (method === 'GET' && (url.pathname === '/api-keys' || url.pathname === '/api-key' || url.pathname === '/n8n')) {
+      res.writeHead(200, { 'Content-Type': 'text/html; charset=utf-8' });
+      res.end(renderApiKeysPageHtml(Boolean(config.DASHBOARD_PASSWORD)));
+      return;
+    }
+
+    if (method === 'GET' && (url.pathname === '/' || url.pathname === '/qr')) {
+      res.writeHead(200, { 'Content-Type': 'text/html; charset=utf-8' });
+      res.end(renderDashboardHtml(Boolean(config.DASHBOARD_PASSWORD)));
+      return;
+    }
+
+    sendJson(res, 404, { error: 'Route not found' });
+  });
+}

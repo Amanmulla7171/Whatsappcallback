@@ -1,0 +1,304 @@
+{
+  "name": "CB-04: Audited Daily Received Report & Multi-Channel Escalation",
+  "nodes": [
+    {
+      "parameters": {
+        "rule": { "interval": [{ "triggerAtHour": 19 }] }
+      },
+      "id": "c6c92c1c-885e-4867-b258-8763390d1ebb",
+      "name": "Schedule: 7:00 PM IST Daily Report1",
+      "type": "n8n-nodes-base.scheduleTrigger",
+      "typeVersion": 1.2,
+      "position": [640, 544]
+    },
+    {
+      "parameters": {
+        "httpMethod": "POST",
+        "path": "cb-daily-report",
+        "responseMode": "responseNode",
+        "options": {}
+      },
+      "id": "3317c269-f1b8-494f-bab7-47d92344307f",
+      "name": "Webhook: On-Demand Daily Report1",
+      "type": "n8n-nodes-base.webhook",
+      "typeVersion": 2.1,
+      "position": [640, 752],
+      "webhookId": "df0cbc0d-65fa-4552-90ca-d602b7f25a49"
+    },
+    {
+      "parameters": {
+        "jsCode": "const hasWebhookInput = Boolean($json.headers || $json.body);\nconst body = $json.body || {};\nconst dryRun = body.dry_run === true;\nconst sendWhatsapp = body.send_whatsapp !== undefined ? Boolean(body.send_whatsapp) : !dryRun;\nconst sendEmail = body.send_email !== undefined ? Boolean(body.send_email) : null;\nconst daysBack = Math.min(Math.max(Number(body.days_back) || 60, 1), 365);\nconst page = Math.max(1, Number(body.page) || 1);\nconst pageSize = Math.min(Math.max(Number(body.page_size) || 50, 1), 500);\nconst rawStatus = String(body.status_filter || 'ALL').trim().toUpperCase();\nconst statusFilter = ['ALL', 'YES', 'NO', 'NO_REPLY', 'PENDING'].includes(rawStatus) ? rawStatus : 'ALL';\nconst search = String(body.search || '').trim();\n\n// Skip loading all child raw_row_json rows on scheduled cron or paginated dashboard queries unless explicitly requested\nconst includeExcelRows = !hasWebhookInput\n  ? false\n  : (body.include_excel_rows !== undefined ? Boolean(body.include_excel_rows) : body.page === undefined);\n\nreturn [{\n  json: {\n    tenant_slug: String(body.tenant_slug || 'default-client').trim() || 'default-client',\n    dry_run: dryRun,\n    send_whatsapp: sendWhatsapp,\n    send_email: sendEmail,\n    support_whatsapp_override: body.support_whatsapp_no ? String(body.support_whatsapp_no).trim() : null,\n    report_email_override: body.report_email_to ? String(body.report_email_to).trim() : null,\n    email_subject: body.email_subject ? String(body.email_subject).trim() : null,\n    days_back: daysBack,\n    page,\n    page_size: pageSize,\n    offset: (page - 1) * pageSize,\n    status_filter: statusFilter,\n    search,\n    include_excel_rows: includeExcelRows\n  }\n}];"
+      },
+      "id": "f4c9a1d2-3b5e-4c7a-9e01-23456789abcd",
+      "name": "Code: Normalize Report Params",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [880, 656]
+    },
+    {
+      "parameters": {
+        "operation": "executeQuery",
+        "query": "SELECT\n  id AS tenant_id,\n  support_whatsapp_no,\n  report_email_to,\n  COALESCE(send_report_whatsapp, TRUE) AS send_report_whatsapp,\n  COALESCE(send_report_email, FALSE) AS send_report_email\nFROM cb_tenants\nWHERE tenant_slug = $1\nLIMIT 1;",
+        "options": { "queryReplacement": "={{ [$json.tenant_slug] }}" }
+      },
+      "id": "eaa757dc-eaf9-47b1-84ca-4d6d1ddc74b4",
+      "name": "Postgres: Load Tenant Support Config",
+      "type": "n8n-nodes-base.postgres",
+      "typeVersion": 2.5,
+      "position": [1120, 656],
+      "alwaysOutputData": true,
+      "credentials": { "postgres": { "id": "IB6g1iiCDs7UdgL4", "name": "Postgres account 2" } }
+    },
+    {
+      "parameters": {
+        "conditions": {
+          "options": { "caseSensitive": true, "leftValue": "", "typeValidation": "strict", "version": 2 },
+          "conditions": [
+            {
+              "id": "cb04a-tenant-ok",
+              "leftValue": "={{ Boolean($json.tenant_id) }}",
+              "rightValue": true,
+              "operator": { "type": "boolean", "operation": "equals" }
+            }
+          ],
+          "combinator": "and"
+        },
+        "options": {}
+      },
+      "id": "f4c9a1d2-3b5e-4c7a-9e01-23456789abce",
+      "name": "IF: Tenant Found?",
+      "type": "n8n-nodes-base.if",
+      "typeVersion": 2.2,
+      "position": [1260, 656]
+    },
+    {
+      "parameters": {
+        "respondWith": "json",
+        "responseBody": "={{ { status: 'TENANT_NOT_FOUND', tenant_slug: $('Code: Normalize Report Params').first().json.tenant_slug } }}",
+        "options": { "responseCode": 404 }
+      },
+      "id": "f4c9a1d2-3b5e-4c7a-9e01-23456789abcf",
+      "name": "Respond 404 Tenant Not Found",
+      "type": "n8n-nodes-base.respondToWebhook",
+      "typeVersion": 1.1,
+      "position": [1360, 864]
+    },
+    {
+      "parameters": {
+        "operation": "executeQuery",
+        "query": "WITH mark_no_reply AS (\n  UPDATE cb_vendor_groups g\n  SET\n    status = 'NO_REPLY',\n    support_notified_at = NOW(),\n    support_reason = 'NO_REPLY_AFTER_DAY_5',\n    followup2_text = COALESCE(g.followup2_text, 'No Reply After Day +5 (Escalated)'),\n    updated_at = NOW()\n  WHERE $2::boolean = FALSE\n    AND g.tenant_id = $1::uuid\n    AND g.status = 'PENDING'\n    AND g.followup_stage = 'DAY_5_SENT'\n    AND g.day5_sent_at < NOW() - INTERVAL '24 hours'\n  RETURNING g.id\n),\nwindowed AS (\n  SELECT\n    g.id AS group_id,\n    g.rmf_code,\n    g.enterprise_name,\n    g.whatsapp_no,\n    g.billing_date AS billing_date_raw,\n    TO_CHAR(g.billing_date, 'DD-MM-YYYY') AS billing_date,\n    g.dispatch_nos,\n    g.invoice_nos,\n    g.courier_names,\n    g.item_count,\n    g.total_amount,\n    g.followup_stage,\n    g.status,\n    g.followup1_text,\n    g.followup2_text,\n    g.support_reason,\n    g.created_at,\n    (g.status = 'YES' AND (g.last_replied_at AT TIME ZONE 'Asia/Kolkata')::date = (NOW() AT TIME ZONE 'Asia/Kolkata')::date) AS received_today,\n    ((g.day3_sent_at AT TIME ZONE 'Asia/Kolkata')::date = (NOW() AT TIME ZONE 'Asia/Kolkata')::date\n      OR (g.day5_sent_at AT TIME ZONE 'Asia/Kolkata')::date = (NOW() AT TIME ZONE 'Asia/Kolkata')::date) AS messaged_today\n  FROM cb_vendor_groups g\n  WHERE g.tenant_id = $1::uuid\n    AND g.billing_date >= ((NOW() AT TIME ZONE 'Asia/Kolkata')::date - ($3::int))\n),\nglobal_stats AS (\n  SELECT\n    COUNT(*)::int AS total_batches,\n    COUNT(*) FILTER (WHERE messaged_today)::int AS messaged_today,\n    COUNT(*) FILTER (WHERE received_today)::int AS received_today_vendors,\n    COALESCE(SUM(item_count) FILTER (WHERE received_today), 0)::int AS received_today_orders,\n    COALESCE(SUM(total_amount) FILTER (WHERE received_today), 0)::numeric AS received_today_amount,\n    COUNT(*) FILTER (WHERE status = 'YES')::int AS total_yes_vendors,\n    COALESCE(SUM(item_count) FILTER (WHERE status = 'YES'), 0)::int AS total_yes_orders,\n    COUNT(*) FILTER (WHERE status = 'NO')::int AS total_no_vendors,\n    COALESCE(SUM(item_count) FILTER (WHERE status = 'NO'), 0)::int AS total_no_orders,\n    COUNT(*) FILTER (WHERE status = 'NO_REPLY')::int AS total_no_reply_vendors,\n    COALESCE(SUM(item_count) FILTER (WHERE status = 'NO_REPLY'), 0)::int AS total_no_reply_orders,\n    COUNT(*) FILTER (WHERE status NOT IN ('YES', 'NO', 'NO_REPLY'))::int AS total_pending_vendors,\n    COALESCE(SUM(item_count) FILTER (WHERE status NOT IN ('YES', 'NO', 'NO_REPLY')), 0)::int AS total_pending_orders\n  FROM windowed\n),\naction_rows AS (\n  SELECT\n    enterprise_name,\n    rmf_code,\n    status,\n    dispatch_nos,\n    whatsapp_no\n  FROM windowed\n  WHERE status IN ('NO', 'NO_REPLY')\n  ORDER BY billing_date_raw DESC, created_at DESC\n  LIMIT 15\n),\nfiltered AS (\n  SELECT *\n  FROM windowed w\n  WHERE ($4::text = 'ALL' OR w.status = $4::text)\n    AND (\n      $5::text = ''\n      OR w.enterprise_name ILIKE '%' || $5::text || '%'\n      OR w.rmf_code ILIKE '%' || $5::text || '%'\n      OR COALESCE(w.whatsapp_no, '') ILIKE '%' || $5::text || '%'\n      OR COALESCE(w.dispatch_nos, '') ILIKE '%' || $5::text || '%'\n      OR COALESCE(w.invoice_nos, '') ILIKE '%' || $5::text || '%'\n    )\n),\nfiltered_count AS (\n  SELECT COUNT(*)::int AS total_matching_vendors FROM filtered\n),\npaged AS (\n  SELECT\n    group_id, rmf_code, enterprise_name, whatsapp_no, billing_date, dispatch_nos,\n    invoice_nos, courier_names, item_count, total_amount, followup_stage, status,\n    followup1_text, followup2_text, support_reason, received_today, messaged_today\n  FROM filtered\n  ORDER BY billing_date_raw DESC, created_at DESC\n  LIMIT $6::int OFFSET $7::int\n)\nSELECT\n  row_to_json(gs.*) AS global_stats,\n  fc.total_matching_vendors,\n  COALESCE((SELECT jsonb_agg(row_to_json(ar.*)) FROM action_rows ar), '[]'::jsonb) AS action_list,\n  COALESCE((SELECT jsonb_agg(row_to_json(p.*)) FROM paged p), '[]'::jsonb) AS vendors_page\nFROM global_stats gs\nCROSS JOIN filtered_count fc;",
+        "options": {
+          "queryReplacement": "={{ [$json.tenant_id, $('Code: Normalize Report Params').first().json.dry_run, $('Code: Normalize Report Params').first().json.days_back, $('Code: Normalize Report Params').first().json.status_filter, $('Code: Normalize Report Params').first().json.search, $('Code: Normalize Report Params').first().json.page_size, $('Code: Normalize Report Params').first().json.offset] }}"
+        }
+      },
+      "id": "51a1b5db-ddfd-477c-b00f-c984668440b5",
+      "name": "Postgres: Escalate Post-Day-5 No-Reply & Fetch Vendors",
+      "type": "n8n-nodes-base.postgres",
+      "typeVersion": 2.5,
+      "position": [1460, 656],
+      "executeOnce": true,
+      "alwaysOutputData": true,
+      "credentials": { "postgres": { "id": "IB6g1iiCDs7UdgL4", "name": "Postgres account 2" } }
+    },
+    {
+      "parameters": {
+        "conditions": {
+          "options": { "caseSensitive": true, "leftValue": "", "typeValidation": "strict", "version": 2 },
+          "conditions": [
+            {
+              "id": "cb04a-inc-excel",
+              "leftValue": "={{ $('Code: Normalize Report Params').first().json.include_excel_rows }}",
+              "rightValue": true,
+              "operator": { "type": "boolean", "operation": "equals" }
+            }
+          ],
+          "combinator": "and"
+        },
+        "options": {}
+      },
+      "id": "f4c9a1d2-3b5e-4c7a-9e01-23456789abd0",
+      "name": "IF: Include Excel Rows?",
+      "type": "n8n-nodes-base.if",
+      "typeVersion": 2.2,
+      "position": [1660, 656]
+    },
+    {
+      "parameters": {
+        "operation": "executeQuery",
+        "query": "SELECT\n  di.excel_row_no,\n  di.raw_row_json,\n  g.followup_stage,\n  g.status,\n  COALESCE(g.followup1_text, '') AS followup1_text,\n  COALESCE(g.followup2_text, '') AS followup2_text\nFROM cb_dispatch_items di\nJOIN cb_vendor_groups g ON g.id = di.group_id\nWHERE di.tenant_id = $1::uuid\n  AND g.billing_date >= ((NOW() AT TIME ZONE 'Asia/Kolkata')::date - ($2::int))\nORDER BY g.billing_date DESC, di.excel_row_no ASC\nLIMIT 5000;",
+        "options": {
+          "queryReplacement": "={{ [$('Postgres: Load Tenant Support Config').first().json.tenant_id, $('Code: Normalize Report Params').first().json.days_back] }}"
+        }
+      },
+      "id": "d4e080f6-c4a9-4083-8720-bf5ba5e6b9f9",
+      "name": "Postgres: Fetch All Child Excel Rows",
+      "type": "n8n-nodes-base.postgres",
+      "typeVersion": 2.5,
+      "position": [1860, 544],
+      "executeOnce": true,
+      "alwaysOutputData": true,
+      "credentials": { "postgres": { "id": "IB6g1iiCDs7UdgL4", "name": "Postgres account 2" } }
+    },
+    {
+      "parameters": {
+        "jsCode": "const params = $('Code: Normalize Report Params').first().json || {};\nconst cfg = $('Postgres: Load Tenant Support Config').first().json || {};\nconst agg = $('Postgres: Escalate Post-Day-5 No-Reply & Fetch Vendors').first().json || {};\nconst gs = agg.global_stats || {};\nconst vendors = Array.isArray(agg.vendors_page) ? agg.vendors_page : [];\nconst actionRows = Array.isArray(agg.action_list) ? agg.action_list : [];\nconst totalMatching = Number(agg.total_matching_vendors ?? vendors.length);\n\nlet items = [];\nif (params.include_excel_rows) {\n  try {\n    items = $('Postgres: Fetch All Child Excel Rows').all().map((i) => i.json).filter((r) => r && r.raw_row_json);\n  } catch {\n    items = [];\n  }\n}\n\nconst todayStr = new Date().toLocaleDateString('en-IN', { timeZone: 'Asia/Kolkata', day: '2-digit', month: 'short', year: 'numeric' });\nlet supportPhone = String(params.support_whatsapp_override || cfg.support_whatsapp_no || '').replace(/\\D/g, '');\nif (supportPhone.length === 11 && supportPhone.startsWith('0')) supportPhone = supportPhone.slice(1);\nif (supportPhone.length === 10 && /^[6-9]/.test(supportPhone)) supportPhone = `91${supportPhone}`;\n\nconst reportEmailTo = String(params.report_email_override || cfg.report_email_to || '').trim();\nconst emailSubject = params.email_subject || `Daily Dispatch Delivery Report — ${todayStr}`;\n\nconst totalBatches = Number(gs.total_batches || 0);\nconst messagedToday = Number(gs.messaged_today || 0);\nconst receivedTodayVendors = Number(gs.received_today_vendors || 0);\nconst receivedTodayOrders = Number(gs.received_today_orders || 0);\nconst receivedTodayAmount = Number(gs.received_today_amount || 0);\nconst totalYesVendors = Number(gs.total_yes_vendors || 0);\nconst totalYesOrders = Number(gs.total_yes_orders || 0);\nconst totalNoVendors = Number(gs.total_no_vendors || 0);\nconst totalNoOrders = Number(gs.total_no_orders || 0);\nconst totalNoReplyVendors = Number(gs.total_no_reply_vendors || 0);\nconst totalNoReplyOrders = Number(gs.total_no_reply_orders || 0);\nconst totalPendingVendors = Number(gs.total_pending_vendors || 0);\nconst totalPendingOrders = Number(gs.total_pending_orders || 0);\n\nconst supportActionList = actionRows.map((v) => {\n  const label = v.status === 'NO' ? 'Replied *NO*' : '*No Reply*';\n  return `• *${v.enterprise_name}* (${v.rmf_code}) — ${label} | Docs: ${v.dispatch_nos} | +${v.whatsapp_no || 'N/A'}`;\n});\nconst totalEscalations = totalNoVendors + totalNoReplyVendors;\n\nconst reportLines = [\n  `📊 *Daily Dispatch Delivery Report — ${todayStr}*`,\n  ``,\n  `📅 *Today's Highlights:*`,\n  `• Vendors Messaged Today: *${messagedToday}*`,\n  `• Confirmed Received Today: *${receivedTodayVendors} Vendors* (${receivedTodayOrders} orders | ₹${receivedTodayAmount.toFixed(2)})`,\n  ``,\n  `📦 *Overall Summary (${totalBatches} Consolidated Vendor Batches):*`,\n  `✅ *Received (YES):* ${totalYesVendors} vendors (${totalYesOrders} orders)`,\n  `❌ *Not Arrived (NO):* ${totalNoVendors} vendors (${totalNoOrders} orders)`,\n  `🔕 *No Reply (Escalated):* ${totalNoReplyVendors} vendors (${totalNoReplyOrders} orders)`,\n  `⏳ *Pending / In Window:* ${totalPendingVendors} vendors (${totalPendingOrders} orders)`\n];\n\nif (totalEscalations > 0 && supportActionList.length > 0) {\n  reportLines.push(``, `🚨 *Support Team Action List (${totalEscalations}):*`, ...supportActionList.slice(0, 12));\n  if (totalEscalations > 12) {\n    reportLines.push(`• ...and ${totalEscalations - 12} more vendors (see daily Excel report).`);\n  }\n}\n\nfunction escHtml(s) {\n  return String(s ?? '').replace(/[&<>\"']/g, (m) => ({ '&':'&amp;','<':'&lt;','>':'&gt;','\"':'&quot;',\"'\":'&#39;' }[m]));\n}\n\nconst tableRowsHtml = vendors.slice(0, 100).map((v) =>\n  `<tr><td>${escHtml(v.billing_date)}</td><td><strong>${escHtml(v.enterprise_name)}</strong> (${escHtml(v.rmf_code)})</td><td>${escHtml(v.dispatch_nos)}</td><td>${escHtml(v.item_count)}</td><td>₹${Number(v.total_amount || 0).toFixed(2)}</td><td><strong>${escHtml(v.status)}</strong></td><td>${escHtml(v.followup1_text || '-')}</td></tr>`\n).join('');\n\nconst emailHtml = `\n  <div style=\"font-family:Arial,sans-serif;color:#1e293b;max-width:760px;\">\n    <h2>Daily Dispatch Delivery Report &mdash; ${escHtml(todayStr)}</h2>\n    <p><strong>Messaged Today:</strong> ${messagedToday} | <strong>Confirmed Today:</strong> ${receivedTodayVendors} vendors (${receivedTodayOrders} orders, ₹${receivedTodayAmount.toFixed(2)})</p>\n    <p><strong>YES:</strong> ${totalYesVendors} | <strong>NO:</strong> ${totalNoVendors} | <strong>No Reply:</strong> ${totalNoReplyVendors} | <strong>Pending:</strong> ${totalPendingVendors}</p>\n    <table border=\"1\" cellpadding=\"6\" cellspacing=\"0\" style=\"border-collapse:collapse;width:100%;font-size:13px;\">\n      <thead><tr style=\"background:#f1f5f9;\"><th>Date</th><th>Franchisee</th><th>Dispatch Docs</th><th>Orders</th><th>Amount</th><th>Status</th><th>Follow-Up</th></tr></thead>\n      <tbody>${tableRowsHtml}</tbody>\n    </table>\n  </div>\n`;\n\nconst excelRows = items.map((r) => ({\n  ...(r.raw_row_json || {}),\n  'Followup1': r.followup1_text || '',\n  'Followup 2': r.followup2_text || '',\n  'Live Status': r.status || 'PENDING'\n}));\n\nconst wantWa = params.send_whatsapp && (params.support_whatsapp_override || cfg.send_report_whatsapp !== false);\nconst canSendWa = !params.dry_run && wantWa && supportPhone.length >= 11;\nconst wantEmail = params.send_email !== null ? params.send_email : Boolean(cfg.send_report_email);\nconst canSendEmail = !params.dry_run && wantEmail && reportEmailTo.includes('@');\n\nreturn [{\n  json: {\n    date: todayStr,\n    dryRun: Boolean(params.dry_run),\n    supportChatId: supportPhone.length >= 11 ? `${supportPhone}@c.us` : '',\n    sendWhatsappDigest: canSendWa,\n    sendEmailDigest: canSendEmail,\n    reportEmailTo,\n    emailSubject,\n    emailHtml,\n    digestText: reportLines.join('\\n'),\n    metrics: {\n      totalBatches,\n      messagedToday,\n      receivedTodayVendors,\n      receivedTodayOrders,\n      receivedTodayAmount: Number(receivedTodayAmount.toFixed(2)),\n      totalYesVendors,\n      totalYesOrders,\n      totalNoVendors,\n      totalNoOrders,\n      totalNoReplyVendors,\n      totalNoReplyOrders,\n      totalPendingVendors,\n      totalPendingOrders\n    },\n    pagination: {\n      page: params.page,\n      pageSize: params.page_size,\n      totalMatchingVendors: totalMatching,\n      totalPages: Math.max(1, Math.ceil(totalMatching / params.page_size)),\n      daysBack: params.days_back\n    },\n    vendors,\n    excelRows\n  }\n}];"
+      },
+      "id": "9b2c9770-2f5f-4812-b22e-d24e5a421a48",
+      "name": "Code: Build Daily Report & Excel Payload",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [2080, 656]
+    },
+    {
+      "parameters": {
+        "conditions": {
+          "options": { "caseSensitive": true, "leftValue": "", "typeValidation": "strict", "version": 2 },
+          "conditions": [
+            {
+              "id": "cb04a-can-send",
+              "leftValue": "={{ $json.sendWhatsappDigest }}",
+              "rightValue": true,
+              "operator": { "type": "boolean", "operation": "equals" }
+            }
+          ],
+          "combinator": "and"
+        },
+        "options": {}
+      },
+      "id": "942aa226-e2df-41b2-8a2a-5c6c4ecae8d3",
+      "name": "IF: Support WhatsApp Configured?",
+      "type": "n8n-nodes-base.if",
+      "typeVersion": 2.2,
+      "position": [2304, 656]
+    },
+    {
+      "parameters": {
+        "method": "POST",
+        "url": "http://whatsapp-gateway:3000/api/messages/send",
+        "sendHeaders": true,
+        "headerParameters": {
+          "parameters": [
+            { "name": "X-API-Key", "value": "={{ $env.GATEWAY_API_KEY || '' }}" }
+          ]
+        },
+        "sendBody": true,
+        "specifyBody": "json",
+        "jsonBody": "={{ JSON.stringify({ chatId: $json.supportChatId, text: $json.digestText }) }}",
+        "options": { "timeout": 10000 }
+      },
+      "id": "9075018d-4e20-4c1d-b9c8-195416986586",
+      "name": "HTTP: Send Daily Report to Support",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [2528, 544],
+      "onError": "continueRegularOutput"
+    },
+    {
+      "parameters": {
+        "conditions": {
+          "options": { "caseSensitive": true, "leftValue": "", "typeValidation": "strict", "version": 2 },
+          "conditions": [
+            {
+              "id": "cb04a-can-email",
+              "leftValue": "={{ $('Code: Build Daily Report & Excel Payload').first().json.sendEmailDigest }}",
+              "rightValue": true,
+              "operator": { "type": "boolean", "operation": "equals" }
+            }
+          ],
+          "combinator": "and"
+        },
+        "options": {}
+      },
+      "id": "e4a71b2c-9c8d-4f01-a234-567890abcdef",
+      "name": "IF: Email Report Enabled?",
+      "type": "n8n-nodes-base.if",
+      "typeVersion": 2.2,
+      "position": [2752, 656]
+    },
+    {
+      "parameters": {
+        "fromEmail": "={{ $env.SMTP_FROM_EMAIL || 'reports@dispatch-automation.local' }}",
+        "toEmail": "={{ $('Code: Build Daily Report & Excel Payload').first().json.reportEmailTo }}",
+        "subject": "={{ $('Code: Build Daily Report & Excel Payload').first().json.emailSubject }}",
+        "html": "={{ $('Code: Build Daily Report & Excel Payload').first().json.emailHtml }}",
+        "options": {}
+      },
+      "id": "e4a71b2c-9c8d-4f01-a234-567890abcdf0",
+      "name": "Email: Send Daily Report",
+      "type": "n8n-nodes-base.emailSend",
+      "typeVersion": 2.1,
+      "position": [2976, 544],
+      "onError": "continueRegularOutput"
+    },
+    {
+      "parameters": {
+        "respondWith": "json",
+        "responseBody": "={{ $('Code: Build Daily Report & Excel Payload').first().json }}",
+        "options": { "responseCode": 200 }
+      },
+      "id": "b8a2d0fe-2a3d-4bb2-8907-02af2e18908a",
+      "name": "Respond Daily Report JSON1",
+      "type": "n8n-nodes-base.respondToWebhook",
+      "typeVersion": 1.1,
+      "position": [3200, 672]
+    }
+  ],
+  "pinData": {},
+  "connections": {
+    "Schedule: 7:00 PM IST Daily Report1": {
+      "main": [[{ "node": "Code: Normalize Report Params", "type": "main", "index": 0 }]]
+    },
+    "Webhook: On-Demand Daily Report1": {
+      "main": [[{ "node": "Code: Normalize Report Params", "type": "main", "index": 0 }]]
+    },
+    "Code: Normalize Report Params": {
+      "main": [[{ "node": "Postgres: Load Tenant Support Config", "type": "main", "index": 0 }]]
+    },
+    "Postgres: Load Tenant Support Config": {
+      "main": [[{ "node": "IF: Tenant Found?", "type": "main", "index": 0 }]]
+    },
+    "IF: Tenant Found?": {
+      "main": [
+        [{ "node": "Postgres: Escalate Post-Day-5 No-Reply & Fetch Vendors", "type": "main", "index": 0 }],
+        [{ "node": "Respond 404 Tenant Not Found", "type": "main", "index": 0 }]
+      ]
+    },
+    "Postgres: Escalate Post-Day-5 No-Reply & Fetch Vendors": {
+      "main": [[{ "node": "IF: Include Excel Rows?", "type": "main", "index": 0 }]]
+    },
+    "IF: Include Excel Rows?": {
+      "main": [
+        [{ "node": "Postgres: Fetch All Child Excel Rows", "type": "main", "index": 0 }],
+        [{ "node": "Code: Build Daily Report & Excel Payload", "type": "main", "index": 0 }]
+      ]
+    },
+    "Postgres: Fetch All Child Excel Rows": {
+      "main": [[{ "node": "Code: Build Daily Report & Excel Payload", "type": "main", "index": 0 }]]
+    },
+    "Code: Build Daily Report & Excel Payload": {
+      "main": [[{ "node": "IF: Support WhatsApp Configured?", "type": "main", "index": 0 }]]
+    },
+    "IF: Support WhatsApp Configured?": {
+      "main": [
+        [{ "node": "HTTP: Send Daily Report to Support", "type": "main", "index": 0 }],
+        [{ "node": "IF: Email Report Enabled?", "type": "main", "index": 0 }]
+      ]
+    },
+    "HTTP: Send Daily Report to Support": {
+      "main": [[{ "node": "IF: Email Report Enabled?", "type": "main", "index": 0 }]]
+    },
+    "IF: Email Report Enabled?": {
+      "main": [
+        [{ "node": "Email: Send Daily Report", "type": "main", "index": 0 }],
+        [{ "node": "Respond Daily Report JSON1", "type": "main", "index": 0 }]
+      ]
+    },
+    "Email: Send Daily Report": {
+      "main": [[{ "node": "Respond Daily Report JSON1", "type": "main", "index": 0 }]]
+    }
+  },
+  "active": true,
+  "settings": { "executionOrder": "v1", "binaryMode": "separate", "availableInMCP": false },
+  "id": "tF3spuxVW6Lb82q6",
+  "tags": []
+}
