@@ -82,7 +82,9 @@ jobs:
             if [ ! -d "$DEPLOY_DIR/.git" ]; then
               sudo mkdir -p "$DEPLOY_DIR"
               sudo chown -R "$(whoami)":"$(whoami)" "$DEPLOY_DIR"
-              git clone -b main "$AUTH_URL" "$DEPLOY_DIR"
+              cd "$DEPLOY_DIR"
+              git init -b main
+              git remote add origin "$AUTH_URL"
             fi
             cd "$DEPLOY_DIR"
             git remote set-url origin "$AUTH_URL"
