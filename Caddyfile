@@ -1,0 +1,22 @@
+# Automatic Let's Encrypt HTTPS Reverse Proxy for Meta Cloud API Webhooks & Portal
+# Usage on VPS: set PORTAL_DOMAIN in .env and run: docker compose --profile tls up -d
+
+{$PORTAL_DOMAIN:localhost} {
+    encode gzip
+
+    # Public Meta Cloud API webhook (WhatsApp App calls this HTTPS URL)
+    handle /webhook/whatsapp* {
+        reverse_proxy whatsapp-gateway:3000
+    }
+
+    # Optional n8n webhook subpath if sharing one domain
+    handle /n8n/* {
+        uri strip_prefix /n8n
+        reverse_proxy n8n:5678
+    }
+
+    # Password-protected Client Operations Portal & APIs
+    handle {
+        reverse_proxy whatsapp-gateway:3000
+    }
+}

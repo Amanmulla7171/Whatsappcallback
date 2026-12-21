@@ -1,6 +1,8 @@
 (() => {
   const CFG_KEY = 'cb_client_portal_config_v1';
   const CUST_KEY = 'cb_client_portal_customizations_v1';
+  const THEME_KEY = 'cb_portal_theme_v1';
+  const DOGRAH_KEY = 'cb_dograh_config_v1';
 
   const DEFAULT_TEMPLATE = [
     '📦 *Delivery Confirmation — {{stage_label}}*',
@@ -25,6 +27,13 @@
     vendors: [],
     excelRows: [],
     statusFilter: 'ALL',
+    stateFilter: 'ALL',
+    cityFilter: 'ALL',
+    courierFilter: 'ALL',
+    stageFilter: 'ALL',
+    waStatusFilter: 'ALL',
+    dateFrom: '',
+    dateTo: '',
     searchQuery: '',
     daysBack: 60,
     page: 1,
@@ -32,38 +41,34 @@
     totalMatching: 0,
     totalPages: 1,
     selectedFile: null,
-    lastReportData: null
+    lastReportData: null,
+    stateRules: [],
+    callQaMap: {},
+    activeCallGroupId: null
   };
 
-  function defaultUrls() {
-    if (typeof window !== 'undefined' && window.location && window.location.protocol !== 'file:') {
-      return {
-        n8nUrl: `${window.location.origin}/n8n`,
-        gatewayUrl: `${window.location.origin}/gw`
-      };
-    }
-    return {
-      n8nUrl: 'http://localhost:5678',
-      gatewayUrl: 'http://localhost:3000'
-    };
+  function isServedFromHttp() {
+    return window.location.protocol === 'http:' || window.location.protocol === 'https:';
   }
 
   function loadConfig() {
-    const defs = defaultUrls();
+    const httpHosted = isServedFromHttp();
+    const defaultMode = httpHosted ? 'gateway_proxy' : 'direct_n8n';
+    const defaultGateway = httpHosted ? window.location.origin : 'http://localhost:3002';
     try {
       const saved = JSON.parse(localStorage.getItem(CFG_KEY) || '{}');
       return {
-        mode: saved.mode || 'direct_n8n',
-        n8nUrl: (saved.n8nUrl || defs.n8nUrl).replace(/\/+$/, ''),
-        gatewayUrl: (saved.gatewayUrl || defs.gatewayUrl).replace(/\/+$/, ''),
+        mode: saved.mode || defaultMode,
+        n8nUrl: (saved.n8nUrl || 'http://localhost:5678').replace(/\/+$/, ''),
+        gatewayUrl: (saved.gatewayUrl || defaultGateway).replace(/\/+$/, ''),
         apiKey: saved.apiKey || '',
         tenantSlug: saved.tenantSlug || 'default-client'
       };
     } catch {
       return {
-        mode: 'direct_n8n',
-        n8nUrl: defs.n8nUrl,
-        gatewayUrl: defs.gatewayUrl,
+        mode: defaultMode,
+        n8nUrl: 'http://localhost:5678',
+        gatewayUrl: defaultGateway,
         apiKey: '',
         tenantSlug: 'default-client'
       };
@@ -102,6 +107,7 @@
       if (kind === 'upload') return { url: `${c.gatewayUrl}/api/system/upload`, headers: gatewayHeaders(false) };
       if (kind === 'followup') return { url: `${c.gatewayUrl}/api/system/followup/trigger`, headers: gatewayHeaders(true) };
       if (kind === 'report') return { url: `${c.gatewayUrl}/api/system/report/daily`, headers: gatewayHeaders(true) };
+      if (kind === 'settings') return { url: `${c.gatewayUrl}/api/system/settings`, headers: gatewayHeaders(true) };
       if (kind === 'reply') return { url: `${c.gatewayUrl}/api/simulate-reply`, headers: gatewayHeaders(true) };
     }
     if (kind === 'upload') return { url: `${c.n8nUrl}/webhook/cb-dispatch-upload`, headers: {} };
@@ -116,6 +122,7 @@
     const target = resolveEndpoint(kind);
     const res = await fetch(target.url, {
       method: 'POST',
+      credentials: 'same-origin',
       headers: isFormData ? (state.config.mode === 'gateway_proxy' ? gatewayHeaders(false) : {}) : target.headers,
       body: isFormData ? body : JSON.stringify(body)
     });
@@ -160,18 +167,37 @@
   }
 
   // ---------- Status Checks ----------
+  async function checkSessionGateStatus() {
+    if (!isServedFromHttp()) return;
+    try {
+      const res = await fetch(`${state.config.gatewayUrl}/api/auth/session`, { credentials: 'same-origin' });
+      const data = await res.json();
+      if (res.ok && data.passwordRequired) {
+        document.getElementById('portalLogoutForm')?.classList.remove('hidden');
+      }
+    } catch {
+      // Ignore if running standalone against older gateway
+    }
+  }
+
   async function checkGatewayStatus() {
     const pill = document.getElementById('waStatusBtn');
     const txt = document.getElementById('waStatusText');
     try {
-      const res = await fetch(`${state.config.gatewayUrl}/api/status`, { headers: gatewayHeaders(false) });
+      const res = await fetch(`${state.config.gatewayUrl}/api/status`, { credentials: 'same-origin' });
       const data = await res.json();
       if (data.connected) {
         pill.className = 'pill pill-ok';
-        txt.textContent = `WhatsApp: +${data.userPhone || 'Connected'}`;
+        txt.textContent = data.provider === 'cloud_api'
+          ? 'WhatsApp: Cloud API Ready'
+          : data.provider === 'simulator'
+            ? 'WhatsApp: Simulator Ready'
+            : `WhatsApp: +${data.userPhone || 'Connected'}`;
       } else {
         pill.className = 'pill pill-warn';
-        txt.textContent = 'WhatsApp: Scan QR';
+        txt.textContent = data.provider === 'cloud_api'
+          ? 'WhatsApp: Set Cloud API Key'
+          : 'WhatsApp: Scan QR';
       }
     } catch {
       pill.className = 'pill pill-err';
@@ -179,7 +205,31 @@
     }
   }
 
-  // ---------- Live Operations Dashboard (CB-04 dry_run + pagination) ----------
+  function activeReportFilters() {
+    return {
+      status_filter: state.statusFilter,
+      state_filter: state.stateFilter,
+      city_filter: state.cityFilter,
+      courier_filter: state.courierFilter,
+      stage_filter: state.stageFilter,
+      wa_status_filter: state.waStatusFilter,
+      date_from: state.dateFrom || null,
+      date_to: state.dateTo || null,
+      search: state.searchQuery
+    };
+  }
+
+  function populateFilterDropdown(selectId, values, currentVal, allLabel) {
+    const el = document.getElementById(selectId);
+    if (!el) return;
+    const opts = [`<option value="ALL">${allLabel}</option>`].concat(
+      (values || []).map(v => `<option value="${esc(v)}">${esc(v)}</option>`)
+    );
+    el.innerHTML = opts.join('');
+    el.value = (values || []).includes(currentVal) ? currentVal : 'ALL';
+  }
+
+  // ---------- Live Operations Dashboard (CB-04 dry_run + pagination + multi-filters) ----------
   async function refreshLiveDashboard() {
     const n8nPill = document.getElementById('n8nStatusPill');
     const n8nTxt = document.getElementById('n8nStatusText');
@@ -191,8 +241,7 @@
         days_back: state.daysBack,
         page: state.page,
         page_size: state.pageSize,
-        status_filter: state.statusFilter,
-        search: state.searchQuery,
+        ...activeReportFilters(),
         include_excel_rows: false
       });
 
@@ -215,6 +264,15 @@
         ? d.vendors
         : deriveVendorsFromExcelRows(d.excelRows || []);
 
+      if (d.filterOptions) {
+        populateFilterDropdown('filterState', d.filterOptions.states, state.stateFilter, 'All States');
+        populateFilterDropdown('filterCity', d.filterOptions.cities, state.cityFilter, 'All Locations');
+        populateFilterDropdown('filterCourier', d.filterOptions.couriers, state.courierFilter, 'All Couriers');
+        populateFilterDropdown('repStateFilter', d.filterOptions.states, state.stateFilter, 'All States');
+        populateFilterDropdown('repCityFilter', d.filterOptions.cities, state.cityFilter, 'All Locations');
+        populateFilterDropdown('repCourierFilter', d.filterOptions.couriers, state.courierFilter, 'All Couriers');
+      }
+
       if (d.pagination) {
         state.page = Number(d.pagination.page || 1);
         state.pageSize = Number(d.pagination.pageSize || state.pageSize);
@@ -228,6 +286,8 @@
       renderKpis(d.metrics || {});
       renderVendorTable(Boolean(d.pagination));
       renderReportPreview(d);
+      updateCallbackPipelineSummary(d.metrics || {}, state.vendors);
+      renderCallingDashboard();
       document.getElementById('dashDigestText').textContent = d.digestText || 'No report text.';
       document.getElementById('trackerMeta').textContent =
         `Last synced: ${new Date().toLocaleTimeString()} • ${(d.metrics?.totalBatches ?? state.totalMatching)} total batches in last ${state.daysBack} days`;
@@ -256,6 +316,7 @@
     const s = String(st || 'PENDING').toUpperCase();
     if (s === 'YES') return '<span class="badge badge-yes">YES</span>';
     if (s === 'NO') return '<span class="badge badge-no">NO</span>';
+    if (s === 'PARTIAL_ISSUE') return '<span class="badge badge-partial">PARTIAL ISSUE</span>';
     if (s === 'NO_REPLY') return '<span class="badge badge-noreply">NO REPLY</span>';
     return '<span class="badge badge-pending">PENDING</span>';
   }
@@ -290,24 +351,33 @@
     document.getElementById('nextPageBtn').disabled = state.page >= totalPages;
 
     if (pageRows.length === 0) {
-      tbody.innerHTML = '<tr><td colspan="9" class="empty-cell">No vendor batches match the current filter.</td></tr>';
+      tbody.innerHTML = '<tr><td colspan="10" class="empty-cell">No vendor batches match the current filter.</td></tr>';
       return;
     }
 
     tbody.innerHTML = pageRows.map(v => {
-      const canTrigger = v.group_id && (v.status === 'PENDING' || v.status === 'NO');
+      const canTrigger = v.group_id && (v.status === 'PENDING' || v.status === 'NO' || v.status === 'PARTIAL_ISSUE');
       const notes = [v.followup1_text, v.followup2_text].filter(Boolean).join(' | ') || '-';
+      const quotedHtml = v.quoted_status_note ? `<blockquote class="quote-box">${esc(v.quoted_status_note)}</blockquote>` : '';
+      const waDeliv = String(v.wa_delivery_status || 'PENDING').toUpperCase();
+      const waClass = waDeliv === 'READ' ? 'wa-read'
+        : waDeliv === 'DELIVERED' ? 'wa-delivered'
+        : waDeliv === 'SENT' ? 'wa-sent'
+        : waDeliv === 'FAILED' ? 'wa-failed'
+        : 'wa-pending';
+      const locLine = [v.city, v.state].filter(Boolean).join(', ') || '-';
       const actionBtn = canTrigger
         ? `<button class="btn btn-primary btn-sm trigger-one-btn" data-gid="${esc(v.group_id)}" data-name="${esc(v.enterprise_name)}">Send Follow-Up</button>`
         : '<span class="muted">-</span>';
       return `<tr>
         <td>${esc(v.billing_date || '-')}</td>
         <td><strong>${esc(v.enterprise_name || '-')}</strong><div class="muted">${esc(v.rmf_code || '')}</div></td>
+        <td>${esc(locLine)}</td>
         <td>${esc(v.whatsapp_no ? '+' + v.whatsapp_no : 'Missing')}</td>
         <td><div>${esc(v.dispatch_nos || '-')}</div><div class="muted">${esc(v.invoice_nos || '')}</div></td>
         <td>${esc(v.item_count || 1)} orders<div class="muted">₹${Number(v.total_amount || 0).toFixed(2)}</div></td>
-        <td>${esc(v.followup_stage || 'UPLOADED')}</td>
-        <td class="muted">${esc(notes)}</td>
+        <td><div>${esc(v.followup_stage || 'UPLOADED')}</div><span class="wa-badge ${waClass}" title="${esc(v.wa_delivery_error || '')}">${esc(waDeliv)}</span></td>
+        <td class="muted">${esc(notes)}${quotedHtml}</td>
         <td>${statusBadge(v.status)}</td>
         <td>${actionBtn}</td>
       </tr>`;
@@ -344,17 +414,76 @@
     }
   }
 
+  async function pollBackgroundJob(jobId, onProgress) {
+    for (let i = 0; i < 180; i++) {
+      await new Promise(r => setTimeout(r, 1000));
+      const res = await fetch(`${state.config.gatewayUrl}/api/system/jobs/${encodeURIComponent(jobId)}`, {
+        credentials: 'same-origin',
+        headers: gatewayHeaders(false)
+      });
+      if (!res.ok) throw new Error(`Job poll HTTP ${res.status}`);
+      const data = await res.json();
+      const job = data.job;
+      if (!job) throw new Error('Missing job status');
+      if (onProgress) onProgress(job);
+      if (job.status === 'completed') return job.result;
+      if (job.status === 'failed') throw new Error(job.error || 'Background job failed');
+    }
+    throw new Error('Background job timed out after 3 minutes');
+  }
+
+  async function isGatewayDbReady() {
+    if (state.config.mode !== 'gateway_proxy') return false;
+    try {
+      const res = await fetch(`${state.config.gatewayUrl}/api/system/health`, {
+        credentials: 'same-origin',
+        headers: gatewayHeaders(false)
+      });
+      if (!res.ok) return false;
+      const h = await res.json();
+      return Boolean(h?.database?.connected);
+    } catch {
+      return false;
+    }
+  }
+
   document.getElementById('runDueBatchBtn').addEventListener('click', async () => {
-    if (!confirm('Trigger CB-02 to message all currently due Day +3 / Day +5 vendors?')) return;
+    if (!confirm('Trigger follow-up dispatch for all currently due Day +3 / Day +5 vendors?')) return;
     const btn = document.getElementById('runDueBatchBtn');
     const orig = btn.textContent;
     btn.disabled = true;
     btn.textContent = 'Running...';
     try {
       const custTpl = document.getElementById('custTemplate').value.trim();
+      const dbReady = await isGatewayDbReady();
+      if (dbReady) {
+        const res = await fetch(`${state.config.gatewayUrl}/api/system/dispatch/run`, {
+          method: 'POST',
+          credentials: 'same-origin',
+          headers: gatewayHeaders(true),
+          body: JSON.stringify({
+            tenant_slug: state.config.tenantSlug,
+            async: true,
+            auto_drain: true,
+            batch_limit: 100,
+            ...(custTpl ? { custom_template: custTpl } : {})
+          })
+        });
+        const data = await res.json();
+        if (res.ok && data.jobId) {
+          const result = await pollBackgroundJob(data.jobId, job => {
+            const p = job.progress || {};
+            btn.textContent = `Sending ${p.processedCount || 0}/${p.claimedTotal || '?'}...`;
+          });
+          showToast(`Concurrent dispatch complete: sent=${result?.sentCount ?? 0}, failed=${result?.failedCount ?? 0}`, 'ok');
+          await refreshLiveDashboard();
+          return;
+        }
+      }
+
       const resp = await postEndpoint('followup', {
         tenant_slug: state.config.tenantSlug,
-        batch_limit: 50,
+        batch_limit: 100,
         ...(custTpl ? { custom_template: custTpl } : {})
       });
       if (resp.ok) {
@@ -364,54 +493,195 @@
         showToast(`CB-02 aborted (HTTP ${resp.status}): ${resp.data?.reason || resp.text}`, 'err');
       }
     } catch (err) {
-      showToast(`CB-02 request failed: ${err.message}`, 'err');
+      showToast(`Follow-up batch failed: ${err.message}`, 'err');
     } finally {
       btn.disabled = false;
       btn.textContent = orig;
     }
   });
 
-  // ---------- CSV Export ----------
+  // ---------- Excel (.xlsx) & CSV Export (Multi-Filtered) ----------
   function csvEscape(v) {
     const s = String(v === null || v === undefined ? '' : v);
     return /[",\r\n]/.test(s) ? `"${s.replace(/"/g, '""')}"` : s;
   }
 
-  async function downloadExcelCsv() {
-    showToast('Preparing Excel CSV export...', 'info');
-    try {
-      const resp = await postEndpoint('report', {
-        tenant_slug: state.config.tenantSlug,
-        dry_run: true,
-        days_back: state.daysBack,
-        include_excel_rows: true
+  function triggerBlobDownload(blob, filename) {
+    const url = URL.createObjectURL(blob);
+    const a = document.createElement('a');
+    a.href = url;
+    a.download = filename;
+    document.body.appendChild(a);
+    a.click();
+    a.remove();
+    URL.revokeObjectURL(url);
+  }
+
+  async function fetchFilteredExportData() {
+    const tenantSlug = (document.getElementById('repTenantSlug')?.value || state.config.tenantSlug || 'default-client').trim();
+    const dbReady = await isGatewayDbReady();
+    if (dbReady) {
+      const res = await fetch(`${state.config.gatewayUrl}/api/system/report/export-job`, {
+        method: 'POST',
+        credentials: 'same-origin',
+        headers: gatewayHeaders(true),
+        body: JSON.stringify({
+          tenant_slug: tenantSlug,
+          days_back: state.daysBack,
+          ...activeReportFilters(),
+          export_limit: 50000
+        })
       });
-      const rows = (resp.ok && Array.isArray(resp.data?.excelRows)) ? resp.data.excelRows : state.excelRows;
-      if (!rows.length) {
-        showToast('No Excel rows available to export in this window.', 'err');
+      if (res.ok) {
+        const jobData = await res.json();
+        if (jobData.jobId) {
+          const result = await pollBackgroundJob(jobData.jobId);
+          const summaryVendors = Array.isArray(result?.summaryVendors) ? result.summaryVendors : [];
+          const excelRows = Array.isArray(result?.excelRows) ? result.excelRows : [];
+          const tickets = Array.isArray(result?.tickets) ? result.tickets : [];
+          const zeroOrders = Array.isArray(result?.zeroOrders) ? result.zeroOrders : [];
+          const callLogs = Array.isArray(result?.callLogs) ? result.callLogs : [];
+          state.excelRows = excelRows;
+          return { summaryVendors, excelRows, tickets, zeroOrders, callLogs };
+        }
+      }
+    }
+
+    const resp = await postEndpoint('report', {
+      tenant_slug: tenantSlug,
+      dry_run: true,
+      days_back: state.daysBack,
+      ...activeReportFilters(),
+      include_excel_rows: true,
+      export_limit: 25000
+    });
+    if (!resp.ok || !resp.data) {
+      throw new Error(`Report API HTTP ${resp.status}`);
+    }
+    const summaryVendors = Array.isArray(resp.data.summaryVendors) && resp.data.summaryVendors.length
+      ? resp.data.summaryVendors
+      : (Array.isArray(resp.data.vendors) ? resp.data.vendors : []);
+    const excelRows = Array.isArray(resp.data.excelRows) ? resp.data.excelRows : [];
+    state.excelRows = excelRows;
+    return { summaryVendors, excelRows, tickets: [], zeroOrders: [], callLogs: [] };
+  }
+
+  async function downloadExcelWorkbook() {
+    showToast('Generating multi-filter Excel (.xlsx) report...', 'info');
+    try {
+      const { summaryVendors, excelRows, tickets, zeroOrders, callLogs } = await fetchFilteredExportData();
+      if (!summaryVendors.length && !excelRows.length && !tickets.length) {
+        showToast('No records match your current filters.', 'err');
         return;
       }
-      state.excelRows = rows;
+
+      const summaryHeaders = [
+        'Billing Date', 'RMF Code', 'Franchisee / Vendor', 'State', 'Location / City',
+        'Distributor', 'WhatsApp No', 'Dispatch Docs', 'Invoices', 'Courier',
+        'Orders', 'Total Amount', 'Stage', 'WA Delivery', 'Live Status', 'Quoted Reply', 'Follow-Up 1', 'Follow-Up 2'
+      ];
+      const summaryRows = summaryVendors.map(v => [
+        v.billing_date || '',
+        v.rmf_code || '',
+        v.enterprise_name || '',
+        v.state || '',
+        v.city || '',
+        v.distributor_name || '',
+        v.whatsapp_no || '',
+        v.dispatch_nos || '',
+        v.invoice_nos || '',
+        v.courier_names || '',
+        Number(v.item_count || 0),
+        Number(v.total_amount || 0),
+        v.followup_stage || 'UPLOADED',
+        v.wa_delivery_status || 'PENDING',
+        v.status || 'PENDING',
+        v.quoted_status_note || '',
+        v.followup1_text || '',
+        v.followup2_text || ''
+      ]);
+
+      const sheets = [{ name: 'Vendor Summary', headers: summaryHeaders, rows: summaryRows }];
+
+      if (excelRows.length > 0) {
+        const detailCols = Array.from(new Set(excelRows.flatMap(r => Object.keys(r || {}))));
+        const detailRows = excelRows.map(r => detailCols.map(c => r[c] ?? ''));
+        sheets.push({ name: 'Detailed Dispatch Items', headers: detailCols, rows: detailRows });
+      }
+
+      if (tickets && tickets.length > 0) {
+        const tHeaders = [
+          'Ticket #', 'RMF Code', 'Franchisee', 'State', 'City', 'WhatsApp',
+          'Channel', 'Category', 'Department', 'Priority', 'Status', 'Resolution',
+          'SLA Breached', 'AI Summary', 'Original Message'
+        ];
+        const tRows = tickets.map(t => [
+          t.ticket_number || '', t.rmf_code || '', t.enterprise_name || '', t.state || '', t.city || '', t.whatsapp_no || '',
+          t.source_channel || '', t.issue_category || '', t.department || '', t.priority || '', t.status || '',
+          t.resolution_code || '', t.sla_breached ? 'YES' : 'NO', t.ai_summary || '', t.original_message || ''
+        ]);
+        sheets.push({ name: 'Customer Care Tickets', headers: tHeaders, rows: tRows });
+      }
+
+      if (zeroOrders && zeroOrders.length > 0) {
+        const zHeaders = ['RMF Code', 'Franchisee', 'State', 'City', 'Distributor', 'WhatsApp', 'Last Order Date', 'Days Inactive', 'Historical Batches', 'Historical Value'];
+        const zRows = zeroOrders.map(z => [
+          z.rmf_code || '', z.enterprise_name || '', z.state || '', z.city || '', z.distributor_name || '',
+          z.whatsapp_no || '', z.last_order_date || 'Never', Number(z.days_since_last_order || 0),
+          Number(z.historical_batches || 0), Number(z.historical_value || 0)
+        ]);
+        sheets.push({ name: '15-Day Zero Orders', headers: zHeaders, rows: zRows });
+      }
+
+      if (callLogs && callLogs.length > 0) {
+        const cHeaders = [
+          'Call ID', 'Run Name', 'RMF Code', 'Franchisee', 'WhatsApp', 'State', 'City',
+          'Trigger Reason', 'Voice Language', 'Provider', 'Call Status', 'Disposition',
+          'Duration (s)', 'Department Routed', 'AI Summary', 'Transcript', 'Recording URL'
+        ];
+        const cRows = callLogs.map(c => [
+          c.id || '', c.workflow_run_name || (c.workflow_run_id ? String(c.workflow_run_id) : ''),
+          c.rmf_code || '', c.enterprise_name || '', c.whatsapp_no || '', c.state || '', c.city || '',
+          c.trigger_reason || '', c.language_label || c.language_code || '', c.provider || '',
+          c.call_status || '', c.call_disposition || '', Number(c.duration_sec || 0),
+          c.department_routed || '', c.ai_summary || '', c.transcript_text || '', c.recording_url || ''
+        ]);
+        sheets.push({ name: 'Calling Agent Report', headers: cHeaders, rows: cRows });
+      }
+
+      const blob = window.CBXlsxExport.buildXlsxBlob(sheets);
+      const stamp = new Date().toISOString().slice(0, 10);
+      triggerBlobDownload(blob, `cb-dispatch-report-${stamp}.xlsx`);
+      showToast(`Downloaded Excel (.xlsx) with ${sheets.length} sheet(s): ${summaryRows.length} vendors, ${excelRows.length} items!`, 'ok');
+    } catch (err) {
+      showToast(`Excel export error: ${err.message}`, 'err');
+    }
+  }
+
+  async function downloadExcelCsv() {
+    showToast('Preparing filtered CSV export...', 'info');
+    try {
+      const { excelRows, summaryVendors } = await fetchFilteredExportData();
+      const rows = excelRows.length ? excelRows : summaryVendors;
+      if (!rows.length) {
+        showToast('No rows match the selected filters.', 'err');
+        return;
+      }
       const cols = Array.from(new Set(rows.flatMap(r => Object.keys(r || {}))));
       const lines = [cols.map(csvEscape).join(',')];
       for (const r of rows) {
         lines.push(cols.map(c => csvEscape(r[c])).join(','));
       }
       const blob = new Blob(['\uFEFF' + lines.join('\r\n')], { type: 'text/csv;charset=utf-8;' });
-      const url = URL.createObjectURL(blob);
-      const a = document.createElement('a');
-      a.href = url;
-      a.download = `cb-dispatch-report-${new Date().toISOString().slice(0, 10)}.csv`;
-      document.body.appendChild(a);
-      a.click();
-      a.remove();
-      URL.revokeObjectURL(url);
-      showToast(`Downloaded ${rows.length} rows to CSV!`, 'ok');
+      triggerBlobDownload(blob, `cb-dispatch-report-${new Date().toISOString().slice(0, 10)}.csv`);
+      showToast(`Downloaded ${rows.length} filtered rows to CSV!`, 'ok');
     } catch (err) {
-      showToast(`Export error: ${err.message}`, 'err');
+      showToast(`CSV export error: ${err.message}`, 'err');
     }
   }
 
+  document.getElementById('exportXlsxTopBtn').addEventListener('click', downloadExcelWorkbook);
+  document.getElementById('repDownloadXlsxBtn').addEventListener('click', downloadExcelWorkbook);
   document.getElementById('exportCsvTopBtn').addEventListener('click', downloadExcelCsv);
   document.getElementById('repDownloadCsvBtn').addEventListener('click', downloadExcelCsv);
 
@@ -480,8 +750,6 @@
   // ---------- Reports & Delivery Channels (CB-04) ----------
   function renderReportPreview(d) {
     document.getElementById('repDigestPreview').textContent = d.digestText || 'No report text.';
-    const hasRows = (Array.isArray(d.excelRows) && d.excelRows.length > 0) || Number(d.metrics?.totalBatches || state.totalMatching || 0) > 0;
-    document.getElementById('repDownloadCsvBtn').disabled = !hasRows;
     document.getElementById('repChannelStatus').textContent = d.dryRun
       ? 'Preview mode (no messages sent).'
       : `WhatsApp sent: ${d.sendWhatsappDigest ? 'Yes (' + d.supportChatId + ')' : 'Skipped'} • Email sent: ${d.sendEmailDigest ? 'Yes (' + d.reportEmailTo + ')' : 'Skipped'}`;
@@ -494,6 +762,7 @@
       send_whatsapp: !dryRun && document.getElementById('repSendWhatsapp').checked,
       send_email: !dryRun && document.getElementById('repSendEmail').checked,
       days_back: Number(document.getElementById('repDaysBack').value || 60),
+      ...activeReportFilters(),
       include_excel_rows: false
     };
     const waOv = document.getElementById('repWaOverride').value.trim();
@@ -581,6 +850,22 @@
     if (s.custom_followup_template) {
       document.getElementById('custTemplate').value = s.custom_followup_template;
     }
+    if (s.day3_wait_days !== undefined && s.day3_wait_days !== null) {
+      document.getElementById('custDay3Days').value = s.day3_wait_days;
+    }
+    if (s.day5_wait_days !== undefined && s.day5_wait_days !== null) {
+      document.getElementById('custDay5Days').value = s.day5_wait_days;
+    }
+    if (s.zero_order_days !== undefined && s.zero_order_days !== null) {
+      document.getElementById('custZeroOrderDays').value = s.zero_order_days;
+    }
+    if (s.department_contacts_json && typeof s.department_contacts_json === 'object') {
+      const dc = s.department_contacts_json;
+      document.getElementById('custDeptLogistics').value = dc.LOGISTICS || '';
+      document.getElementById('custDeptWarehouse').value = dc.WAREHOUSE || '';
+      document.getElementById('custDeptSupport').value = dc.SUPPORT || '';
+      document.getElementById('custDeptAccounts').value = dc.ACCOUNTS || dc.SUPERVISOR || '';
+    }
     renderTemplatePreview();
   }
 
@@ -602,6 +887,13 @@
   document.getElementById('loadSettingsBtn').addEventListener('click', loadClientSettings);
 
   document.getElementById('saveSettingsBtn').addEventListener('click', async () => {
+    const deptContacts = {
+      LOGISTICS: document.getElementById('custDeptLogistics').value.trim(),
+      WAREHOUSE: document.getElementById('custDeptWarehouse').value.trim(),
+      SUPPORT: document.getElementById('custDeptSupport').value.trim(),
+      ACCOUNTS: document.getElementById('custDeptAccounts').value.trim(),
+      SUPERVISOR: document.getElementById('custDeptAccounts').value.trim()
+    };
     const payload = {
       action: 'save',
       tenant_slug: state.config.tenantSlug,
@@ -610,7 +902,11 @@
       exclude_by_hand: document.getElementById('custExcludeByHand').checked,
       send_report_whatsapp: document.getElementById('custDefaultWa').checked,
       send_report_email: document.getElementById('custDefaultEmail').checked,
-      custom_followup_template: document.getElementById('custTemplate').value.trim()
+      custom_followup_template: document.getElementById('custTemplate').value.trim(),
+      day3_wait_days: Number(document.getElementById('custDay3Days').value || 3),
+      day5_wait_days: Number(document.getElementById('custDay5Days').value || 5),
+      zero_order_days: Number(document.getElementById('custZeroOrderDays').value || 15),
+      department_contacts_json: deptContacts
     };
     localStorage.setItem(CUST_KEY, JSON.stringify(payload));
     applySettingsToUi(payload);
@@ -634,6 +930,88 @@
     });
   });
 
+  async function triggerSimulatedButtonReply(phone, replyText, buttonPayload, outEl) {
+    if (outEl) {
+      outEl.classList.remove('hidden');
+      outEl.textContent = `Sending clickable button reply "${replyText}" to CB-03...`;
+    }
+    const cleanPhone = String(phone || '').replace(/@.*/, '').replace(/\D/g, '');
+    const body = state.config.mode === 'gateway_proxy'
+      ? { from: cleanPhone, text: replyText, ...(buttonPayload ? { buttonPayload } : {}) }
+      : { fromMe: false, from: `${cleanPhone}@c.us`, phone: cleanPhone, text: replyText, ...(buttonPayload ? { buttonPayload } : {}), messageId: `sim_btn_${Date.now()}` };
+
+    try {
+      const resp = await postEndpoint('reply', body);
+      if (outEl) outEl.textContent = JSON.stringify(resp.data || resp.text, null, 2);
+      if (resp.ok) {
+        showToast(`Clickable reply "${replyText}" processed by CB-03!`, 'ok');
+        await refreshLiveDashboard();
+        await refreshInteractiveFeed();
+      } else {
+        showToast(`Reply HTTP ${resp.status}`, 'err');
+      }
+    } catch (err) {
+      if (outEl) outEl.textContent = `Request error: ${err.message}`;
+      showToast(`Clickable reply error: ${err.message}`, 'err');
+    }
+  }
+
+  function buildInteractiveBubbleHtml(item) {
+    const bodyText = item.fullText || item.preview || '';
+    const peerDigits = String(item.peer || item.to || '').replace(/@.*/, '').replace(/\D/g, '');
+    const btns = Array.isArray(item.buttons) && item.buttons.length > 0
+      ? item.buttons
+      : [
+          { id: 'CB_YES', title: '1 - Yes, Arrived' },
+          { id: 'CB_NO', title: '2 - No, Not Arrived' }
+        ];
+    const btnHtml = item.direction === 'outbound'
+      ? `<div class="wa-bubble-actions">${btns.map((b, idx) => {
+          const isYes = /^CB_YES/i.test(String(b.id || '')) || String(b.title || '').startsWith('1');
+          const replyVal = isYes ? '1' : '2';
+          return `<button type="button" class="wa-reply-btn ${isYes ? 'yes' : 'no'}" data-wa-phone="${esc(peerDigits)}" data-wa-reply="${replyVal}" data-wa-payload="${esc(b.id || (isYes ? 'CB_YES' : 'CB_NO'))}">${esc(b.title || `Option ${idx + 1}`)}</button>`;
+        }).join('')}</div>`
+      : '';
+    return `<div class="wa-bubble-card">
+      <div class="wa-bubble-meta">
+        <span>${item.direction === 'inbound' ? '⬅️ Inbound' : '➡️ Sent to +' + esc(peerDigits || 'vendor')}</span>
+        <span>${esc((item.timestamp || '').replace('T', ' ').slice(0, 19))}</span>
+      </div>
+      <div class="wa-bubble-body">${esc(bodyText)}</div>
+      ${btnHtml}
+    </div>`;
+  }
+
+  function renderInteractiveBubbles(container, items, outEl) {
+    if (!container) return;
+    if (!items || items.length === 0) {
+      container.innerHTML = '';
+      return;
+    }
+    container.innerHTML = items.slice(0, 5).map(buildInteractiveBubbleHtml).join('');
+    container.querySelectorAll('.wa-reply-btn').forEach(btn => {
+      btn.addEventListener('click', () => {
+        triggerSimulatedButtonReply(btn.dataset.waPhone, btn.dataset.waReply, btn.dataset.waPayload, outEl);
+      });
+    });
+  }
+
+  async function refreshInteractiveFeed() {
+    try {
+      const res = await fetch(`${state.config.gatewayUrl}/api/activity`, {
+        credentials: 'same-origin',
+        headers: gatewayHeaders(false)
+      });
+      if (!res.ok) return;
+      const data = await res.json();
+      const outbound = (data.activity || []).filter(a => a.direction === 'outbound');
+      renderInteractiveBubbles(document.getElementById('simInteractiveFeed'), outbound, document.getElementById('simOut'));
+      renderInteractiveBubbles(document.getElementById('waInteractivePreview'), outbound, document.getElementById('waTestOut'));
+    } catch {
+      // Ignore transient activity poll failures
+    }
+  }
+
   document.getElementById('simSendBtn').addEventListener('click', async () => {
     const from = document.getElementById('simPhone').value.trim();
     const text = document.getElementById('simText').value.trim();
@@ -642,26 +1020,8 @@
       return;
     }
     const out = document.getElementById('simOut');
-    out.classList.remove('hidden');
-    out.textContent = 'Sending simulated reply to CB-03...';
-
-    const body = state.config.mode === 'gateway_proxy'
-      ? { from, text }
-      : { fromMe: false, from: `${from.replace(/\D/g, '')}@c.us`, phone: from, text, messageId: `sim_${Date.now()}` };
-
-    try {
-      const resp = await postEndpoint('reply', body);
-      out.textContent = JSON.stringify(resp.data || resp.text, null, 2);
-      if (resp.ok) {
-        showToast('CB-03 processed simulated reply!', 'ok');
-        await refreshLiveDashboard();
-      } else {
-        showToast(`Simulator HTTP ${resp.status}`, 'err');
-      }
-    } catch (err) {
-      out.textContent = `Request error: ${err.message}`;
-      showToast(`Simulator error: ${err.message}`, 'err');
-    }
+    const buttonPayload = text === '1' ? 'CB_YES' : text === '2' ? 'CB_NO' : null;
+    await triggerSimulatedButtonReply(from, text, buttonPayload, out);
   });
 
   // ---------- Tabs, Search, Filters & Modals ----------
@@ -674,6 +1034,8 @@
   let searchTimer = null;
   document.getElementById('vendorSearch').addEventListener('input', e => {
     state.searchQuery = e.target.value;
+    const repSearch = document.getElementById('repSearch');
+    if (repSearch) repSearch.value = state.searchQuery;
     state.page = 1;
     clearTimeout(searchTimer);
     searchTimer = setTimeout(refreshLiveDashboard, 350);
@@ -717,10 +1079,93 @@
       document.querySelectorAll('.filter-pill').forEach(p => p.classList.remove('active'));
       pill.classList.add('active');
       state.statusFilter = pill.dataset.status;
+      const repStatus = document.getElementById('repStatusFilter');
+      if (repStatus) repStatus.value = state.statusFilter;
       state.page = 1;
       refreshLiveDashboard();
     });
   });
+
+  function syncFilterInputsFromState() {
+    const pairs = [
+      ['filterState', 'stateFilter'], ['repStateFilter', 'stateFilter'],
+      ['filterCity', 'cityFilter'], ['repCityFilter', 'cityFilter'],
+      ['filterCourier', 'courierFilter'], ['repCourierFilter', 'courierFilter'],
+      ['filterStage', 'stageFilter'], ['repStageFilter', 'stageFilter'],
+      ['filterWaStatus', 'waStatusFilter'], ['repWaStatusFilter', 'waStatusFilter'],
+      ['filterDateFrom', 'dateFrom'], ['repDateFrom', 'dateFrom'],
+      ['filterDateTo', 'dateTo'], ['repDateTo', 'dateTo'],
+      ['vendorSearch', 'searchQuery'], ['repSearch', 'searchQuery'],
+    ];
+    for (const [elId, key] of pairs) {
+      const el = document.getElementById(elId);
+      if (el) el.value = state[key] ?? '';
+    }
+    const repStatus = document.getElementById('repStatusFilter');
+    if (repStatus) repStatus.value = state.statusFilter;
+    document.querySelectorAll('.filter-pill').forEach(p => p.classList.toggle('active', p.dataset.status === state.statusFilter));
+  }
+
+  function bindMultiFilter(id, stateKey) {
+    const el = document.getElementById(id);
+    if (!el) return;
+    el.addEventListener('change', e => {
+      state[stateKey] = e.target.value || (stateKey.startsWith('date') ? '' : 'ALL');
+      syncFilterInputsFromState();
+      state.page = 1;
+      refreshLiveDashboard();
+    });
+  }
+  bindMultiFilter('filterState', 'stateFilter');
+  bindMultiFilter('filterCity', 'cityFilter');
+  bindMultiFilter('filterCourier', 'courierFilter');
+  bindMultiFilter('filterStage', 'stageFilter');
+  bindMultiFilter('filterWaStatus', 'waStatusFilter');
+  bindMultiFilter('filterDateFrom', 'dateFrom');
+  bindMultiFilter('filterDateTo', 'dateTo');
+
+  bindMultiFilter('repStateFilter', 'stateFilter');
+  bindMultiFilter('repCityFilter', 'cityFilter');
+  bindMultiFilter('repCourierFilter', 'courierFilter');
+  bindMultiFilter('repStageFilter', 'stageFilter');
+  bindMultiFilter('repWaStatusFilter', 'waStatusFilter');
+  bindMultiFilter('repDateFrom', 'dateFrom');
+  bindMultiFilter('repDateTo', 'dateTo');
+  bindMultiFilter('repStatusFilter', 'statusFilter');
+
+  document.getElementById('repDaysBack')?.addEventListener('change', e => {
+    state.daysBack = Number(e.target.value || 60);
+    document.getElementById('dashDaysBack').value = String(state.daysBack);
+    state.page = 1;
+    refreshLiveDashboard();
+  });
+
+  let repSearchTimer = null;
+  document.getElementById('repSearch')?.addEventListener('input', e => {
+    state.searchQuery = e.target.value;
+    document.getElementById('vendorSearch').value = state.searchQuery;
+    state.page = 1;
+    clearTimeout(repSearchTimer);
+    repSearchTimer = setTimeout(refreshLiveDashboard, 350);
+  });
+
+  function resetAllFilters() {
+    state.statusFilter = 'ALL';
+    state.stateFilter = 'ALL';
+    state.cityFilter = 'ALL';
+    state.courierFilter = 'ALL';
+    state.stageFilter = 'ALL';
+    state.waStatusFilter = 'ALL';
+    state.dateFrom = '';
+    state.dateTo = '';
+    state.searchQuery = '';
+    syncFilterInputsFromState();
+    state.page = 1;
+    refreshLiveDashboard();
+  }
+
+  document.getElementById('clearFiltersBtn')?.addEventListener('click', resetAllFilters);
+  document.getElementById('repResetFiltersBtn')?.addEventListener('click', resetAllFilters);
 
   const connModal = document.getElementById('connModal');
   document.getElementById('openConnModalBtn').addEventListener('click', () => {
@@ -755,7 +1200,7 @@
     const body = document.getElementById('qrModalBody');
     body.textContent = 'Checking gateway QR status...';
     try {
-      const res = await fetch(`${state.config.gatewayUrl}/api/qr`, { headers: gatewayHeaders(false) });
+      const res = await fetch(`${state.config.gatewayUrl}/api/qr`);
       const data = await res.json();
       if (data.connected) {
         body.innerHTML = '<div style="color:#4ade80;font-weight:700;">WhatsApp is connected and ready!</div>';
@@ -772,11 +1217,543 @@
   // ---------- WhatsApp Signup / Onboarding Tab ----------
   let waQrTimer = null;
 
+  async function loadStateRules() {
+    const tbody = document.getElementById('srTableBody');
+    if (!tbody) return;
+    try {
+      const res = await fetch(
+        `${state.config.gatewayUrl}/api/system/state-rules?tenant_slug=${encodeURIComponent(state.config.tenantSlug)}`,
+        { credentials: 'same-origin', headers: gatewayHeaders(false) }
+      );
+      if (!res.ok) {
+        tbody.innerHTML = '<tr><td colspan="6" class="empty-cell">State rules API unavailable (gateway DB not attached).</td></tr>';
+        return;
+      }
+      const data = await res.json();
+      const rules = Array.isArray(data.rules) ? data.rules : [];
+      state.stateRules = rules;
+      renderStateTimingStrip(rules);
+      if (rules.length === 0) {
+        tbody.innerHTML = '<tr><td colspan="6" class="empty-cell">No custom state rules configured yet (using tenant defaults).</td></tr>';
+        return;
+      }
+      tbody.innerHTML = rules.map(r => {
+        const waitTxt = (r.day3_wait_days !== null || r.day5_wait_days !== null)
+          ? `Day +${r.day3_wait_days ?? '-'} / +${r.day5_wait_days ?? '-'}`
+          : '<span class="muted">Tenant default</span>';
+        const winTxt = (r.send_start_hour !== null || r.send_end_hour !== null)
+          ? `${r.send_start_hour ?? 0}:00 – ${r.send_end_hour ?? 24}:00 IST`
+          : '<span class="muted">Anytime</span>';
+        return `<tr>
+          <td><strong>${esc(r.state_name)}</strong></td>
+          <td>${esc(r.language_code)}</td>
+          <td>${waitTxt}</td>
+          <td>${winTxt}</td>
+          <td><code>${esc(r.day3_template_name)}</code> / <code>${esc(r.day5_template_name)}</code></td>
+          <td><button type="button" class="btn btn-ghost btn-sm sr-del-btn" data-id="${esc(r.id)}">Delete</button></td>
+        </tr>`;
+      }).join('');
+      tbody.querySelectorAll('.sr-del-btn').forEach(btn => {
+        btn.addEventListener('click', async () => {
+          const delRes = await fetch(
+            `${state.config.gatewayUrl}/api/system/state-rules/${encodeURIComponent(btn.dataset.id)}?tenant_slug=${encodeURIComponent(state.config.tenantSlug)}`,
+            { method: 'DELETE', credentials: 'same-origin', headers: gatewayHeaders(false) }
+          );
+          if (delRes.ok) {
+            showToast('State rule deleted.', 'ok');
+            await loadStateRules();
+          } else {
+            showToast(`Delete failed (HTTP ${delRes.status})`, 'err');
+          }
+        });
+      });
+    } catch {
+      tbody.innerHTML = '<tr><td colspan="5" class="empty-cell">Could not load state rules.</td></tr>';
+    }
+  }
+
+  document.getElementById('srSaveBtn')?.addEventListener('click', async () => {
+    const stateName = document.getElementById('srStateName').value.trim();
+    const langCode = document.getElementById('srLangCode').value.trim() || 'en';
+    const day3Tpl = document.getElementById('srDay3Tpl').value.trim() || 'cb_delivery_confirm_v1';
+    const day5Tpl = document.getElementById('srDay5Tpl').value.trim() || day3Tpl;
+    const rawDay3Wait = document.getElementById('srDay3Days')?.value.trim();
+    const rawDay5Wait = document.getElementById('srDay5Days')?.value.trim();
+    const rawStartHr = document.getElementById('srStartHour')?.value.trim();
+    const rawEndHr = document.getElementById('srEndHour')?.value.trim();
+    if (!stateName) {
+      showToast('Enter a state name (e.g. Maharashtra or Other).', 'err');
+      return;
+    }
+    try {
+      const res = await fetch(`${state.config.gatewayUrl}/api/system/state-rules`, {
+        method: 'POST',
+        credentials: 'same-origin',
+        headers: gatewayHeaders(true),
+        body: JSON.stringify({
+          tenant_slug: state.config.tenantSlug,
+          state_name: stateName,
+          language_code: langCode,
+          day3_template_name: day3Tpl,
+          day5_template_name: day5Tpl,
+          day3_wait_days: rawDay3Wait !== '' ? Number(rawDay3Wait) : null,
+          day5_wait_days: rawDay5Wait !== '' ? Number(rawDay5Wait) : null,
+          send_start_hour: rawStartHr !== '' ? Number(rawStartHr) : null,
+          send_end_hour: rawEndHr !== '' ? Number(rawEndHr) : null,
+          is_active: true
+        })
+      });
+      const data = await res.json();
+      if (res.ok && data.ok) {
+        showToast(`Saved state rule for ${stateName} (${langCode})!`, 'ok');
+        await loadStateRules();
+      } else {
+        showToast(data.error || `Save failed (HTTP ${res.status})`, 'err');
+      }
+    } catch (err) {
+      showToast(`State rule save error: ${err.message}`, 'err');
+    }
+  });
+
+  async function refreshJournalCounts() {
+    try {
+      const res = await fetch(`${state.config.gatewayUrl}/api/system/journal`, {
+        credentials: 'same-origin',
+        headers: gatewayHeaders(false)
+      });
+      if (!res.ok) return;
+      const data = await res.json();
+      const repEl = document.getElementById('journalRepliesCount');
+      const stEl = document.getElementById('journalStatusesCount');
+      if (repEl) repEl.textContent = String(data.pendingReplies ?? 0);
+      if (stEl) stEl.textContent = String(data.pendingStatuses ?? 0);
+    } catch {
+      // Ignore transient poll errors
+    }
+  }
+
+  document.getElementById('journalRefreshBtn')?.addEventListener('click', refreshJournalCounts);
+  document.getElementById('journalReplayBtn')?.addEventListener('click', async () => {
+    const out = document.getElementById('journalOut');
+    out.classList.remove('hidden');
+    out.textContent = 'Replaying failed events to n8n...';
+    try {
+      const res = await fetch(`${state.config.gatewayUrl}/api/system/journal/replay`, {
+        method: 'POST',
+        credentials: 'same-origin',
+        headers: gatewayHeaders(false)
+      });
+      const data = await res.json();
+      out.textContent = JSON.stringify(data, null, 2);
+      showToast(`Replayed ${data.replayed ?? 0} event(s). Remaining: ${data.remaining ?? 0}`, 'ok');
+      await refreshJournalCounts();
+    } catch (err) {
+      out.textContent = `Replay error: ${err.message}`;
+      showToast(`Replay error: ${err.message}`, 'err');
+    }
+  });
+
+  // ---------- Customer Care Inbox (Module 2) ----------
+  let activeCareTicketId = null;
+
+  function renderCareTickets(tickets, stats) {
+    if (stats) {
+      const openTotal = (stats.open_count ?? 0) + (stats.in_progress_count ?? 0) + (stats.waiting_vendor_count ?? 0);
+      document.getElementById('careKpiOpen').textContent = String(openTotal);
+      const navCareBadge = document.getElementById('navCareCount');
+      if (navCareBadge) navCareBadge.textContent = String(openTotal);
+      document.getElementById('careKpiUrgent').textContent = String(stats.urgent_open_count ?? 0);
+      document.getElementById('careKpiBreached').textContent = String(stats.sla_breached_count ?? 0);
+      document.getElementById('careKpiLogistics').textContent = String(stats.logistics_open ?? 0);
+      document.getElementById('careKpiWarehouse').textContent = String(stats.warehouse_open ?? 0);
+      document.getElementById('careKpiResolved').textContent = String(stats.resolved_count ?? 0);
+    }
+
+    const tbody = document.getElementById('careTicketsBody');
+    if (!tbody) return;
+    if (!tickets || tickets.length === 0) {
+      tbody.innerHTML = '<tr><td colspan="5" class="empty-cell">No Customer Care tickets match these filters.</td></tr>';
+      return;
+    }
+
+    tbody.innerHTML = tickets.map(t => {
+      const prioCls = t.priority === 'URGENT' ? 'badge-urgent' : (t.priority === 'HIGH' ? 'badge-no' : 'badge-pending');
+      const slaBadge = t.sla_breached ? '<span class="badge badge-sla-breach">SLA BREACHED</span>' : '';
+      const isSelected = t.id === activeCareTicketId ? 'ticket-row-active' : '';
+      const loc = [t.city, t.state].filter(Boolean).join(', ') || '-';
+      return `<tr class="${isSelected}" data-tid="${esc(t.id)}" style="cursor:pointer;">
+        <td><strong>${esc(t.ticket_number)}</strong><div class="muted">${esc(t.department)} &bull; ${esc(t.issue_category)}</div></td>
+        <td><strong>${esc(t.enterprise_name)}</strong><div class="muted">${esc(t.rmf_code || '')} &bull; ${esc(loc)}</div></td>
+        <td><blockquote class="quote-box">${esc(String(t.original_message || '').slice(0, 110))}</blockquote></td>
+        <td><span class="badge ${prioCls}">${esc(t.priority)}</span> ${slaBadge}</td>
+        <td>${esc(t.status)}</td>
+      </tr>`;
+    }).join('');
+
+    tbody.querySelectorAll('tr[data-tid]').forEach(tr => {
+      tr.addEventListener('click', () => selectCareTicket(tr.dataset.tid));
+    });
+  }
+
+  async function loadCareTickets() {
+    const tbody = document.getElementById('careTicketsBody');
+    if (!tbody) return;
+    try {
+      const qs = new URLSearchParams({
+        tenant_slug: state.config.tenantSlug,
+        department: document.getElementById('careFilterDept')?.value || 'ALL',
+        status: document.getElementById('careFilterStatus')?.value || 'ALL',
+        priority: document.getElementById('careFilterPriority')?.value || 'ALL',
+        sla_breached: document.getElementById('careFilterSla')?.value || 'ALL',
+        search: document.getElementById('careFilterSearch')?.value.trim() || ''
+      });
+      const res = await fetch(`${state.config.gatewayUrl}/api/system/care/tickets?${qs.toString()}`, {
+        credentials: 'same-origin',
+        headers: gatewayHeaders(false)
+      });
+      if (!res.ok) {
+        tbody.innerHTML = `<tr><td colspan="5" class="empty-cell">Care Engine unavailable (HTTP ${res.status}). Start care-engine container to manage tickets.</td></tr>`;
+        return;
+      }
+      const data = await res.json();
+      renderCareTickets(data.tickets || [], data.stats || null);
+    } catch (err) {
+      tbody.innerHTML = `<tr><td colspan="5" class="empty-cell">Could not load tickets: ${esc(err.message)}</td></tr>`;
+    }
+  }
+
+  async function selectCareTicket(ticketId) {
+    activeCareTicketId = ticketId;
+    try {
+      const res = await fetch(
+        `${state.config.gatewayUrl}/api/system/care/tickets/${encodeURIComponent(ticketId)}?tenant_slug=${encodeURIComponent(state.config.tenantSlug)}`,
+        { credentials: 'same-origin', headers: gatewayHeaders(false) }
+      );
+      if (!res.ok) return;
+      const data = await res.json();
+      const t = data.ticket;
+      if (!t) return;
+
+      document.getElementById('careDetailEmpty').classList.add('hidden');
+      document.getElementById('careDetailPanel').classList.remove('hidden');
+      document.getElementById('careDetailTitle').textContent = `${t.ticket_number} — ${t.enterprise_name}`;
+      document.getElementById('careDetailMeta').textContent =
+        `RMF: ${t.rmf_code || '-'} • WA: +${t.whatsapp_no || 'N/A'} • Lang: ${t.language_code} • SLA Due: ${t.sla_due_at ? String(t.sla_due_at).replace('T', ' ').slice(0, 16) : '-'}`;
+
+      const winBadge = document.getElementById('careWindowBadge');
+      winBadge.classList.remove('hidden', 'care-window-ok', 'care-window-exp');
+      if (t.careWindowActive) {
+        winBadge.classList.add('care-window-ok');
+        winBadge.textContent = `24h Free-Text Window Open (${t.careWindowHoursLeft}h left)`;
+      } else {
+        winBadge.classList.add('care-window-exp');
+        winBadge.textContent = 'Outside 24h Window — Auto Utility Template';
+      }
+
+      document.getElementById('careDetailMsg').textContent = t.original_message || '-';
+      document.getElementById('careDetailSummary').textContent = `${t.ai_summary || '-'} [${t.triage_mode || 'RULE'}]`;
+      document.getElementById('careEditDept').value = t.department || 'SUPPORT';
+      document.getElementById('careEditPriority').value = t.priority || 'MEDIUM';
+      document.getElementById('careEditStatus').value = t.status || 'OPEN';
+      document.getElementById('careEditAgent').value = t.assigned_agent || '';
+      document.getElementById('careEditResolution').value = t.resolution_code || '';
+      if (!document.getElementById('careReplyText').value.trim() && t.suggested_reply) {
+        document.getElementById('careReplyText').value = t.suggested_reply;
+      }
+
+      const itemsSec = document.getElementById('careItemsSection');
+      const itemsBody = document.getElementById('careItemsBody');
+      const items = Array.isArray(data.items) ? data.items : [];
+      if (items.length > 0) {
+        itemsSec.classList.remove('hidden');
+        itemsBody.innerHTML = items.map(it => `<tr>
+          <td>${esc(it.product_name)}<div class="muted">${esc(it.invoice_no || '')}</div></td>
+          <td>${esc(it.qty)}</td>
+          <td>
+            <select class="compact-select care-item-status" data-iid="${esc(it.id)}">
+              ${['PENDING', 'ARRIVED', 'SHORT', 'DAMAGED', 'WRONG_ITEM'].map(opt =>
+                `<option value="${opt}" ${it.item_status === opt ? 'selected' : ''}>${opt}</option>`
+              ).join('')}
+            </select>
+          </td>
+          <td><input type="number" step="1" min="0" class="compact-date care-item-qty" data-iid="${esc(it.id)}" value="${esc(it.issue_qty ?? 0)}" style="width:72px;" /></td>
+          <td><button type="button" class="btn btn-ghost btn-sm care-item-save-btn" data-iid="${esc(it.id)}">Save</button></td>
+        </tr>`).join('');
+        itemsBody.querySelectorAll('.care-item-save-btn').forEach(btn => {
+          btn.addEventListener('click', () => saveCareItemException(btn.dataset.iid));
+        });
+      } else {
+        itemsSec.classList.add('hidden');
+        itemsBody.innerHTML = '';
+      }
+
+      const events = Array.isArray(data.events) ? data.events : [];
+      document.getElementById('careTimelineBody').innerHTML = events.length
+        ? events.map(ev => `<div class="timeline-item">
+            <div class="timeline-meta"><strong>${esc(ev.event_type)} (${esc(ev.actor)})</strong><span>${esc(String(ev.created_at || '').replace('T', ' ').slice(0, 19))}</span></div>
+            <div>${esc(ev.body)}</div>
+          </div>`).join('')
+        : '<div class="muted">No timeline events recorded yet.</div>';
+
+      await loadCareTickets();
+    } catch (err) {
+      showToast(`Ticket load error: ${err.message}`, 'err');
+    }
+  }
+
+  async function saveCareItemException(itemId) {
+    const stEl = document.querySelector(`.care-item-status[data-iid="${itemId}"]`);
+    const qtyEl = document.querySelector(`.care-item-qty[data-iid="${itemId}"]`);
+    try {
+      const res = await fetch(`${state.config.gatewayUrl}/api/system/care/items/${encodeURIComponent(itemId)}`, {
+        method: 'PATCH',
+        credentials: 'same-origin',
+        headers: gatewayHeaders(true),
+        body: JSON.stringify({
+          tenant_slug: state.config.tenantSlug,
+          item_status: stEl?.value || 'SHORT',
+          issue_qty: Number(qtyEl?.value || 0),
+          ticket_id: activeCareTicketId
+        })
+      });
+      if (res.ok) {
+        showToast('Line item exception saved!', 'ok');
+        if (activeCareTicketId) await selectCareTicket(activeCareTicketId);
+        await refreshLiveDashboard();
+      } else {
+        showToast(`Item update failed (HTTP ${res.status})`, 'err');
+      }
+    } catch (err) {
+      showToast(`Item update error: ${err.message}`, 'err');
+    }
+  }
+
+  document.getElementById('careSaveTicketBtn')?.addEventListener('click', async () => {
+    if (!activeCareTicketId) return;
+    try {
+      const res = await fetch(`${state.config.gatewayUrl}/api/system/care/tickets/${encodeURIComponent(activeCareTicketId)}`, {
+        method: 'PATCH',
+        credentials: 'same-origin',
+        headers: gatewayHeaders(true),
+        body: JSON.stringify({
+          tenant_slug: state.config.tenantSlug,
+          department: document.getElementById('careEditDept').value,
+          priority: document.getElementById('careEditPriority').value,
+          status: document.getElementById('careEditStatus').value,
+          assigned_agent: document.getElementById('careEditAgent').value.trim() || null,
+          resolution_code: document.getElementById('careEditResolution').value || null,
+          sync_group_yes: document.getElementById('careSyncGroupYes').checked
+        })
+      });
+      if (res.ok) {
+        showToast('Ticket updated cleanly!', 'ok');
+        await selectCareTicket(activeCareTicketId);
+        await refreshLiveDashboard();
+      } else {
+        showToast(`Ticket update failed (HTTP ${res.status})`, 'err');
+      }
+    } catch (err) {
+      showToast(`Update error: ${err.message}`, 'err');
+    }
+  });
+
+  document.getElementById('careSendReplyBtn')?.addEventListener('click', async () => {
+    if (!activeCareTicketId) return;
+    const msg = document.getElementById('careReplyText').value.trim();
+    if (!msg) {
+      showToast('Enter a reply message for the vendor.', 'err');
+      return;
+    }
+    try {
+      const res = await fetch(`${state.config.gatewayUrl}/api/system/care/tickets/${encodeURIComponent(activeCareTicketId)}/reply`, {
+        method: 'POST',
+        credentials: 'same-origin',
+        headers: gatewayHeaders(true),
+        body: JSON.stringify({
+          tenant_slug: state.config.tenantSlug,
+          message: msg,
+          actor: document.getElementById('careEditAgent').value.trim() || 'Support Agent',
+          next_status: document.getElementById('careReplyStatusSelect').value
+        })
+      });
+      const data = await res.json();
+      if (res.ok && data.ok) {
+        document.getElementById('careReplyText').value = '';
+        showToast(`WhatsApp reply sent (${data.usedTemplateFallback ? 'Utility Template >24h' : 'Direct Free-Text'})!`, 'ok');
+        await selectCareTicket(activeCareTicketId);
+      } else {
+        showToast(data.detail || data.error || `Reply failed (HTTP ${res.status})`, 'err');
+      }
+    } catch (err) {
+      showToast(`Reply failed: ${err.message}`, 'err');
+    }
+  });
+
+  document.getElementById('careRefreshBtn')?.addEventListener('click', loadCareTickets);
+  document.getElementById('careCheckSlaBtn')?.addEventListener('click', async () => {
+    try {
+      const res = await fetch(`${state.config.gatewayUrl}/api/system/care/check-sla?tenant_slug=${encodeURIComponent(state.config.tenantSlug)}`, {
+        method: 'POST',
+        credentials: 'same-origin',
+        headers: gatewayHeaders(false)
+      });
+      const data = await res.json();
+      if (res.ok) {
+        showToast(`SLA sweep done: ${data.breachedCount ?? 0} newly breached.`, 'ok');
+        await loadCareTickets();
+      }
+    } catch (err) {
+      showToast(`SLA sweep error: ${err.message}`, 'err');
+    }
+  });
+  ['careFilterDept', 'careFilterStatus', 'careFilterPriority', 'careFilterSla'].forEach(id => {
+    document.getElementById(id)?.addEventListener('change', loadCareTickets);
+  });
+  let careSearchTimer = null;
+  document.getElementById('careFilterSearch')?.addEventListener('input', () => {
+    clearTimeout(careSearchTimer);
+    careSearchTimer = setTimeout(loadCareTickets, 300);
+  });
+
+  // ---------- 15-Day Zero-Order Analysis ----------
+  let lastZeroOrderVendors = [];
+
+  async function loadZeroOrders() {
+    const tbody = document.getElementById('zoTableBody');
+    const summary = document.getElementById('zoSummaryText');
+    if (!tbody) return;
+    try {
+      const qs = new URLSearchParams({
+        tenant_slug: state.config.tenantSlug,
+        days_back: document.getElementById('zoDaysBack')?.value || '15',
+        search: document.getElementById('zoSearchInput')?.value.trim() || ''
+      });
+      const res = await fetch(`${state.config.gatewayUrl}/api/system/analytics/zero-orders?${qs.toString()}`, {
+        credentials: 'same-origin',
+        headers: gatewayHeaders(false)
+      });
+      if (!res.ok) {
+        tbody.innerHTML = `<tr><td colspan="10" class="empty-cell">Zero-Order service unavailable (HTTP ${res.status}).</td></tr>`;
+        return;
+      }
+      const data = await res.json();
+      const rows = Array.isArray(data.vendors) ? data.vendors : [];
+      lastZeroOrderVendors = rows;
+      if (summary) {
+        summary.textContent = `${rows.length} active franchisee(s) have 0 orders in the last ${data.days_back || 15} days.`;
+      }
+      if (rows.length === 0) {
+        tbody.innerHTML = '<tr><td colspan="10" class="empty-cell">All master franchisees placed orders in this window.</td></tr>';
+        return;
+      }
+      tbody.innerHTML = rows.map(r => `<tr>
+        <td><strong>${esc(r.rmf_code)}</strong></td>
+        <td>${esc(r.enterprise_name)}</td>
+        <td>${esc([r.city, r.state].filter(Boolean).join(', ') || '-')}</td>
+        <td>${esc(r.distributor_name || '-')}</td>
+        <td>${esc(r.whatsapp_no ? '+' + r.whatsapp_no : 'Missing')}</td>
+        <td>${esc(r.last_order_date || 'Never')}</td>
+        <td><span class="badge badge-noreply">${esc(r.days_since_last_order)} days</span></td>
+        <td>${esc(r.historical_batches)}</td>
+        <td>₹${Number(r.historical_value || 0).toFixed(2)}</td>
+        <td>${r.whatsapp_no ? `<button type="button" class="btn btn-primary btn-sm zo-call-one-btn" data-rmf="${esc(r.rmf_code)}" data-name="${esc(r.enterprise_name)}" data-phone="${esc(r.whatsapp_no)}" data-state="${esc(r.state || '')}" data-city="${esc(r.city || '')}" data-days="${esc(r.days_since_last_order || 15)}">Call Vendor</button>` : '<span class="muted">No phone</span>'}</td>
+      </tr>`).join('');
+
+      tbody.querySelectorAll('.zo-call-one-btn').forEach(btn => {
+        btn.addEventListener('click', async () => {
+          await enqueueCallingBatch({
+            mode: 'SINGLE_VENDOR',
+            rmf_code: btn.dataset.rmf,
+            enterprise_name: btn.dataset.name,
+            whatsapp_no: btn.dataset.phone,
+            state: btn.dataset.state,
+            city: btn.dataset.city,
+            call_topic: `Check-in after ${btn.dataset.days} days with zero orders`
+          });
+          switchToTab('calling');
+        });
+      });
+    } catch (err) {
+      tbody.innerHTML = `<tr><td colspan="10" class="empty-cell">Error loading zero-order list: ${esc(err.message)}</td></tr>`;
+    }
+  }
+
+  document.getElementById('zoTriggerCallsBtn')?.addEventListener('click', async () => {
+    const days = Number(document.getElementById('zoDaysBack')?.value || 15);
+    await enqueueCallingBatch({ mode: 'ZERO_ORDER_15D', days_back: days, limit: 25 });
+    switchToTab('calling');
+  });
+
+  document.getElementById('zoRefreshBtn')?.addEventListener('click', loadZeroOrders);
+  document.getElementById('zoDaysBack')?.addEventListener('change', loadZeroOrders);
+  let zoTimer = null;
+  document.getElementById('zoSearchInput')?.addEventListener('input', () => {
+    clearTimeout(zoTimer);
+    zoTimer = setTimeout(loadZeroOrders, 300);
+  });
+  document.getElementById('zoExportBtn')?.addEventListener('click', async () => {
+    if (!lastZeroOrderVendors.length) await loadZeroOrders();
+    if (!lastZeroOrderVendors.length) {
+      showToast('No dormant franchisees to export.', 'info');
+      return;
+    }
+    const headers = ['RMF Code', 'Franchisee', 'State', 'City', 'Distributor', 'WhatsApp', 'Last Order Date', 'Days Inactive', 'Historical Batches', 'Historical Value'];
+    const rows = lastZeroOrderVendors.map(z => [
+      z.rmf_code || '', z.enterprise_name || '', z.state || '', z.city || '', z.distributor_name || '',
+      z.whatsapp_no || '', z.last_order_date || 'Never', Number(z.days_since_last_order || 0),
+      Number(z.historical_batches || 0), Number(z.historical_value || 0)
+    ]);
+    const blob = window.CBXlsxExport.buildXlsxBlob([{ name: '15-Day Zero Orders', headers, rows }]);
+    triggerBlobDownload(blob, `cb-zero-orders-${new Date().toISOString().slice(0, 10)}.xlsx`);
+    showToast(`Exported ${rows.length} dormant franchisees!`, 'ok');
+  });
+
+  const TAB_META = {
+    dashboard: { dept: 'Callback Service Department', title: 'Callback Service Operations' },
+    calling: { dept: 'Module 1B • Voice Fallback', title: 'Calling Agent Dashboard (Dograh)' },
+    care: { dept: 'Department 02 • Support Triage', title: 'Customer Care Inbox' },
+    zeroorders: { dept: 'Retention Analytics', title: '15-Day Zero Orders' },
+    upload: { dept: 'Automation • CB-01', title: 'Upload Dispatch Excel' },
+    reports: { dept: 'Automation • CB-04', title: 'Reports & Multi-Sheet Export' },
+    whatsapp: { dept: 'Channel Setup', title: 'WhatsApp Connect & Simulator' },
+    customize: { dept: 'Configuration • CB-05', title: 'Rules, Timing & Templates' }
+  };
+
+  function closeMobileSidebar() {
+    document.getElementById('saasLayout')?.classList.remove('mobile-nav-open');
+    document.getElementById('sidebarBackdrop')?.classList.add('hidden');
+  }
+
   function switchToTab(tabName) {
-    document.querySelectorAll('.tab').forEach(t => t.classList.toggle('active', t.dataset.tab === tabName));
+    document.querySelectorAll('.tab').forEach(t => {
+      const isMatch = t.dataset.tab === tabName;
+      t.classList.toggle('active', isMatch);
+      t.setAttribute('aria-selected', isMatch ? 'true' : 'false');
+    });
     document.querySelectorAll('.tab-panel').forEach(p => p.classList.toggle('active', p.id === `tab-${tabName}`));
+    const meta = TAB_META[tabName] || TAB_META.dashboard;
+    const deptEl = document.getElementById('activeDeptCrumb');
+    const titleEl = document.getElementById('activePageTitle');
+    const tenantEl = document.getElementById('activeTenantCrumb');
+    if (deptEl) deptEl.textContent = meta.dept;
+    if (titleEl) titleEl.textContent = meta.title;
+    if (tenantEl) tenantEl.textContent = state.config.tenantSlug;
+    closeMobileSidebar();
+
     if (tabName === 'whatsapp') {
       refreshWhatsAppSignupState();
+      refreshInteractiveFeed();
+    } else if (tabName === 'customize') {
+      refreshInteractiveFeed();
+      loadStateRules();
+      refreshJournalCounts();
+    } else if (tabName === 'care') {
+      loadCareTickets();
+    } else if (tabName === 'zeroorders') {
+      loadZeroOrders();
+    } else if (tabName === 'calling') {
+      loadCallingConfig();
+      loadCallingLogs();
     }
   }
 
@@ -785,10 +1762,54 @@
     const summary = document.getElementById('waSignupSummary');
     const qrBox = document.getElementById('waSignupQrBox');
     const discBtn = document.getElementById('waDisconnectBtn');
+    const cloudNote = document.getElementById('waCloudStatusNote');
 
     try {
-      const statusRes = await fetch(`${state.config.gatewayUrl}/api/status`, { headers: gatewayHeaders(false) });
+      const cfgRes = await fetch(`${state.config.gatewayUrl}/api/whatsapp/config`, {
+        credentials: 'same-origin',
+        headers: gatewayHeaders(false)
+      });
+      if (cfgRes.ok) {
+        const cfg = await cfgRes.json();
+        document.getElementById('waProviderMode').value = cfg.providerMode || 'baileys';
+        if (cfg.waPhoneNumberId && !document.getElementById('waPhoneNumberId').value) {
+          document.getElementById('waPhoneNumberId').value = cfg.waPhoneNumberId;
+        }
+        if (cfg.waGraphVersion) {
+          document.getElementById('waGraphVersion').value = cfg.waGraphVersion;
+        }
+        if (cloudNote) {
+          cloudNote.textContent = `Token configured: ${cfg.hasAccessToken ? 'Yes' : 'No'} | Verify Token: ${cfg.hasVerifyToken ? 'Yes' : 'No'}`;
+        }
+      }
+
+      const statusRes = await fetch(`${state.config.gatewayUrl}/api/status`, { credentials: 'same-origin' });
       const st = await statusRes.json();
+
+      if (st.provider === 'simulator') {
+        discBtn.classList.add('hidden');
+        badge.className = 'badge badge-yes';
+        badge.textContent = 'Interactive Simulator Active';
+        summary.textContent = 'Local Interactive Simulator is active: CB-02 & Test Send generate clickable 1 (Yes) / 2 (No) WhatsApp bubbles right below.';
+        qrBox.innerHTML = '<div style="color:#4ade80;font-weight:700;margin-bottom:4px;">Interactive Simulator Active</div><div class="muted">No QR scan or Meta Cloud keys required. Click 1 or 2 on any sent message bubble below to test CB-03 live!</div>';
+        return;
+      }
+
+      if (st.provider === 'cloud_api') {
+        discBtn.classList.add('hidden');
+        if (st.connected) {
+          badge.className = 'badge badge-yes';
+          badge.textContent = 'Cloud API Connected';
+          summary.textContent = 'Official Meta WhatsApp Cloud API is active for Utility Templates & clickable YES/NO buttons.';
+          qrBox.innerHTML = '<div style="color:#4ade80;font-weight:700;margin-bottom:4px;">Official Meta Cloud API Active</div><div class="muted">No QR scan required. Outbound templates use your Meta WABA Phone Number ID.</div>';
+        } else {
+          badge.className = 'badge badge-noreply';
+          badge.textContent = 'Cloud API Incomplete';
+          summary.textContent = 'Enter your Meta Phone Number ID and Permanent Access Token on the left.';
+          qrBox.innerHTML = '<div class="muted">Waiting for Meta Phone Number ID &amp; Access Token.</div>';
+        }
+        return;
+      }
 
       if (st.connected) {
         badge.className = 'badge badge-yes';
@@ -804,7 +1825,7 @@
         badge.textContent = 'Waiting for QR Scan';
         summary.textContent = 'Scan the QR code below with your dedicated WhatsApp / WhatsApp Business phone.';
         discBtn.classList.add('hidden');
-        const qrRes = await fetch(`${state.config.gatewayUrl}/api/qr`, { headers: gatewayHeaders(false) });
+        const qrRes = await fetch(`${state.config.gatewayUrl}/api/qr`, { credentials: 'same-origin' });
         const qrData = await qrRes.json();
         if (qrData.qrDataUrl) {
           qrBox.innerHTML = `<img src="${qrData.qrDataUrl}" alt="WhatsApp QR Code" class="qr-preview-img" /><div class="muted">Auto-refreshes every 4s while on this page</div>`;
@@ -819,6 +1840,38 @@
       qrBox.innerHTML = `<div class="muted">${esc(err.message)}</div>`;
     }
   }
+
+  document.getElementById('waSaveCloudConfigBtn')?.addEventListener('click', async () => {
+    const providerMode = document.getElementById('waProviderMode').value;
+    const waPhoneNumberId = document.getElementById('waPhoneNumberId').value.trim();
+    const waGraphVersion = document.getElementById('waGraphVersion').value.trim() || 'v24.0';
+    const waAccessToken = document.getElementById('waAccessToken').value.trim();
+    const waVerifyToken = document.getElementById('waVerifyToken').value.trim();
+    try {
+      const res = await fetch(`${state.config.gatewayUrl}/api/whatsapp/config`, {
+        method: 'POST',
+        credentials: 'same-origin',
+        headers: gatewayHeaders(true),
+        body: JSON.stringify({
+          providerMode,
+          waPhoneNumberId,
+          waGraphVersion,
+          ...(waAccessToken ? { waAccessToken } : {}),
+          ...(waVerifyToken ? { waVerifyToken } : {})
+        })
+      });
+      const data = await res.json();
+      if (!res.ok || !data.ok) {
+        showToast(data.error || `Save failed (HTTP ${res.status})`, 'err');
+        return;
+      }
+      showToast(`WhatsApp provider saved: ${data.providerMode}`, 'ok');
+      await checkGatewayStatus();
+      await refreshWhatsAppSignupState();
+    } catch (err) {
+      showToast(`Failed to save WhatsApp config: ${err.message}`, 'err');
+    }
+  });
 
   document.getElementById('waStatusBtn').addEventListener('click', () => switchToTab('whatsapp'));
   document.getElementById('waRefreshStateBtn').addEventListener('click', refreshWhatsAppSignupState);
@@ -854,6 +1907,7 @@
   document.getElementById('waSendTestBtn').addEventListener('click', async () => {
     const phone = document.getElementById('waTestPhone').value.trim();
     const text = document.getElementById('waTestMsg').value.trim();
+    const includeButtons = document.getElementById('waTestIncludeButtons')?.checked !== false;
     const out = document.getElementById('waTestOut');
     if (!phone || !text) {
       showToast('Enter recipient phone and test message.', 'err');
@@ -861,16 +1915,28 @@
     }
     out.classList.remove('hidden');
     out.textContent = 'Sending verification WhatsApp message...';
+    const payload = {
+      phone,
+      text,
+      ...(includeButtons ? {
+        buttons: [
+          { id: 'CB_YES', title: '1 - Yes, Arrived' },
+          { id: 'CB_NO', title: '2 - No, Not Arrived' }
+        ]
+      } : {})
+    };
     try {
       const res = await fetch(`${state.config.gatewayUrl}/api/messages/send`, {
         method: 'POST',
+        credentials: 'same-origin',
         headers: gatewayHeaders(true),
-        body: JSON.stringify({ phone, text })
+        body: JSON.stringify(payload)
       });
       const data = await res.json();
       out.textContent = JSON.stringify(data, null, 2);
       if (res.ok && data.sent) {
-        showToast('Verification WhatsApp message sent!', 'ok');
+        showToast('Message sent! Click button 1 or 2 below to test reply.', 'ok');
+        await refreshInteractiveFeed();
       } else {
         showToast(data.error || 'Failed to send test message', 'err');
       }
@@ -883,7 +1949,7 @@
   if (!waQrTimer) {
     waQrTimer = setInterval(() => {
       const panel = document.getElementById('tab-whatsapp');
-      if (panel && panel.classList.contains('active') && !appShell.classList.contains('hidden')) {
+      if (panel && panel.classList.contains('active')) {
         refreshWhatsAppSignupState();
       }
     }, 4500);
@@ -896,95 +1962,536 @@
     refreshLiveDashboard();
   });
 
-  // ---------- Built-in Single-Password Gate ----------
-  const loginGate = document.getElementById('loginGate');
-  const appShell = document.getElementById('appShell');
-  const loginForm = document.getElementById('loginForm');
-  const loginPasswordInput = document.getElementById('loginPasswordInput');
-  const loginError = document.getElementById('loginError');
-  const loginSubmitBtn = document.getElementById('loginSubmitBtn');
-  const lockPortalBtn = document.getElementById('lockPortalBtn');
+  // ---------- Theme, Sidebar Drawer, Callback Funnel & Calling Agent Dashboard ----------
+  function applyTheme(theme) {
+    const t = theme === 'dark' ? 'dark' : 'light';
+    document.documentElement.setAttribute('data-theme', t);
+    localStorage.setItem(THEME_KEY, t);
+    const sun = document.getElementById('themeIconSun');
+    const moon = document.getElementById('themeIconMoon');
+    const label = document.getElementById('themeToggleLabel');
+    if (sun) sun.classList.toggle('hidden', t !== 'dark');
+    if (moon) moon.classList.toggle('hidden', t === 'dark');
+    if (label) label.textContent = t === 'dark' ? 'Light Mode' : 'Dark Mode';
+  }
 
-  function showLoginGate(errMsg = '') {
-    appShell.classList.add('hidden');
-    loginGate.classList.remove('hidden');
-    if (errMsg) {
-      loginError.textContent = errMsg;
-      loginError.classList.remove('hidden');
+  applyTheme(document.documentElement.getAttribute('data-theme') || 'light');
+  document.getElementById('themeToggleBtn')?.addEventListener('click', () => {
+    const cur = document.documentElement.getAttribute('data-theme') === 'dark' ? 'dark' : 'light';
+    applyTheme(cur === 'dark' ? 'light' : 'dark');
+  });
+
+  document.getElementById('sidebarCollapseBtn')?.addEventListener('click', () => {
+    document.getElementById('saasLayout')?.classList.toggle('sidebar-collapsed');
+  });
+  document.getElementById('mobileMenuBtn')?.addEventListener('click', () => {
+    document.getElementById('saasLayout')?.classList.add('mobile-nav-open');
+    document.getElementById('sidebarBackdrop')?.classList.remove('hidden');
+  });
+  document.getElementById('sidebarBackdrop')?.addEventListener('click', closeMobileSidebar);
+  document.getElementById('dashGoCallingBtn')?.addEventListener('click', () => switchToTab('calling'));
+
+  function renderStateTimingStrip(rules) {
+    const strip = document.getElementById('cbStateRulesStrip');
+    if (!strip) return;
+    if (!Array.isArray(rules) || rules.length === 0) {
+      strip.innerHTML = '<span class="state-timing-pill">Default Timing: Day +3 / Day +5 &bull; Language: en</span><button type="button" class="token-chip" data-go-tab="customize">Customize State Timing &rarr;</button>';
     } else {
-      loginError.classList.add('hidden');
-      loginError.textContent = '';
+      const chips = rules.slice(0, 6).map(r => {
+        const d3 = r.day3_wait_days ?? 3;
+        const d5 = r.day5_wait_days ?? 5;
+        const win = (r.send_start_hour !== null && r.send_end_hour !== null)
+          ? ` • ${r.send_start_hour}:00-${r.send_end_hour}:00 IST`
+          : '';
+        return `<span class="state-timing-pill">${esc(r.state_name)} (${esc(r.language_code)}): +${d3}d/+${d5}d${esc(win)}</span>`;
+      }).join('');
+      strip.innerHTML = chips + '<button type="button" class="token-chip" data-go-tab="customize">Edit Timing Rules &rarr;</button>';
     }
-    setTimeout(() => loginPasswordInput && loginPasswordInput.focus(), 50);
+    strip.querySelector('[data-go-tab="customize"]')?.addEventListener('click', () => switchToTab('customize'));
   }
 
-  function unlockDashboardUi(passwordRequired) {
-    loginGate.classList.add('hidden');
-    appShell.classList.remove('hidden');
-    lockPortalBtn.classList.toggle('hidden', !passwordRequired);
-    document.getElementById('uploadTenantInput').value = state.config.tenantSlug;
-    document.getElementById('repTenantSlug').value = state.config.tenantSlug;
-    document.getElementById('openGatewayLink').href = state.config.gatewayUrl;
-    renderTemplatePreview();
-    checkGatewayStatus();
-    refreshLiveDashboard();
+  function updateCallbackPipelineSummary(metrics, vendors) {
+    const rows = Array.isArray(vendors) ? vendors : [];
+    const uploadedCount = rows.filter(v => (v.followup_stage || 'UPLOADED') === 'UPLOADED').length;
+    const day3Count = rows.filter(v => v.followup_stage === 'DAY_3_SENT').length;
+    const day5Count = rows.filter(v => v.followup_stage === 'DAY_5_SENT').length;
+    const callEligibleCount = rows.filter(v => ['NO_REPLY', 'NO', 'PARTIAL_ISSUE'].includes(String(v.status || '').toUpperCase())).length;
+
+    const uEl = document.getElementById('funnelUploadedCount');
+    const d3El = document.getElementById('funnelDay3Count');
+    const d5El = document.getElementById('funnelDay5Count');
+    const escEl = document.getElementById('funnelEscalateCount');
+    if (uEl) uEl.textContent = String(uploadedCount);
+    if (d3El) d3El.textContent = String(day3Count);
+    if (d5El) d5El.textContent = String(day5Count);
+    if (escEl) escEl.textContent = String((metrics?.totalNoReplyVendors ?? 0) + (metrics?.totalNoVendors ?? 0) || callEligibleCount);
+
+    const cbNav = document.getElementById('navCallbackCount');
+    const callNav = document.getElementById('navCallingCount');
+    if (cbNav) cbNav.textContent = String(metrics?.totalBatches ?? rows.length);
+    if (callNav) callNav.textContent = String(callEligibleCount);
   }
 
-  async function initPortalSession() {
-    try {
-      const res = await fetch(`${state.config.gatewayUrl}/api/auth/check`, {
-        credentials: 'include'
+  function resolveVoiceLangForState(stateName) {
+    const norm = String(stateName || '').trim().toLowerCase();
+    const matchedRule = (state.stateRules || []).find(r => String(r.state_name || '').trim().toLowerCase() === norm);
+    if (matchedRule && matchedRule.language_code) return matchedRule.language_code;
+    if (norm.includes('maharashtra')) return 'mr';
+    if (norm.includes('gujarat')) return 'gu';
+    if (['rajasthan', 'madhya pradesh', 'uttar pradesh', 'bihar', 'delhi', 'haryana'].some(s => norm.includes(s))) return 'hi';
+    return document.getElementById('callSimLangSelect')?.value || 'en';
+  }
+
+  const VOICE_AGENTS = {
+    mr: { name: 'Dograh Agent Priya (Marathi)', greet: 'नमस्कार, मी कंपनी डिस्पॅच टीममधून बोलतेय. तुमचे पार्सल मिळाले का?' },
+    hi: { name: 'Dograh Agent Aarav (Hindi)', greet: 'नमस्ते, मैं डिस्पैच टीम से बात कर रहा हूँ। क्या आपका मटेरियल पहुँच गया है?' },
+    gu: { name: 'Dograh Agent Kavya (Gujarati)', greet: 'નમસ્તે, હું ડિસ્પેચ ટીમમાંથી બોલું છું. તમારો માલ મળી ગયો છે?' },
+    en: { name: 'Dograh Agent Rohan (English)', greet: 'Hello, calling from the Dispatch Callback desk regarding delivery confirmation.' }
+  };
+
+  function getCallEligibleRows() {
+    const stFilter = document.getElementById('callFilterStatus')?.value || 'ALL_LOGS';
+    const stateFilter = document.getElementById('callFilterState')?.value || 'ALL';
+    const langFilter = document.getElementById('callFilterLang')?.value || 'ALL';
+    const search = (document.getElementById('callSearchInput')?.value || '').trim().toLowerCase();
+
+    if (stFilter === 'ELIGIBLE') {
+      return (state.vendors || []).map(v => ({
+        _kind: 'QUEUE',
+        id: v.group_id || v.enterprise_name,
+        group_id: v.group_id || null,
+        rmf_code: v.rmf_code || '',
+        enterprise_name: v.enterprise_name || 'Vendor',
+        whatsapp_no: v.whatsapp_no || '',
+        state: v.state || '',
+        city: v.city || '',
+        dispatch_nos: v.dispatch_nos || '',
+        trigger_reason: String(v.status || 'NO_REPLY').toUpperCase(),
+        language_code: resolveVoiceLangForState(v.state),
+        call_status: v.last_call_status || 'QUEUED',
+        call_disposition: v.last_call_disposition || '',
+        ai_summary: v.last_call_summary || v.quoted_status_note || '',
+        recording_url: v.last_call_recording_url || '',
+        transcript_text: '',
+        duration_sec: 0
+      })).filter(r => {
+        if (!['NO_REPLY', 'NO', 'PARTIAL_ISSUE'].includes(r.trigger_reason)) return false;
+        if (stateFilter !== 'ALL' && r.state !== stateFilter) return false;
+        if (langFilter !== 'ALL' && r.language_code !== langFilter) return false;
+        if (search && ![r.enterprise_name, r.rmf_code, r.whatsapp_no, r.state, r.city, r.dispatch_nos].join(' ').toLowerCase().includes(search)) return false;
+        return true;
       });
-      const data = await res.json().catch(() => ({}));
-      if (res.ok && data.authenticated) {
-        unlockDashboardUi(Boolean(data.passwordRequired));
-        return;
+    }
+
+    const logs = Array.isArray(state.callingLogs) ? state.callingLogs : [];
+    return logs.map(c => ({ _kind: 'LOG', ...c })).filter(c => {
+      if (stFilter === 'COMPLETED' && c.call_status !== 'COMPLETED') return false;
+      if (stFilter === 'INITIATED' && !['QUEUED', 'INITIATED'].includes(c.call_status)) return false;
+      if (stFilter === 'NO_ANSWER' && c.call_disposition !== 'NO_ANSWER' && c.call_status !== 'NO_ANSWER') return false;
+      if (stateFilter !== 'ALL' && String(c.state || '') !== stateFilter) return false;
+      if (langFilter !== 'ALL' && String(c.language_code || '').toLowerCase() !== langFilter) return false;
+      if (search && ![c.enterprise_name, c.rmf_code, c.whatsapp_no, c.workflow_run_name, c.ai_summary].join(' ').toLowerCase().includes(search)) return false;
+      return true;
+    });
+  }
+
+  async function loadCallingConfig() {
+    try {
+      const res = await fetch(
+        `${state.config.gatewayUrl}/api/system/calling/config?tenant_slug=${encodeURIComponent(state.config.tenantSlug)}`,
+        { credentials: 'same-origin', headers: gatewayHeaders(false) }
+      );
+      if (!res.ok) return;
+      const data = await res.json();
+      const cfg = data.config;
+      if (!cfg) return;
+      if (cfg.baseUrl && document.getElementById('callDograhWebhookUrl')) {
+        document.getElementById('callDograhWebhookUrl').value = cfg.baseUrl;
       }
-      showLoginGate();
+      if (cfg.triggerUuid && document.getElementById('callDograhTriggerUuid')) {
+        document.getElementById('callDograhTriggerUuid').value = cfg.triggerUuid;
+      }
+      if (cfg.endpointMode && document.getElementById('callDograhModeSelect')) {
+        document.getElementById('callDograhModeSelect').value = cfg.endpointMode;
+      }
+      if (document.getElementById('callAutoNoReply')) {
+        document.getElementById('callAutoNoReply').checked = Boolean(cfg.autoCallNoReply);
+      }
+      if (document.getElementById('callAutoZeroOrder')) {
+        document.getElementById('callAutoZeroOrder').checked = Boolean(cfg.autoCallZeroOrder);
+      }
+      const keyBadge = document.getElementById('callApiKeyBadge');
+      if (keyBadge) {
+        keyBadge.className = `badge ${cfg.hasApiKey ? 'badge-yes' : 'badge-noreply'}`;
+        keyBadge.textContent = cfg.hasApiKey ? `Server API Key Ready (${cfg.endpointMode})` : 'No DOGRAH_API_KEY (Simulator Safe)';
+      }
+      const topBadge = document.getElementById('callEngineStatusBadge');
+      if (topBadge) {
+        topBadge.innerHTML = `<span class="dot-live"></span> ${cfg.hasApiKey ? `Dograh Live (${esc(cfg.endpointMode)})` : 'Dograh Configured (Simulator Mode)'}`;
+      }
     } catch {
-      showLoginGate('Gateway unreachable right now. Enter password or wait a few seconds and retry.');
+      // Ignore if care-engine unavailable
     }
   }
 
-  loginForm.addEventListener('submit', async e => {
-    e.preventDefault();
-    const password = loginPasswordInput.value;
-    loginSubmitBtn.disabled = true;
-    loginSubmitBtn.textContent = 'Checking...';
-    loginError.classList.add('hidden');
-
+  async function loadCallingLogs() {
     try {
-      const res = await fetch(`${state.config.gatewayUrl}/api/auth/login`, {
+      const res = await fetch(
+        `${state.config.gatewayUrl}/api/system/calling/logs?tenant_slug=${encodeURIComponent(state.config.tenantSlug)}`,
+        { credentials: 'same-origin', headers: gatewayHeaders(false) }
+      );
+      if (res.ok) {
+        const data = await res.json();
+        state.callingLogs = Array.isArray(data.calls) ? data.calls : [];
+        state.callingStats = data.stats || {};
+      }
+    } catch {
+      state.callingLogs = state.callingLogs || [];
+    }
+    renderCallingDashboard();
+  }
+
+  async function enqueueCallingBatch(payload) {
+    try {
+      const res = await fetch(`${state.config.gatewayUrl}/api/system/calling/enqueue`, {
         method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        credentials: 'include',
-        body: JSON.stringify({ password })
+        credentials: 'same-origin',
+        headers: gatewayHeaders(true),
+        body: JSON.stringify({ tenant_slug: state.config.tenantSlug, ...payload })
       });
-      const data = await res.json().catch(() => ({}));
-      if (res.ok && data.authenticated) {
-        loginPasswordInput.value = '';
-        unlockDashboardUi(Boolean(data.passwordRequired));
+      const data = await res.json();
+      if (!res.ok) {
+        showToast(data.detail || data.error || `Calling enqueue HTTP ${res.status}`, 'err');
+        return null;
+      }
+      showToast(`Calling batch processed: ${data.initiatedCount ?? 0} initiated, ${data.failedCount ?? 0} failed (candidates: ${data.candidateCount ?? 0}).`, data.initiatedCount > 0 ? 'ok' : 'info');
+      await loadCallingLogs();
+      await refreshLiveDashboard();
+      return data;
+    } catch (err) {
+      showToast(`Calling enqueue error: ${err.message}`, 'err');
+      return null;
+    }
+  }
+
+  function renderCallingDashboard() {
+    const tbody = document.getElementById('callTableBody');
+    if (!tbody) return;
+
+    const allStates = [...new Set([
+      ...(state.vendors || []).map(v => v.state),
+      ...(state.callingLogs || []).map(c => c.state)
+    ].filter(Boolean))].sort();
+    populateFilterDropdown('callFilterState', allStates, document.getElementById('callFilterState')?.value || 'ALL', 'All States');
+
+    const eligibleTotal = (state.vendors || []).filter(v => ['NO_REPLY', 'NO', 'PARTIAL_ISSUE'].includes(String(v.status || '').toUpperCase())).length;
+    const stats = state.callingStats || {};
+    const qEl = document.getElementById('callKpiQueued');
+    const pEl = document.getElementById('callKpiPending');
+    const cEl = document.getElementById('callKpiCompleted');
+    const eEl = document.getElementById('callKpiEscalated');
+    const lEl = document.getElementById('callKpiLanguages');
+    const dEl = document.getElementById('callKpiAvgDur');
+    if (qEl) qEl.textContent = String(eligibleTotal);
+    if (pEl) pEl.textContent = String(stats.total_calls ?? (state.callingLogs || []).length);
+    if (cEl) cEl.textContent = String(stats.completed_calls ?? 0);
+    if (eEl) eEl.textContent = String(stats.escalated_calls ?? 0);
+    if (lEl) lEl.textContent = String(stats.recordings_ready ?? 0);
+    if (dEl) {
+      const secs = Number(stats.avg_duration_sec || 0);
+      dEl.textContent = `${Math.floor(secs / 60)}:${String(secs % 60).padStart(2, '0')}`;
+    }
+
+    const rows = getCallEligibleRows();
+    if (rows.length === 0) {
+      tbody.innerHTML = '<tr><td colspan="4" class="empty-cell">No call logs or eligible batches match this filter. Switch filter to "Pending Callback Queue (Uncalled)" or click "Call No-Reply Batch".</td></tr>';
+      return;
+    }
+
+    tbody.innerHTML = rows.map(c => {
+      const rowKey = c.id;
+      const isActive = state.activeCallGroupId === rowKey ? 'ticket-row-active' : '';
+      const dispTxt = c.call_disposition || c.call_status || 'QUEUED';
+      const badgeCls = c.call_disposition === 'YES_ARRIVED' || c.call_disposition === 'ZERO_ORDER_REENGAGED'
+        ? 'badge-yes'
+        : (c.call_status === 'FAILED' || c.call_disposition === 'SHORTAGE_OR_DAMAGE' || c.call_disposition === 'COURIER_DELAY'
+            ? 'badge-no'
+            : (c.call_disposition === 'NO_ANSWER' ? 'badge-noreply' : 'badge-pending'));
+      const runInfo = c.workflow_run_name || (c.workflow_run_id ? `Run #${c.workflow_run_id}` : 'Pending Run');
+      const deptInfo = c.department_routed ? ` &rarr; ${c.department_routed}` : '';
+      return `<tr class="${isActive}" data-call-key="${esc(rowKey)}" style="cursor:pointer;">
+        <td><strong>${esc(c.enterprise_name || '-')}</strong><div class="muted">${esc(c.rmf_code || '')} &bull; ${esc(runInfo)}</div></td>
+        <td><strong>${esc(c.state || 'Other')}</strong><div class="muted">Lang: ${esc(String(c.language_code || 'en').toUpperCase())} (${esc(c.provider || 'DOGRAH')})</div></td>
+        <td><span class="badge badge-pending">${esc(c.trigger_reason || 'MANUAL')}</span><div class="muted">+${esc(c.whatsapp_no || 'Missing')}${esc(deptInfo)}</div></td>
+        <td><span class="badge ${badgeCls}">${esc(dispTxt)}</span>${c.recording_url ? '<div class="muted">Audio Ready</div>' : ''}</td>
+      </tr>`;
+    }).join('');
+
+    tbody.querySelectorAll('tr[data-call-key]').forEach(tr => {
+      tr.addEventListener('click', () => {
+        const match = rows.find(r => String(r.id) === tr.dataset.callKey);
+        if (match) selectCallingRow(match);
+      });
+    });
+  }
+
+  function selectCallingRow(record) {
+    state.activeCallGroupId = record.id;
+    state.activeCallRecord = record;
+    document.getElementById('callDetailEmpty')?.classList.add('hidden');
+    document.getElementById('callDetailPanel')?.classList.remove('hidden');
+
+    const lang = String(record.language_code || resolveVoiceLangForState(record.state)).toLowerCase();
+    const agent = VOICE_AGENTS[lang] || VOICE_AGENTS.en;
+    document.getElementById('callDetailTitle').textContent = `${record.enterprise_name} (${record.rmf_code || '-'})`;
+    document.getElementById('callDetailMeta').textContent =
+      `+${record.whatsapp_no || 'N/A'} • ${[record.city, record.state].filter(Boolean).join(', ')} • ${agent.name} • ${record.workflow_run_name || 'Pending'}`;
+
+    const providerBadge = document.getElementById('callProviderBadge');
+    const summaryEl = document.getElementById('callSummaryBox');
+    const transcriptEl = document.getElementById('callTranscriptBox');
+    const durEl = document.getElementById('callDurationChip');
+    const audioEl = document.getElementById('callAudioPlayer');
+    const audioStatus = document.getElementById('callAudioStatus');
+
+    const badgeTxt = record.call_disposition || record.call_status || 'QUEUED';
+    if (providerBadge) {
+      providerBadge.className = `badge ${record.call_disposition === 'YES_ARRIVED' ? 'badge-yes' : (record.call_status === 'COMPLETED' ? 'badge-pending' : 'badge-noreply')}`;
+      providerBadge.textContent = badgeTxt;
+    }
+    if (summaryEl) {
+      summaryEl.textContent = record.ai_summary || record.quoted_status_note || `Ready for Dograh (${lang.toUpperCase()}) voice call.`;
+    }
+    if (durEl) {
+      const secs = Number(record.duration_sec || 0);
+      durEl.textContent = `${Math.floor(secs / 60)}:${String(secs % 60).padStart(2, '0')}`;
+    }
+
+    if (audioEl && audioStatus) {
+      if (record._kind === 'LOG' && record.recording_url) {
+        audioStatus.textContent = 'Dograh call recording stream ready:';
+        audioEl.src = `${state.config.gatewayUrl}/api/system/calling/recording/${encodeURIComponent(record.id)}?tenant_slug=${encodeURIComponent(state.config.tenantSlug)}`;
+        audioEl.classList.remove('hidden');
       } else {
-        showLoginGate(data.error || 'Incorrect password.');
-        loginPasswordInput.select();
+        audioEl.removeAttribute('src');
+        audioEl.classList.add('hidden');
+        audioStatus.textContent = record._kind === 'LOG'
+          ? 'No audio recording URL attached yet. Click "Sync Status & Recording from Dograh" after call completion.'
+          : 'Not dialed yet. Click "Execute Call Flow" to initiate this call via Dograh / Simulator.';
+      }
+    }
+
+    if (transcriptEl) {
+      if (record.transcript_text) {
+        const lines = String(record.transcript_text).split(/\r?\n/).filter(Boolean);
+        transcriptEl.innerHTML = lines.map(line => `<div class="timeline-item"><div>${esc(line)}</div></div>`).join('');
+      } else {
+        transcriptEl.innerHTML = `<div class="timeline-item">
+          <div class="timeline-meta"><strong>${esc(agent.name)} (Planned Greeting)</strong><span>${esc(lang.toUpperCase())}</span></div>
+          <div>${esc(agent.greet)}</div>
+        </div>`;
+      }
+    }
+    renderCallingDashboard();
+  }
+
+  document.getElementById('callConfigToggleBtn')?.addEventListener('click', () => {
+    document.getElementById('callDograhPanel')?.classList.toggle('hidden');
+  });
+  document.getElementById('callDograhSaveBtn')?.addEventListener('click', async () => {
+    const baseUrl = document.getElementById('callDograhWebhookUrl')?.value.trim();
+    const triggerUuid = document.getElementById('callDograhTriggerUuid')?.value.trim();
+    const endpointMode = document.getElementById('callDograhModeSelect')?.value || 'test';
+    const autoCallNoReply = document.getElementById('callAutoNoReply')?.checked || false;
+    const autoCallZeroOrder = document.getElementById('callAutoZeroOrder')?.checked || false;
+    try {
+      const res = await fetch(`${state.config.gatewayUrl}/api/system/calling/config`, {
+        method: 'PATCH',
+        credentials: 'same-origin',
+        headers: gatewayHeaders(true),
+        body: JSON.stringify({
+          tenant_slug: state.config.tenantSlug,
+          dograh_base_url: baseUrl || undefined,
+          dograh_trigger_uuid: triggerUuid || undefined,
+          dograh_endpoint_mode: endpointMode,
+          auto_call_no_reply: autoCallNoReply,
+          auto_call_zero_order: autoCallZeroOrder
+        })
+      });
+      if (res.ok) {
+        showToast('Saved Dograh configuration cleanly.', 'ok');
+        await loadCallingConfig();
+      } else {
+        showToast(`Failed to save Dograh config (HTTP ${res.status})`, 'err');
       }
     } catch (err) {
-      showLoginGate(`Could not reach gateway: ${err.message}`);
-    } finally {
-      loginSubmitBtn.disabled = false;
-      loginSubmitBtn.textContent = 'Unlock Dashboard';
+      showToast(`Config save error: ${err.message}`, 'err');
     }
   });
 
-  lockPortalBtn.addEventListener('click', async () => {
-    try {
-      await fetch(`${state.config.gatewayUrl}/api/auth/logout`, {
-        method: 'POST',
-        credentials: 'include'
-      });
-    } catch {}
-    showLoginGate();
+  document.getElementById('callSimBtn')?.addEventListener('click', async () => {
+    const rec = state.activeCallRecord;
+    if (!rec) {
+      showToast('Select a call record or pending vendor first.', 'err');
+      return;
+    }
+    const outcome = document.getElementById('callSimOutcomeSelect')?.value || 'YES_ARRIVED';
+    if (rec._kind === 'LOG') {
+      try {
+        const qs = new URLSearchParams({ tenant_slug: state.config.tenantSlug, simulate_outcome: outcome });
+        const res = await fetch(`${state.config.gatewayUrl}/api/system/calling/runs/${encodeURIComponent(rec.id)}/sync?${qs.toString()}`, {
+          method: 'POST',
+          credentials: 'same-origin',
+          headers: gatewayHeaders(false)
+        });
+        const data = await res.json();
+        if (res.ok && data.callLog) {
+          showToast(`Call finalized: ${data.callLog.call_disposition}${data.departmentRouted ? ' -> ' + data.departmentRouted : ''}`, 'ok');
+          await loadCallingLogs();
+          await refreshLiveDashboard();
+          selectCallingRow({ _kind: 'LOG', ...data.callLog });
+        } else {
+          showToast(data.detail || `Call sync failed (HTTP ${res.status})`, 'err');
+        }
+      } catch (err) {
+        showToast(`Call sync error: ${err.message}`, 'err');
+      }
+      return;
+    }
+
+    const out = await enqueueCallingBatch({
+      mode: rec.group_id ? 'SELECTED_GROUPS' : 'SINGLE_VENDOR',
+      group_ids: rec.group_id ? [rec.group_id] : [],
+      rmf_code: rec.rmf_code,
+      enterprise_name: rec.enterprise_name,
+      whatsapp_no: rec.whatsapp_no,
+      state: rec.state,
+      city: rec.city,
+      simulate_outcome: outcome
+    });
+    if (out?.calls?.[0]) {
+      selectCallingRow({ _kind: 'LOG', ...out.calls[0] });
+    }
   });
 
-  initPortalSession();
+  document.getElementById('callSyncRunBtn')?.addEventListener('click', async () => {
+    const rec = state.activeCallRecord;
+    if (!rec || rec._kind !== 'LOG') {
+      showToast('Select a logged Dograh call record to sync.', 'err');
+      return;
+    }
+    try {
+      const res = await fetch(
+        `${state.config.gatewayUrl}/api/system/calling/runs/${encodeURIComponent(rec.id)}/sync?tenant_slug=${encodeURIComponent(state.config.tenantSlug)}`,
+        { method: 'POST', credentials: 'same-origin', headers: gatewayHeaders(false) }
+      );
+      const data = await res.json();
+      if (res.ok && data.callLog) {
+        showToast(`Synced Dograh Run: ${data.callLog.call_status} (${data.callLog.call_disposition || '-'})`, 'ok');
+        await loadCallingLogs();
+        await refreshLiveDashboard();
+        selectCallingRow({ _kind: 'LOG', ...data.callLog });
+      } else {
+        showToast(data.detail || data.error || `Sync failed (HTTP ${res.status})`, 'err');
+      }
+    } catch (err) {
+      showToast(`Sync failed: ${err.message}`, 'err');
+    }
+  });
+
+  document.getElementById('callPlayPreviewBtn')?.addEventListener('click', () => {
+    const summaryText = document.getElementById('callSummaryBox')?.textContent || 'Dograh voice agent ready.';
+    showToast(`Summary: ${summaryText.slice(0, 110)}`, 'info');
+  });
+
+  document.getElementById('callRunQueueBtn')?.addEventListener('click', async () => {
+    await enqueueCallingBatch({ mode: 'NO_REPLY_CALLBACK', limit: 20 });
+  });
+
+  document.getElementById('callRunZeroOrderBtn')?.addEventListener('click', async () => {
+    await enqueueCallingBatch({ mode: 'ZERO_ORDER_15D', days_back: 15, limit: 20 });
+  });
+
+  document.getElementById('callEscalateCareBtn')?.addEventListener('click', async () => {
+    const vendor = state.activeCallRecord;
+    if (!vendor) return;
+    const message = vendor.ai_summary || vendor.transcript_text || `Voice call concern raised for ${vendor.enterprise_name}`;
+    try {
+      const res = await fetch(`${state.config.gatewayUrl}/api/system/care/triage`, {
+        method: 'POST',
+        credentials: 'same-origin',
+        headers: gatewayHeaders(true),
+        body: JSON.stringify({
+          tenant_slug: state.config.tenantSlug,
+          group_id: vendor.group_id || undefined,
+          call_log_id: vendor._kind === 'LOG' ? vendor.id : undefined,
+          rmf_code: vendor.rmf_code,
+          enterprise_name: vendor.enterprise_name,
+          whatsapp_no: vendor.whatsapp_no,
+          state: vendor.state,
+          city: vendor.city,
+          source_channel: 'CALLING_SUMMARY',
+          message_text: message
+        })
+      });
+      if (res.ok) {
+        showToast(`Created Customer Care ticket for ${vendor.enterprise_name}!`, 'ok');
+        await loadCallingLogs();
+        await loadCareTickets();
+      } else {
+        showToast(`Care escalation HTTP ${res.status}`, 'err');
+      }
+    } catch (err) {
+      showToast(`Escalation failed: ${err.message}`, 'err');
+    }
+  });
+
+  document.getElementById('callMarkResolvedBtn')?.addEventListener('click', async () => {
+    const vendor = state.activeCallRecord;
+    if (!vendor || !vendor.whatsapp_no) {
+      showToast('Vendor phone required to sync CB-03 YES confirmation.', 'err');
+      return;
+    }
+    await triggerSimulatedButtonReply(vendor.whatsapp_no, '1', 'CB_YES', null);
+    await loadCallingLogs();
+  });
+
+  document.getElementById('callExportXlsxBtn')?.addEventListener('click', () => {
+    const rows = getCallEligibleRows();
+    if (!rows.length) {
+      showToast('No Calling Agent rows to export.', 'info');
+      return;
+    }
+    const headers = ['Run Name', 'RMF Code', 'Franchisee', 'WhatsApp', 'State', 'City', 'Voice Lang', 'Reason', 'Status', 'Disposition', 'Department Routed', 'AI Summary', 'Transcript'];
+    const dataRows = rows.map(v => [
+      v.workflow_run_name || '', v.rmf_code || '', v.enterprise_name || '', v.whatsapp_no || '', v.state || '', v.city || '',
+      v.language_code || 'en', v.trigger_reason || '', v.call_status || '', v.call_disposition || '', v.department_routed || '',
+      v.ai_summary || '', v.transcript_text || ''
+    ]);
+    const blob = window.CBXlsxExport.buildXlsxBlob([{ name: 'Calling Agent Report', headers, rows: dataRows }]);
+    triggerBlobDownload(blob, `cb-calling-agent-report-${new Date().toISOString().slice(0, 10)}.xlsx`);
+    showToast(`Exported ${dataRows.length} Calling Agent rows!`, 'ok');
+  });
+
+  ['callFilterStatus', 'callFilterState', 'callFilterLang'].forEach(id => {
+    document.getElementById(id)?.addEventListener('change', renderCallingDashboard);
+  });
+  document.getElementById('callSearchInput')?.addEventListener('input', renderCallingDashboard);
+  document.getElementById('callRefreshBtn')?.addEventListener('click', async () => {
+    await refreshLiveDashboard();
+    await loadCallingLogs();
+  });
+
+  // Initial load
+  document.getElementById('uploadTenantInput').value = state.config.tenantSlug;
+  document.getElementById('repTenantSlug').value = state.config.tenantSlug;
+  document.getElementById('openGatewayLink').href = `${state.config.gatewayUrl}/gateway`;
+  renderTemplatePreview();
+  checkSessionGateStatus();
+  checkGatewayStatus();
+  loadStateRules();
+  loadCareTickets();
+  loadCallingConfig();
+  loadCallingLogs();
+  refreshLiveDashboard();
 })();

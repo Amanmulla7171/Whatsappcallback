@@ -1,13 +1,28 @@
-# Local environment overrides and secrets
+# Environment & Secrets (NEVER commit .env to GitHub)
 .env
-nginx/.htpasswd
+.env.*
+!.env.example
 
-# Dependencies and build outputs
+# Node / Gateway
 node_modules/
 gateway/node_modules/
-gateway/dist/
+gateway/data/
+dist/
+*.tsbuildinfo
+npm-debug.log*
 
-# Logs and OS junk
+# Python / Care Engine
+__pycache__/
+**/__pycache__/
+*.py[cod]
+.pytest_cache/
+**/.pytest_cache/
+.venv/
+venv/
+
+# Runtime / Logs / OS / Docs Zips
+logs/
 *.log
+*.zip
 .DS_Store
 Thumbs.db

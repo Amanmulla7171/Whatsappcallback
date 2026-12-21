@@ -1,43 +1,59 @@
-# CB WhatsApp Automation — Ready-to-Deploy Package
+# CB WhatsApp Gateway (Baileys QR Session + n8n)
 
-Complete, self-contained Docker Compose deployment on a single Docker network (`cb_automation_net`) with **zero external Node.js or database setup required**.
+Lightweight WhatsApp Gateway built with **Baileys** (`Option B: Scan QR & Use Directly`) and connected directly to your **n8n** container for **CB-02**, **CB-03**, and **CB-04** workflows.
 
-## What Is Inside
-
-| Service | Container | Default URL | Purpose |
-| :--- | :--- | :--- | :--- |
-| `client-ui` | `nginx:alpine` | http://localhost:8080 | Pure HTML/CSS/JS Operations Dashboard, QR Signup, Excel/CSV Upload (`CB-01`), Multi-Channel Reports (`CB-04`), & Settings (`CB-05`). Proxies `/gw/` and `/n8n/` same-origin (no CORS issues). |
-| `whatsapp-gateway` | Node 22 + Baileys | http://localhost:3000 | WhatsApp QR session gateway, `/api/messages/send`, `/api/system/*` unified control plane, `/control-plane`, and `/api-keys`. |
-| `n8n` | `docker.n8n.io/n8nio/n8n:latest` | http://localhost:5678 | Runs workflows `CB-01` through `CB-05`. **Auto-imports & activates** PostgreSQL credentials and all 5 workflows on first boot. |
-| `postgres` | `postgres:16-alpine` | Internal (`postgres:5432`) | Auto-initializes `dispatch_callback` schema, indexes, `cb_claim_due_followups`, and `default-client` tenant from `sql/schema_and_fixes.sql`. |
+It also includes optional **Meta WhatsApp Cloud API** support (`WA_CLOUD_ENABLED=true`) if you migrate to an official WABA later without changing any n8n workflow URLs.
 
 ---
 
-## Quick Setup on Any Device (Windows / Mac / Linux)
+## Endpoints
 
-### Prerequisites
-- Only **Docker Desktop** (or Docker Engine + Docker Compose v2) is required. No Node.js, npm, or PostgreSQL installation needed on the host.
+| Direction | Endpoint | Method | Purpose |
+| :--- | :--- | :--- | :--- |
+| Outbound | `/api/messages/send` | `POST` | Used by CB-02 (Day +3 / Day +5 follow-ups) and CB-04 (7:00 PM daily digest). Accepts `{"chatId":"9198XXXXXXXX@c.us","phone":"9198XXXXXXXX","text":"..."}` and returns `{"sent":true,"messageId":"..."}`. |
+| Outbound | `/api/messages/send-template` | `POST` | Sends Meta Cloud API templates when `WA_CLOUD_ENABLED=true`, or sends readable `fallbackText` / `params` in Baileys QR mode. |
+| Inbound (Gateway -> n8n) | `N8N_REPLY_WEBHOOK_URL` | `POST` | Pushes 1:1 WhatsApp replies to n8n (`http://n8n:5678/webhook/cb-whatsapp-reply`) with `{"fromMe":false,"messageId":"...","from":"9198XXXXXXXX@c.us","phone":"9198XXXXXXXX","text":"1"}`. |
+| Health / Status | `/api/status` or `/health` | `GET` | Returns `{"ok":true,"connected":true,"provider":"baileys",...}`. |
+| Cloud Webhook | `/webhook/whatsapp` | `GET` / `POST` | Meta Cloud API verification and inbound webhook receiver (for optional Cloud API mode). |
+| Test Simulator | `/api/simulate-reply` | `POST` | Simulates an inbound reply directly to CB-03 without needing a real phone message. |
+| QR Control Panel | `/` or `/qr` | `GET` | Browser UI to scan WhatsApp QR code, send test messages, simulate CB-03 replies, and view live activity. |
+| System Control Plane | `/control-plane` | `GET` | Unified browser UI for CB-01..CB-04 health checks, Excel upload, follow-up trigger, reply simulation, and daily report. |
+| API Keys &amp; n8n Setup | `/api-keys` | `GET` | Browser page to generate/revoke API keys, configure &amp; test the n8n webhook URL, and copy ready-to-use n8n HTTP Request node settings. |
+| Unified Health | `/api/system/health` | `GET` | Checks WhatsApp session status, n8n `/healthz`, and CB-01..CB-04 webhook registration. |
+| Unified CB-01 Upload | `/api/system/upload` | `POST` | Proxies multipart Excel upload to n8n `POST /webhook/cb-dispatch-upload`. |
+| Unified CB-02 Trigger | `/api/system/followup/trigger` | `POST` | Proxies JSON trigger to n8n `POST /webhook/cb-trigger-followup`. |
+| Unified CB-04 Report | `/api/system/report/daily` | `POST` | Proxies JSON trigger to n8n `POST /webhook/cb-daily-report`. |
 
-### 1. Extract & Start
-- **Windows:** Extract the `.zip` and double-click `start.bat` (or run `docker compose up -d --build` in this folder).
-- **macOS / Linux:**
-  ```bash
-  chmod +x start.sh stop.sh
-  ./start.sh
-  ```
-- First startup takes ~20–40 seconds while images build/pull, PostgreSQL runs `sql/schema_and_fixes.sql`, and `n8n` imports & activates `CB-01`–`CB-05`.
+---
 
-### 2. Link WhatsApp via QR Code
-1. Open **http://localhost:8080** in your browser.
-2. Go to the **WhatsApp Signup** tab.
-3. On your phone, open **WhatsApp → Settings → Linked Devices → Link a Device** and scan the QR code.
-4. Once connected, enter your Support/Admin WhatsApp number in the **Customizations** tab and click **Save Settings**.
+## Quick Start (Scan QR & Use Directly)
 
-### 3. Optional Settings (`.env`)
-- **Busy ports?** Edit `.env` (`CLIENT_UI_PORT`, `GATEWAY_PORT`, `N8N_PORT`) before starting.
-- **Email reports (`CB-04`):** Open n8n (`http://localhost:5678`), complete the one-time n8n owner account screen, and attach your SMTP credential to `Email: Send Daily Report` inside **CB-04**.
-- **Public server / VPS:** Set `DASHBOARD_PASSWORD` and `GATEWAY_API_KEY` in `.env` and restart with `docker compose up -d`.
+1. Start the Docker stack (Windows: double-click `start.bat`, or run in terminal):
+   ```bash
+   cd cb-whatsapp-gateway
+   docker compose up -d --build
+   ```
+2. Open **http://localhost:3000** in your browser.
+3. On your dedicated WhatsApp phone, go to **Settings -> Linked Devices -> Link a Device** and scan the QR code shown on the screen.
+4. Open n8n at **http://localhost:5678** and make sure your workflows use:
+   - **CB-02 & CB-04 outbound HTTP node URL:**
+     - Inside Docker Compose: `http://whatsapp-gateway:3000/api/messages/send`
+     - Or via host gateway: `http://host.docker.internal:3000/api/messages/send`
+   - **CB-03 Webhook path:** `POST /webhook/cb-whatsapp-reply` (gateway automatically pushes to `http://n8n:5678/webhook/cb-whatsapp-reply`).
 
-### Stop Containers
-- **Windows:** `stop.bat`
-- **macOS / Linux:** `./stop.sh` (data persists in Docker volumes `cb_postgres_data`, `cb_n8n_data`, `cb_whatsapp_session_data`).
+---
+
+## Connecting to an Existing n8n Container
+
+If you already have an `n8n` container running in another Docker Compose stack:
+1. Edit `.env` and set:
+   ```env
+   N8N_REPLY_WEBHOOK_URL=http://host.docker.internal:5678/webhook/cb-whatsapp-reply
+   ```
+   *(If your existing n8n is on port `5679` or another port, update `5678` accordingly.)*
+2. Start **only** the gateway container:
+   ```bash
+   docker compose up -d --build whatsapp-gateway
+   ```
+3. In your existing n8n CB-02 / CB-04 HTTP Request nodes, call:
+   `http://host.docker.internal:3000/api/messages/send`

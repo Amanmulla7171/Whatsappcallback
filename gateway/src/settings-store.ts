@@ -84,7 +84,9 @@ export class SettingsStore {
         n8nWebhookSecret:
           typeof parsed.n8nWebhookSecret === 'string' ? parsed.n8nWebhookSecret : undefined,
         providerMode:
-          parsed.providerMode === 'cloud_api' || parsed.providerMode === 'baileys'
+          parsed.providerMode === 'cloud_api' ||
+          parsed.providerMode === 'baileys' ||
+          parsed.providerMode === 'simulator'
             ? parsed.providerMode
             : undefined,
         waGraphVersion:

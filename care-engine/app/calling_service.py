@@ -1,0 +1,301 @@
+from __future__ import annotations
+
+import logging
+import random
+from datetime import datetime, timezone
+from typing import Any
+
+import httpx
+
+logger = logging.getLogger("cb_care.calling")
+
+LANGUAGE_LABELS: dict[str, str] = {
+    "en": "English",
+    "hi": "Hindi",
+    "mr": "Marathi",
+    "gu": "Gujarati",
+    "ta": "Tamil",
+    "te": "Telugu",
+    "kn": "Kannada",
+    "bn": "Bengali",
+}
+
+
+def resolve_voice_language(
+    state_name: str | None,
+    state_rules_map: dict[str, str] | None = None,
+    fallback_code: str = "en",
+) -> tuple[str, str]:
+    """Resolves (language_code, language_label) using cb_state_rules or Indian state defaults."""
+    norm = (state_name or "").strip().lower()
+    code = ""
+    if state_rules_map and norm and norm in state_rules_map:
+        code = state_rules_map[norm]
+    elif "maharashtra" in norm:
+        code = "mr"
+    elif "gujarat" in norm:
+        code = "gu"
+    elif any(s in norm for s in ("rajasthan", "madhya pradesh", "uttar pradesh", "bihar", "delhi", "haryana")):
+        code = "hi"
+    elif state_rules_map and "other" in state_rules_map:
+        code = state_rules_map["other"]
+    else:
+        code = fallback_code or "en"
+
+    clean_code = (code or "en").strip().lower()[:10]
+    label = LANGUAGE_LABELS.get(clean_code, clean_code.title())
+    return clean_code, label
+
+
+def format_e164_phone(raw_phone: str | None, default_cc: str = "91") -> str:
+    """Normalizes vendor phone numbers into E.164 format (+91XXXXXXXXXX) required by Dograh."""
+    digits = "".join(ch for ch in str(raw_phone or "") if ch.isdigit())
+    if not digits:
+        return ""
+    if len(digits) == 10:
+        digits = f"{default_cc}{digits}"
+    elif digits.startswith("0") and len(digits) == 11:
+        digits = f"{default_cc}{digits[1:]}"
+    return f"+{digits}"
+
+
+def build_dograh_trigger_url(
+    base_url: str,
+    trigger_uuid: str,
+    workflow_id: int,
+    endpoint_mode: str,
+) -> str:
+    """Builds the Dograh Draft (/test/) or Published production trigger endpoint."""
+    clean_base = (base_url or "https://191-215-48-107.sslip.io").rstrip("/")
+    mode = (endpoint_mode or "test").strip().lower()
+    if trigger_uuid:
+        if mode == "production":
+            return f"{clean_base}/api/v1/public/agent/{trigger_uuid}"
+        return f"{clean_base}/api/v1/public/agent/test/{trigger_uuid}"
+    if mode == "production":
+        return f"{clean_base}/api/v1/public/agent/workflow/{workflow_id}"
+    return f"{clean_base}/api/v1/public/agent/test/workflow/{workflow_id}"
+
+
+def build_dograh_run_url(base_url: str, workflow_id: int, run_id: int | str) -> str:
+    clean_base = (base_url or "https://191-215-48-107.sslip.io").rstrip("/")
+    return f"{clean_base}/api/v1/workflow/{int(workflow_id)}/runs/{run_id}"
+
+
+def map_http_error_hint(status_code: int, detail_text: str) -> str:
+    hints = {
+        400: "Telephony config incomplete or carrier KYC error (e.g. Exotel KYC 403).",
+        401: "Invalid Dograh X-API-Key.",
+        403: "Dograh API key organization mismatch.",
+        404: "Dograh agent trigger/workflow not found or not published yet.",
+        409: "Dograh workflow has no execution owner.",
+        429: "Dograh concurrent call limit reached.",
+        502: "Uncertain outbound call initiation on Dograh telephony carrier.",
+    }
+    prefix = hints.get(status_code, f"Dograh HTTP {status_code}")
+    return f"{prefix} {detail_text[:240]}".strip()
+
+
+async def initiate_dograh_call(
+    *,
+    base_url: str,
+    trigger_uuid: str,
+    workflow_id: int,
+    endpoint_mode: str,
+    api_key: str,
+    phone_number: str,
+    customer_name: str,
+    call_topic: str,
+    language_label: str,
+    session_id: str,
+    telephony_configuration_id: int | None = None,
+    from_phone_number_id: int | None = None,
+) -> dict[str, Any]:
+    """Initiates an outbound Dograh call or simulates one cleanly when in simulator mode."""
+    e164 = format_e164_phone(phone_number)
+    if not e164:
+        return {"ok": False, "status_code": 400, "error": "Missing or invalid vendor phone number."}
+
+    mode = (endpoint_mode or "test").strip().lower()
+    if mode == "simulator" or not api_key:
+        sim_run_id = int(datetime.now(timezone.utc).timestamp() * 1000) % 900000 + 10000
+        return {
+            "ok": True,
+            "provider": "SIMULATOR",
+            "endpoint_mode": "simulator",
+            "workflow_run_id": sim_run_id,
+            "workflow_run_name": f"WR-SIM-{sim_run_id}",
+            "raw": {
+                "status": "initiated",
+                "workflow_run_id": sim_run_id,
+                "workflow_run_name": f"WR-SIM-{sim_run_id}",
+                "simulated": True,
+            },
+        }
+
+    url = build_dograh_trigger_url(base_url, trigger_uuid, workflow_id, mode)
+    payload: dict[str, Any] = {
+        "phone_number": e164,
+        "initial_context": {
+            "customer_name": customer_name,
+            "call_topic": call_topic,
+            "language": language_label,
+            "session_id": session_id,
+        },
+    }
+    if telephony_configuration_id is not None:
+        payload["telephony_configuration_id"] = telephony_configuration_id
+    if from_phone_number_id is not None:
+        payload["from_phone_number_id"] = from_phone_number_id
+
+    try:
+        async with httpx.AsyncClient(timeout=20.0, follow_redirects=True) as client:
+            resp = await client.post(
+                url,
+                headers={"Content-Type": "application/json", "X-API-Key": api_key},
+                json=payload,
+            )
+            data = resp.json() if resp.content else {}
+            if not resp.is_success:
+                err_msg = map_http_error_hint(resp.status_code, resp.text or str(data))
+                return {"ok": False, "status_code": resp.status_code, "error": err_msg, "raw": data}
+            return {
+                "ok": True,
+                "provider": "DOGRAH",
+                "endpoint_mode": mode,
+                "workflow_run_id": data.get("workflow_run_id"),
+                "workflow_run_name": data.get("workflow_run_name"),
+                "raw": data,
+            }
+    except Exception as exc:
+        logger.warning("Dograh trigger call failed: %s", exc)
+        return {"ok": False, "status_code": 0, "error": str(exc)}
+
+
+async def fetch_dograh_run_details(
+    *,
+    base_url: str,
+    workflow_id: int,
+    run_id: int,
+    api_key: str,
+) -> dict[str, Any]:
+    """Fetches Dograh run state, recording_url, transcript_url (following 302 redirects), and cost_info."""
+    if not api_key:
+        return {"ok": False, "status_code": 400, "error": "DOGRAH_API_KEY not configured on server."}
+
+    run_url = build_dograh_run_url(base_url, workflow_id, run_id)
+    headers = {"X-API-Key": api_key}
+    try:
+        async with httpx.AsyncClient(timeout=20.0, follow_redirects=True) as client:
+            resp = await client.get(run_url, headers=headers)
+            data = resp.json() if resp.content else {}
+            if not resp.is_success:
+                return {"ok": False, "status_code": resp.status_code, "error": map_http_error_hint(resp.status_code, resp.text), "raw": data}
+
+            transcript_text = str(data.get("transcript_text") or "").strip()
+            transcript_url = str(data.get("transcript_url") or "").strip()
+            if not transcript_text and transcript_url:
+                try:
+                    t_resp = await client.get(transcript_url, headers=headers, timeout=15.0)
+                    if t_resp.is_success and t_resp.text:
+                        transcript_text = t_resp.text.strip()[:12000]
+                except Exception as t_exc:
+                    logger.warning("Transcript download failed for %s: %s", transcript_url, t_exc)
+
+            return {
+                "ok": True,
+                "data": data,
+                "status": str(data.get("status") or "").upper(),
+                "recording_url": str(data.get("recording_url") or "").strip(),
+                "transcript_url": transcript_url,
+                "transcript_text": transcript_text,
+                "gathered_context": data.get("gathered_context") or {},
+                "cost_info": data.get("cost_info") or {},
+            }
+    except Exception as exc:
+        return {"ok": False, "status_code": 0, "error": str(exc)}
+
+
+def normalize_call_disposition(raw_disposition: str | None, transcript_text: str = "") -> str:
+    val = (raw_disposition or "").strip().upper()
+    if val in ("YES_ARRIVED", "YES", "CONFIRMED", "DELIVERED", "RECEIVED"):
+        return "YES_ARRIVED"
+    if val in ("COURIER_DELAY", "DELAYED", "IN_TRANSIT", "NOT_ARRIVED", "NO"):
+        return "COURIER_DELAY"
+    if val in ("SHORTAGE_OR_DAMAGE", "SHORT", "DAMAGED", "PARTIAL_ISSUE", "PARTIAL"):
+        return "SHORTAGE_OR_DAMAGE"
+    if val in ("ZERO_ORDER_REENGAGED", "REORDERED", "ORDER_PLACED"):
+        return "ZERO_ORDER_REENGAGED"
+    if val in ("NO_ANSWER", "BUSY", "UNREACHABLE", "FAILED"):
+        return "NO_ANSWER"
+
+    low = (transcript_text or "").lower()
+    if any(k in low for k in ("short", "damage", "broken", "missing", "wrong item", "कम", "नुकसान")):
+        return "SHORTAGE_OR_DAMAGE"
+    if any(k in low for k in ("delay", "not arrived", "nahi aaya", "ट्रांजिट", "मिळाले नाही", "late")):
+        return "COURIER_DELAY"
+    if any(k in low for k in ("arrived", "received", "haan mil gaya", "ok confirmed", "मिळाले")):
+        return "YES_ARRIVED"
+    if val:
+        return val[:40]
+    return "CALLBACK_REQUESTED" if transcript_text else "NO_ANSWER"
+
+
+def build_simulated_outcome_payload(
+    *,
+    enterprise_name: str,
+    language_code: str,
+    trigger_reason: str,
+    disposition: str,
+    dispatch_nos: str = "",
+) -> dict[str, Any]:
+    """Generates realistic local QA call transcript & summary for simulator testing."""
+    disp = normalize_call_disposition(disposition)
+    docs = dispatch_nos or "recent dispatch"
+    if trigger_reason == "ZERO_ORDER_15D" and disp == "YES_ARRIVED":
+        disp = "ZERO_ORDER_REENGAGED"
+
+    templates = {
+        "YES_ARRIVED": (
+            f"Agent ({language_code}): Dispatch confirmation for {docs}.\nVendor ({enterprise_name}): Yes, material arrived completely and checked.",
+            f"Voice call confirmed arrival of {docs} for {enterprise_name}. Status can be updated to YES.",
+            38,
+        ),
+        "COURIER_DELAY": (
+            f"Agent ({language_code}): Checking delivery of {docs}.\nVendor ({enterprise_name}): Parcel has not reached yet, courier hub delayed it.",
+            f"Vendor reported courier delay on {docs} during {language_code.upper()} call. Routed to Logistics.",
+            54,
+        ),
+        "SHORTAGE_OR_DAMAGE": (
+            f"Agent ({language_code}): Confirming quantity for {docs}.\nVendor ({enterprise_name}): Received boxes but 2 items are short/damaged.",
+            f"Vendor reported shortage/damage in {docs} during {language_code.upper()} call. Routed to Warehouse.",
+            66,
+        ),
+        "ZERO_ORDER_REENGAGED": (
+            f"Agent ({language_code}): Checking reorder schedule after 15+ days inactive.\nVendor ({enterprise_name}): We had stock left, placing fresh indent this week.",
+            f"15-day zero-order check-in completed for {enterprise_name}. Vendor requested follow-up catalog.",
+            45,
+        ),
+        "NO_ANSWER": (
+            f"Agent ({language_code}): Outbound call ringing...\nSystem: No answer after 4 rings.",
+            f"No answer from {enterprise_name}. Marked for retry.",
+            19,
+        ),
+    }
+    transcript, summary, duration = templates.get(
+        disp,
+        (
+            f"Agent ({language_code}): Follow-up call with {enterprise_name}.\nVendor: Please have support call back.",
+            f"Call completed for {enterprise_name} ({disp}).",
+            32,
+        ),
+    )
+    return {
+        "call_status": "NO_ANSWER" if disp == "NO_ANSWER" else "COMPLETED",
+        "call_disposition": disp,
+        "transcript_text": transcript,
+        "ai_summary": summary,
+        "duration_sec": duration,
+        "recording_url": "",
+        "workflow_run_name": f"WR-SIM-{random.randint(1000, 9999)}",
+    }

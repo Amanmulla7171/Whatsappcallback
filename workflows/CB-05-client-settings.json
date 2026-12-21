@@ -17,7 +17,7 @@
     },
     {
       "parameters": {
-        "jsCode": "const body = $json.body || {};\nconst action = String(body.action || 'get').trim().toLowerCase();\nlet supportWa = String(body.support_whatsapp_no || '').replace(/\\D/g, '');\nif (supportWa.length === 11 && supportWa.startsWith('0')) supportWa = supportWa.slice(1);\nif (supportWa.length === 10 && /^[6-9]/.test(supportWa)) supportWa = `91${supportWa}`;\n\nreturn [{\n  json: {\n    action: action === 'save' ? 'save' : 'get',\n    tenant_slug: String(body.tenant_slug || 'default-client').trim() || 'default-client',\n    support_whatsapp_no: supportWa || null,\n    report_email_to: body.report_email_to !== undefined ? String(body.report_email_to || '').trim() : null,\n    exclude_by_hand: body.exclude_by_hand !== undefined ? Boolean(body.exclude_by_hand) : null,\n    send_report_whatsapp: body.send_report_whatsapp !== undefined ? Boolean(body.send_report_whatsapp) : null,\n    send_report_email: body.send_report_email !== undefined ? Boolean(body.send_report_email) : null,\n    custom_followup_template: body.custom_followup_template !== undefined ? String(body.custom_followup_template || '') : null\n  }\n}];"
+        "jsCode": "const body = $json.body || {};\nconst action = String(body.action || 'get').trim().toLowerCase();\nlet supportWa = String(body.support_whatsapp_no || '').replace(/\\D/g, '');\nif (supportWa.length === 11 && supportWa.startsWith('0')) supportWa = supportWa.slice(1);\nif (supportWa.length === 10 && /^[6-9]/.test(supportWa)) supportWa = `91${supportWa}`;\n\nconst cleanInt = (v, min, max) => {\n  if (v === undefined || v === null || v === '') return null;\n  const n = Number(v);\n  return Number.isFinite(n) ? Math.min(Math.max(Math.trunc(n), min), max) : null;\n};\n\nlet deptContactsJson = null;\nif (body.department_contacts_json && typeof body.department_contacts_json === 'object') {\n  deptContactsJson = JSON.stringify(body.department_contacts_json);\n}\n\nreturn [{\n  json: {\n    action: action === 'save' ? 'save' : 'get',\n    tenant_slug: String(body.tenant_slug || 'default-client').trim() || 'default-client',\n    support_whatsapp_no: supportWa || null,\n    report_email_to: body.report_email_to !== undefined ? String(body.report_email_to || '').trim() : null,\n    exclude_by_hand: body.exclude_by_hand !== undefined ? Boolean(body.exclude_by_hand) : null,\n    send_report_whatsapp: body.send_report_whatsapp !== undefined ? Boolean(body.send_report_whatsapp) : null,\n    send_report_email: body.send_report_email !== undefined ? Boolean(body.send_report_email) : null,\n    custom_followup_template: body.custom_followup_template !== undefined ? String(body.custom_followup_template || '') : null,\n    day3_wait_days: cleanInt(body.day3_wait_days, 0, 60),\n    day5_wait_days: cleanInt(body.day5_wait_days, 1, 90),\n    zero_order_days: cleanInt(body.zero_order_days, 1, 180),\n    department_contacts_json: deptContactsJson\n  }\n}];"
       },
       "id": "cb05-code-norm",
       "name": "Code: Normalize Settings Payload",
@@ -50,9 +50,9 @@
     {
       "parameters": {
         "operation": "executeQuery",
-        "query": "UPDATE cb_tenants\nSET\n  support_whatsapp_no = COALESCE(NULLIF($2, ''), support_whatsapp_no),\n  report_email_to = CASE WHEN $3::text IS NOT NULL THEN NULLIF($3, '') ELSE report_email_to END,\n  exclude_by_hand = COALESCE($4::boolean, exclude_by_hand),\n  send_report_whatsapp = COALESCE($5::boolean, send_report_whatsapp),\n  send_report_email = COALESCE($6::boolean, send_report_email),\n  custom_followup_template = CASE WHEN $7::text IS NOT NULL THEN NULLIF($7, '') ELSE custom_followup_template END,\n  updated_at = NOW()\nWHERE tenant_slug = $1\nRETURNING\n  id AS tenant_id,\n  tenant_slug,\n  support_whatsapp_no,\n  report_email_to,\n  exclude_by_hand,\n  send_report_whatsapp,\n  send_report_email,\n  custom_followup_template,\n  updated_at;",
+        "query": "UPDATE cb_tenants\nSET\n  support_whatsapp_no = COALESCE(NULLIF($2, ''), support_whatsapp_no),\n  report_email_to = CASE WHEN $3::text IS NOT NULL THEN NULLIF($3, '') ELSE report_email_to END,\n  exclude_by_hand = COALESCE($4::boolean, exclude_by_hand),\n  send_report_whatsapp = COALESCE($5::boolean, send_report_whatsapp),\n  send_report_email = COALESCE($6::boolean, send_report_email),\n  custom_followup_template = CASE WHEN $7::text IS NOT NULL THEN NULLIF($7, '') ELSE custom_followup_template END,\n  day3_wait_days = COALESCE($8::int, day3_wait_days),\n  day5_wait_days = COALESCE($9::int, day5_wait_days),\n  zero_order_days = COALESCE($10::int, zero_order_days),\n  department_contacts_json = CASE WHEN $11::text IS NOT NULL THEN $11::jsonb ELSE department_contacts_json END,\n  updated_at = NOW()\nWHERE tenant_slug = $1\nRETURNING\n  id AS tenant_id,\n  tenant_slug,\n  support_whatsapp_no,\n  report_email_to,\n  exclude_by_hand,\n  send_report_whatsapp,\n  send_report_email,\n  custom_followup_template,\n  COALESCE(day3_wait_days, 3) AS day3_wait_days,\n  COALESCE(day5_wait_days, 5) AS day5_wait_days,\n  COALESCE(zero_order_days, 15) AS zero_order_days,\n  COALESCE(department_contacts_json, '{}'::jsonb) AS department_contacts_json,\n  updated_at;",
         "options": {
-          "queryReplacement": "={{ [$json.tenant_slug, $json.support_whatsapp_no, $json.report_email_to, $json.exclude_by_hand, $json.send_report_whatsapp, $json.send_report_email, $json.custom_followup_template] }}"
+          "queryReplacement": "={{ [$json.tenant_slug, $json.support_whatsapp_no, $json.report_email_to, $json.exclude_by_hand, $json.send_report_whatsapp, $json.send_report_email, $json.custom_followup_template, $json.day3_wait_days, $json.day5_wait_days, $json.zero_order_days, $json.department_contacts_json] }}"
         }
       },
       "id": "cb05-pg-save",
@@ -61,12 +61,13 @@
       "typeVersion": 2.5,
       "position": [64, 224],
       "alwaysOutputData": true,
+      "onError": "continueErrorOutput",
       "credentials": { "postgres": { "id": "IB6g1iiCDs7UdgL4", "name": "Postgres account 2" } }
     },
     {
       "parameters": {
         "operation": "executeQuery",
-        "query": "SELECT\n  id AS tenant_id,\n  tenant_slug,\n  support_whatsapp_no,\n  report_email_to,\n  COALESCE(exclude_by_hand, TRUE) AS exclude_by_hand,\n  COALESCE(send_report_whatsapp, TRUE) AS send_report_whatsapp,\n  COALESCE(send_report_email, FALSE) AS send_report_email,\n  custom_followup_template,\n  updated_at\nFROM cb_tenants\nWHERE tenant_slug = $1\nLIMIT 1;",
+        "query": "SELECT\n  id AS tenant_id,\n  tenant_slug,\n  support_whatsapp_no,\n  report_email_to,\n  COALESCE(exclude_by_hand, TRUE) AS exclude_by_hand,\n  COALESCE(send_report_whatsapp, TRUE) AS send_report_whatsapp,\n  COALESCE(send_report_email, FALSE) AS send_report_email,\n  custom_followup_template,\n  COALESCE(day3_wait_days, 3) AS day3_wait_days,\n  COALESCE(day5_wait_days, 5) AS day5_wait_days,\n  COALESCE(zero_order_days, 15) AS zero_order_days,\n  COALESCE(department_contacts_json, '{}'::jsonb) AS department_contacts_json,\n  updated_at\nFROM cb_tenants\nWHERE tenant_slug = $1\nLIMIT 1;",
         "options": {
           "queryReplacement": "={{ [$json.tenant_slug] }}"
         }
@@ -77,6 +78,7 @@
       "typeVersion": 2.5,
       "position": [64, 432],
       "alwaysOutputData": true,
+      "onError": "continueErrorOutput",
       "credentials": { "postgres": { "id": "IB6g1iiCDs7UdgL4", "name": "Postgres account 2" } }
     },
     {
@@ -90,6 +92,18 @@
       "type": "n8n-nodes-base.respondToWebhook",
       "typeVersion": 1.1,
       "position": [320, 320]
+    },
+    {
+      "parameters": {
+        "respondWith": "json",
+        "responseBody": "={{ { ok: false, error: 'database_error', message: $json.message || 'Database query failed' } }}",
+        "options": { "responseCode": 500 }
+      },
+      "id": "cb05-respond-err",
+      "name": "Respond 500 DB Error",
+      "type": "n8n-nodes-base.respondToWebhook",
+      "typeVersion": 1.1,
+      "position": [320, 528]
     }
   ],
   "pinData": {},
@@ -107,10 +121,16 @@
       ]
     },
     "Postgres: Save Tenant Customizations": {
-      "main": [[{ "node": "Respond Settings JSON", "type": "main", "index": 0 }]]
+      "main": [
+        [{ "node": "Respond Settings JSON", "type": "main", "index": 0 }],
+        [{ "node": "Respond 500 DB Error", "type": "main", "index": 0 }]
+      ]
     },
     "Postgres: Load Tenant Customizations": {
-      "main": [[{ "node": "Respond Settings JSON", "type": "main", "index": 0 }]]
+      "main": [
+        [{ "node": "Respond Settings JSON", "type": "main", "index": 0 }],
+        [{ "node": "Respond 500 DB Error", "type": "main", "index": 0 }]
+      ]
     }
   },
   "active": true,

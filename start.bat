@@ -1,9 +1,9 @@
 @echo off
 cd /d "%~dp0"
-title CB WhatsApp Automation Stack
-echo ============================================================
-echo   CB WhatsApp Automation (Postgres + Gateway + n8n + UI)
-echo ============================================================
+title CB WhatsApp Gateway + n8n Stack
+echo ========================================================
+echo   CB WhatsApp Gateway (Baileys QR) + n8n - Starting...
+echo ========================================================
 echo.
 
 docker info >nul 2>&1
@@ -26,17 +26,15 @@ if %errorlevel% equ 0 (
 
 if %errorlevel% equ 0 (
     echo.
-    echo [SUCCESS] All containers are starting on cb_automation_net!
-    echo   Client Portal & QR Signup : http://localhost:8080
-    echo   WhatsApp Gateway Admin    : http://localhost:3000
-    echo   n8n Workflow Engine       : http://localhost:5678
+    echo [SUCCESS] Stack is running!
+    echo   WhatsApp QR & Control Panel : http://localhost:3000
+    echo   n8n Automation UI           : http://localhost:5678
     echo.
-    echo First start initializes Postgres & imports CB-01..CB-05 (~20s).
-    timeout /t 5 >nul
-    start http://localhost:8080
+    timeout /t 3 >nul
+    start http://localhost:3000
     pause
 ) else (
     echo.
-    echo [ERROR] Failed to start containers. Check if ports 8080, 3000, or 5678 are busy in .env.
+    echo [ERROR] Failed to start containers. Check if ports 3000 or 5678 are already in use.
     pause
 )

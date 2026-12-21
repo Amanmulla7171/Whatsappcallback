@@ -16,7 +16,19 @@ import { loadConfig } from '../src/config.ts';
 import { RecoveryJournal } from '../src/journal.ts';
 import { SettingsStore } from '../src/settings-store.ts';
 import { createHttpServer } from '../src/server.ts';
-import { extractCloudApiReplyEvent } from '../src/cloud-api.ts';
+import crypto from 'node:crypto';
+import {
+  buildTemplateComponents,
+  extractCloudApiReplyEvent,
+  extractCloudApiStatusEvents,
+  sanitizeTemplateParam,
+  sendTemplateViaCloudApi,
+  sendTextWithTemplateFallback,
+  verifyMetaSignature,
+} from '../src/cloud-api.ts';
+import { forwardStatusToN8n, replayPendingJournal } from '../src/forwarder.ts';
+import { JobManager } from '../src/jobs.ts';
+import type { DatabasePool, DueFollowupRow, StateRuleRow } from '../src/db.ts';
 import type { WhatsAppSender } from '../src/baileys-client.ts';
 import type { ActivityItem, GatewayMetrics } from '../src/types.ts';
 
@@ -616,68 +628,630 @@ test('Unified system control plane: /api/system/health, /api/system/upload, /api
   waCfgReloaded.applyToConfig(checkCfg);
   assert.equal(checkCfg.PROVIDER_MODE, 'cloud_api');
   assert.equal(checkCfg.WA_PHONE_NUMBER_ID, '1234567890');
+
+  // 7. /api/system/settings -> CB-05 proxy
+  const setRes = await fetch(`${baseUrl}/api/system/settings`, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json', 'X-API-Key': 'sys_test_key_123' },
+    body: JSON.stringify({ action: 'get', tenant_slug: 'default-client' }),
+  });
+  assert.equal(setRes.status, 200);
+  const setJson = (await setRes.json()) as { proxiedPath: string };
+  assert.equal(setJson.proxiedPath, '/webhook/cb-client-settings');
 });
 
-test('JSON dashboard auth flow (/api/auth/check, /api/auth/login, /api/auth/logout) protects QR & routes', async t => {
-  const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'cb-gw-auth-'));
+test('Meta Cloud API: quick-reply button payloads, HMAC signature, delivery statuses, and dashboard password gate', async t => {
+  const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'cb-gw-cloud-'));
+  const clientUiDir = path.resolve(import.meta.dirname, '../../client-ui');
+  const forwardedReplies: Array<Record<string, unknown>> = [];
+  const forwardedStatuses: Array<Record<string, unknown>> = [];
+
+  const mockN8n = http.createServer(async (req, res) => {
+    const chunks: Buffer[] = [];
+    for await (const chunk of req) chunks.push(chunk as Buffer);
+    const raw = Buffer.concat(chunks).toString('utf8');
+    const body = raw.trim() ? JSON.parse(raw) : {};
+    if (req.url === '/webhook/cb-whatsapp-status') {
+      forwardedStatuses.push(body);
+    } else if (req.method === 'POST') {
+      forwardedReplies.push(body);
+    }
+    res.writeHead(200, { 'Content-Type': 'application/json' });
+    res.end(JSON.stringify({ ok: true }));
+  });
+
+  const n8nOrigin = await startServer(mockN8n);
+  const appSecret = 'meta_app_secret_test_123';
   const config = loadConfig({
     PORT: '0',
-    PROVIDER_MODE: 'baileys',
+    PROVIDER_MODE: 'cloud_api',
+    WA_CLOUD_ENABLED: 'true',
+    WA_PHONE_NUMBER_ID: '99887766',
+    WA_ACCESS_TOKEN: 'EAA_TEST',
+    WA_VERIFY_TOKEN: 'verify_123',
+    WA_APP_SECRET: appSecret,
+    DASHBOARD_PASSWORD: 'secret_pass_2026',
+    CLIENT_UI_DIR: clientUiDir,
+    N8N_REPLY_WEBHOOK_URL: `${n8nOrigin}/webhook/cb-whatsapp-reply`,
+    N8N_STATUS_WEBHOOK_URL: `${n8nOrigin}/webhook/cb-whatsapp-status`,
     JOURNAL_DIR: tmpDir,
-    DASHBOARD_PASSWORD: 'simple123',
   });
+
   const journal = new RecoveryJournal(tmpDir);
-  const settingsStore = new SettingsStore(tmpDir, config);
   const metrics = createMetrics();
-  const { sender } = createMockSender(false);
+  const { sender } = createMockSender(true);
+  const server = createHttpServer(config, sender, journal, metrics);
+  const baseUrl = await startServer(server);
+
+  t.after(() => {
+    server.close();
+    mockN8n.close();
+    fs.rmSync(tmpDir, { recursive: true, force: true });
+  });
+
+  // 1. Quick-reply button component builder
+  const comps = buildTemplateComponents(
+    ['1st Follow-Up', 'Vendor A'],
+    [
+      { index: 0, payload: 'CB_YES:11111111-1111-1111-1111-111111111111' },
+      { index: 1, payload: 'CB_NO:11111111-1111-1111-1111-111111111111' },
+    ]
+  );
+  assert.equal(comps.length, 3);
+  assert.equal(comps[1]?.sub_type, 'quick_reply');
+  assert.equal((comps[1]?.parameters as Array<{ payload: string }>)[0]?.payload, 'CB_YES:11111111-1111-1111-1111-111111111111');
+
+  // 2. Dashboard password gate blocks unauthenticated GET / and /api/system/health
+  const unauthRoot = await fetch(`${baseUrl}/`, { redirect: 'manual' });
+  assert.equal(unauthRoot.status, 302);
+  assert.equal(unauthRoot.headers.get('location'), '/login');
+
+  const unauthSys = await fetch(`${baseUrl}/api/system/health`);
+  assert.equal(unauthSys.status, 401);
+
+  const loginPageRes = await fetch(`${baseUrl}/login`);
+  assert.equal(loginPageRes.status, 200);
+  assert.match(await loginPageRes.text(), /Dispatch Confirmation Portal/);
+
+  // Wrong password rejected
+  const badLogin = await fetch(`${baseUrl}/login`, {
+    method: 'POST',
+    redirect: 'manual',
+    headers: { 'Content-Type': 'application/x-www-form-urlencoded' },
+    body: 'password=wrong',
+  });
+  assert.equal(badLogin.status, 401);
+
+  // Correct password returns session cookie unlocking client-ui
+  const goodLogin = await fetch(`${baseUrl}/login`, {
+    method: 'POST',
+    redirect: 'manual',
+    headers: { 'Content-Type': 'application/x-www-form-urlencoded' },
+    body: 'password=secret_pass_2026',
+  });
+  assert.equal(goodLogin.status, 302);
+  const setCookie = goodLogin.headers.get('set-cookie') || '';
+  const cookiePair = setCookie.split(';')[0] || '';
+  assert.match(cookiePair, /^cb_wa_auth_session=/);
+
+  const authRoot = await fetch(`${baseUrl}/`, { headers: { Cookie: cookiePair } });
+  assert.equal(authRoot.status, 200);
+  assert.match(await authRoot.text(), /Live Vendor Dispatch Tracker/);
+
+  // 3. Meta webhook rejects invalid signature and accepts valid HMAC + forwards buttonPayload & statuses
+  const metaBodyObj = {
+    entry: [
+      {
+        changes: [
+          {
+            value: {
+              messages: [
+                {
+                  id: 'wamid.btn.1',
+                  from: '919876543210',
+                  timestamp: '1760000100',
+                  type: 'button',
+                  button: {
+                    text: 'Yes, Received',
+                    payload: 'CB_YES:11111111-1111-1111-1111-111111111111',
+                  },
+                },
+              ],
+              statuses: [
+                {
+                  id: 'wamid.out.77',
+                  status: 'delivered',
+                  recipient_id: '919876543210',
+                  timestamp: '1760000105',
+                },
+              ],
+            },
+          },
+        ],
+      },
+    ],
+  };
+  const rawPayload = Buffer.from(JSON.stringify(metaBodyObj), 'utf8');
+  assert.equal(verifyMetaSignature(rawPayload, 'sha256=deadbeef', appSecret), false);
+
+  const validSig = 'sha256=' + crypto.createHmac('sha256', appSecret).update(rawPayload).digest('hex');
+  assert.equal(verifyMetaSignature(rawPayload, validSig, appSecret), true);
+
+  const badSigRes = await fetch(`${baseUrl}/webhook/whatsapp`, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json', 'x-hub-signature-256': 'sha256=bad' },
+    body: rawPayload,
+  });
+  assert.equal(badSigRes.status, 401);
+
+  const goodSigRes = await fetch(`${baseUrl}/webhook/whatsapp`, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json', 'x-hub-signature-256': validSig },
+    body: rawPayload,
+  });
+  assert.equal(goodSigRes.status, 200);
+
+  await new Promise(resolve => setTimeout(resolve, 120));
+  assert.equal(forwardedReplies.length, 1);
+  assert.equal(forwardedReplies[0]?.buttonPayload, 'CB_YES:11111111-1111-1111-1111-111111111111');
+  assert.equal(forwardedReplies[0]?.text, 'Yes, Received');
+
+  assert.equal(forwardedStatuses.length, 1);
+  assert.equal(forwardedStatuses[0]?.wamid, 'wamid.out.77');
+  assert.equal(forwardedStatuses[0]?.status, 'delivered');
+
+  const extractedStatus = extractCloudApiStatusEvents(metaBodyObj);
+  assert.equal(extractedStatus.length, 1);
+  assert.equal(extractedStatus[0]?.status, 'delivered');
+});
+
+test('simulator mode connects without QR/Meta keys and records clickable 1/2 interactive messages', async t => {
+  const tempDir = fs.mkdtempSync(path.join(os.tmpdir(), 'cb-gw-sim-'));
+  const journalDir = path.join(tempDir, 'journal');
+  const authDir = path.join(tempDir, 'auth');
+
+  const config = loadConfig({
+    PORT: '0',
+    PROVIDER_MODE: 'simulator',
+    JOURNAL_DIR: journalDir,
+    AUTH_DIR: authDir,
+    N8N_REPLY_WEBHOOK_URL: 'http://127.0.0.1:9/webhook/cb-whatsapp-reply',
+    N8N_MAX_RETRIES: '1',
+    N8N_RETRY_DELAY_MS: '10',
+  });
+
+  const { sender } = createMockSender(false); // Baileys offline
+  const metrics = createMetrics();
+  const journal = new RecoveryJournal(journalDir);
+  const settingsStore = new SettingsStore(journalDir, config);
   const server = createHttpServer(config, sender, journal, metrics, settingsStore);
   const baseUrl = await startServer(server);
 
   t.after(() => {
     server.close();
-    fs.rmSync(tmpDir, { recursive: true, force: true });
+    fs.rmSync(tempDir, { recursive: true, force: true });
   });
 
-  // Unauthenticated check & /api/qr are blocked
-  const check0 = await fetch(`${baseUrl}/api/auth/check`);
-  assert.equal(check0.status, 401);
-  const qr0 = await fetch(`${baseUrl}/api/qr`);
-  assert.equal(qr0.status, 401);
+  const statusRes = await fetch(`${baseUrl}/api/status`);
+  assert.equal(statusRes.status, 200);
+  const statusJson = (await statusRes.json()) as Record<string, unknown>;
+  assert.equal(statusJson.connected, true);
+  assert.equal(statusJson.provider, 'simulator');
+  assert.equal(statusJson.simulatorEnabled, true);
 
-  // Wrong password fails cleanly
-  const badLogin = await fetch(`${baseUrl}/api/auth/login`, {
+  const sendTplRes = await fetch(`${baseUrl}/api/messages/send-template`, {
     method: 'POST',
     headers: { 'Content-Type': 'application/json' },
-    body: JSON.stringify({ password: 'wrong' }),
+    body: JSON.stringify({
+      phone: '9876543210',
+      templateName: 'delivery_confirm_v1',
+      params: ['Vendor A', 'DOC-99', '1000'],
+      buttons: [
+        { index: 0, subType: 'quick_reply', payload: 'CB_YES:grp-1' },
+        { index: 1, subType: 'quick_reply', payload: 'CB_NO:grp-1' },
+      ],
+      fallbackText: 'Did material for DOC-99 arrive?',
+    }),
   });
-  assert.equal(badLogin.status, 401);
+  assert.equal(sendTplRes.status, 200);
+  const tplJson = (await sendTplRes.json()) as Record<string, unknown>;
+  assert.equal(tplJson.sent, true);
+  assert.equal(tplJson.simulated, true);
+  assert.equal(tplJson.provider, 'simulator');
+  assert.equal(Array.isArray(tplJson.buttons), true);
+  assert.equal((tplJson.buttons as Array<{ title: string }>)[0]?.title, '1 - Yes, Arrived');
 
-  // Valid password sets session cookie
-  const goodLogin = await fetch(`${baseUrl}/api/auth/login`, {
+  const actRes = await fetch(`${baseUrl}/api/activity`);
+  const actJson = (await actRes.json()) as { activity: ActivityItem[] };
+  assert.equal(actJson.activity.length, 1);
+  assert.equal(actJson.activity[0]?.buttons?.length, 2);
+});
+
+test('sanitizeTemplateParam cleans Meta-disallowed newlines, tabs, multi-spaces, and long values', () => {
+  assert.equal(sanitizeTemplateParam('Hello\n\tWorld    Team'), 'Hello World Team');
+  assert.equal(sanitizeTemplateParam('   '), '-');
+  assert.equal(sanitizeTemplateParam('A'.repeat(1200)).length, 1024);
+
+  const comps = buildTemplateComponents(['Line1\nLine2', ''], []);
+  const bodyParams = (comps[0] as { parameters: Array<{ text: string }> }).parameters;
+  assert.equal(bodyParams[0]?.text, 'Line1 Line2');
+  assert.equal(bodyParams[1]?.text, '-');
+});
+
+test('Cloud API retries HTTP 429 and falls back to support alert template on 131047 24h window error', async t => {
+  const originalFetch = globalThis.fetch;
+  t.after(() => {
+    globalThis.fetch = originalFetch;
+  });
+
+  const config = loadConfig({
+    PROVIDER_MODE: 'cloud_api',
+    WA_CLOUD_ENABLED: 'true',
+    WA_PHONE_NUMBER_ID: '1234567890',
+    WA_ACCESS_TOKEN: 'test_token',
+    SUPPORT_ALERT_TEMPLATE_NAME: 'cb_support_alert_v1',
+  });
+
+  // 1. Simulate 429 followed by 200 OK
+  let calls = 0;
+  globalThis.fetch = (async () => {
+    calls++;
+    if (calls === 1) {
+      return new Response(JSON.stringify({ error: { message: 'Rate limited', code: 130429 } }), {
+        status: 429,
+        headers: { 'retry-after': '0.01', 'content-type': 'application/json' },
+      });
+    }
+    return new Response(JSON.stringify({ messages: [{ id: 'wamid.retry.ok' }] }), {
+      status: 200,
+      headers: { 'content-type': 'application/json' },
+    });
+  }) as typeof fetch;
+
+  const tplRes = await sendTemplateViaCloudApi(config, '9876543210', 'cb_delivery_confirm_v1', ['Vendor']);
+  assert.equal(calls, 2);
+  assert.equal(tplRes.messageId, 'wamid.retry.ok');
+
+  // 2. Simulate 131047 (24h window closed) -> fallback to template
+  const capturedPayloads: Array<Record<string, unknown>> = [];
+  globalThis.fetch = (async (_url: string | URL | Request, init?: RequestInit) => {
+    const body = JSON.parse(String(init?.body || '{}')) as Record<string, unknown>;
+    capturedPayloads.push(body);
+    if (body.type === 'text') {
+      return new Response(JSON.stringify({ error: { message: 'Re-engagement message', code: 131047 } }), {
+        status: 400,
+        headers: { 'content-type': 'application/json' },
+      });
+    }
+    return new Response(JSON.stringify({ messages: [{ id: 'wamid.tpl.fallback' }] }), {
+      status: 200,
+      headers: { 'content-type': 'application/json' },
+    });
+  }) as typeof fetch;
+
+  const fallbackRes = await sendTextWithTemplateFallback(config, '919900001111', 'Support Alert:\nVendor complained', {
+    languageCode: 'en',
+  });
+  assert.equal(fallbackRes.sent, true);
+  assert.equal(fallbackRes.usedTemplateFallback, true);
+  assert.equal(fallbackRes.messageId, 'wamid.tpl.fallback');
+  assert.equal(capturedPayloads.length, 2);
+  assert.equal(capturedPayloads[1]?.type, 'template');
+});
+
+test('forwardStatusToN8n journals failed delivery statuses and replayPendingJournal delivers them later', async t => {
+  const tempDir = fs.mkdtempSync(path.join(os.tmpdir(), 'cb-gw-st-'));
+  const journalDir = path.join(tempDir, 'journal');
+  let allowSuccess = false;
+  const received: Array<Record<string, unknown>> = [];
+
+  const n8nMock = http.createServer(async (req, res) => {
+    const chunks: Buffer[] = [];
+    for await (const c of req) chunks.push(c as Buffer);
+    if (!allowSuccess) {
+      res.writeHead(503, { 'Content-Type': 'application/json' });
+      res.end(JSON.stringify({ error: 'db down' }));
+      return;
+    }
+    received.push(JSON.parse(Buffer.concat(chunks).toString('utf8')));
+    res.writeHead(200, { 'Content-Type': 'application/json' });
+    res.end(JSON.stringify({ ok: true }));
+  });
+  const mockUrl = await startServer(n8nMock);
+
+  t.after(() => {
+    n8nMock.close();
+    fs.rmSync(tempDir, { recursive: true, force: true });
+  });
+
+  const config = loadConfig({
+    N8N_REPLY_WEBHOOK_URL: `${mockUrl}/webhook/cb-whatsapp-reply`,
+    N8N_STATUS_WEBHOOK_URL: `${mockUrl}/webhook/cb-whatsapp-status`,
+    N8N_MAX_RETRIES: '2',
+    N8N_RETRY_DELAY_MS: '10',
+    JOURNAL_DIR: journalDir,
+  });
+
+  const journal = new RecoveryJournal(journalDir);
+  const okFirst = await forwardStatusToN8n(
+    { wamid: 'wamid.fail.1', status: 'failed', recipient: '919876543210', timestamp: new Date().toISOString(), errorTitle: 'Undeliverable' },
+    config,
+    journal
+  );
+  assert.equal(okFirst, false);
+  assert.equal(journal.getPendingStatusCount(), 1);
+
+  allowSuccess = true;
+  const replayRes = await replayPendingJournal(config, journal);
+  assert.equal(replayRes.replayed, 1);
+  assert.equal(replayRes.remaining, 0);
+  assert.equal(journal.getPendingStatusCount(), 0);
+  assert.equal(received.length, 1);
+  assert.equal(received[0]?.wamid, 'wamid.fail.1');
+});
+
+test('Phase 1 endpoints: state-rules CRUD, concurrent async dispatch job, async export job, and journal API', async t => {
+  const tempDir = fs.mkdtempSync(path.join(os.tmpdir(), 'cb-gw-p1-'));
+  const journalDir = path.join(tempDir, 'journal');
+  const authDir = path.join(tempDir, 'auth');
+
+  const config = loadConfig({
+    PORT: '0',
+    PROVIDER_MODE: 'simulator',
+    JOURNAL_DIR: journalDir,
+    AUTH_DIR: authDir,
+    N8N_REPLY_WEBHOOK_URL: 'http://127.0.0.1:9/webhook/cb-whatsapp-reply',
+    CONCURRENT_SEND_CONCURRENCY: '5',
+    CONCURRENT_SEND_RATE_PER_SEC: '50',
+  });
+
+  const sentMarks: string[] = [];
+  const failedMarks: string[] = [];
+  const stateRules: StateRuleRow[] = [];
+  let claimCall = 0;
+
+  const mockDb = {
+    isConfigured: () => true,
+    ping: async () => true,
+    claimDueFollowups: async (): Promise<DueFollowupRow[]> => {
+      claimCall++;
+      if (claimCall > 1) return [];
+      return [
+        {
+          group_id: '00000000-0000-0000-0000-000000000101',
+          tenant_id: 't1',
+          rmf_code: 'RMF01',
+          enterprise_name: 'Vendor One',
+          whatsapp_no: '9876543210',
+          billing_date: '14-12-2026',
+          dispatch_nos: 'DOC-1',
+          invoice_nos: 'INV-1',
+          courier_names: 'DTDC',
+          product_summary: '• 2 x Box',
+          item_count: 1,
+          total_amount: 500,
+          target_stage: 'DAY_3',
+          state: 'Maharashtra',
+          city: 'Pune',
+          language_code: 'mr',
+          template_name: 'cb_confirm_mr_v1',
+        },
+        {
+          group_id: '00000000-0000-0000-0000-000000000102',
+          tenant_id: 't1',
+          rmf_code: 'RMF02',
+          enterprise_name: 'Vendor Bad Phone',
+          whatsapp_no: '123',
+          billing_date: '14-12-2026',
+          dispatch_nos: 'DOC-2',
+          invoice_nos: 'INV-2',
+          courier_names: 'DTDC',
+          product_summary: '• 1 x Box',
+          item_count: 1,
+          total_amount: 200,
+          target_stage: 'DAY_3',
+          state: 'Gujarat',
+          city: 'Surat',
+          language_code: 'gu',
+          template_name: 'cb_confirm_gu_v1',
+        },
+      ];
+    },
+    markDispatchSent: async (gid: string) => {
+      sentMarks.push(gid);
+    },
+    markDispatchFailed: async (gid: string) => {
+      failedMarks.push(gid);
+    },
+    listStateRules: async () => [...stateRules],
+    upsertStateRule: async (_slug: string, input: Partial<StateRuleRow>) => {
+      const row: StateRuleRow = {
+        id: '11111111-2222-3333-4444-555555555555',
+        tenant_id: 't1',
+        state_name: String(input.state_name || ''),
+        language_code: String(input.language_code || 'en'),
+        day3_template_name: String(input.day3_template_name || 'cb_delivery_confirm_v1'),
+        day5_template_name: String(input.day5_template_name || 'cb_delivery_confirm_v1'),
+        day3_wait_days: input.day3_wait_days ?? null,
+        day5_wait_days: input.day5_wait_days ?? null,
+        send_start_hour: input.send_start_hour ?? null,
+        send_end_hour: input.send_end_hour ?? null,
+        is_active: true,
+        created_at: new Date().toISOString(),
+        updated_at: new Date().toISOString(),
+      };
+      stateRules.push(row);
+      return row;
+    },
+    deleteStateRule: async (_slug: string, id: string) => {
+      const idx = stateRules.findIndex(r => r.id === id);
+      if (idx === -1) return false;
+      stateRules.splice(idx, 1);
+      return true;
+    },
+    fetchFilteredExportRows: async () => ({
+      summaryVendors: [{ rmf_code: 'RMF01', enterprise_name: 'Vendor One', total_amount: 500 }],
+      excelRows: [{ 'Invoice No.': 'INV-1', Qty: 2, Total: 500 }],
+      tickets: [{ ticket_number: 'TKT-20261221-1001', department: 'WAREHOUSE' }],
+      zeroOrders: [{ rmf_code: 'RMF99', enterprise_name: 'Dormant Store', days_since_last_order: 20 }],
+    }),
+  } as unknown as DatabasePool;
+
+  const { sender } = createMockSender(false);
+  const metrics = createMetrics();
+  const journal = new RecoveryJournal(journalDir);
+  const settingsStore = new SettingsStore(journalDir, config);
+  const jobManager = new JobManager();
+  const server = createHttpServer(config, sender, journal, metrics, settingsStore, mockDb, jobManager);
+  const baseUrl = await startServer(server);
+
+  t.after(() => {
+    server.close();
+    fs.rmSync(tempDir, { recursive: true, force: true });
+  });
+
+  // 1. State rules CRUD (including custom day3/day5 wait days and send window hours)
+  const addRuleRes = await fetch(`${baseUrl}/api/system/state-rules`, {
     method: 'POST',
     headers: { 'Content-Type': 'application/json' },
-    body: JSON.stringify({ password: 'simple123' }),
+    body: JSON.stringify({
+      tenant_slug: 'default-client',
+      state_name: 'Assam',
+      language_code: 'hi',
+      day3_wait_days: 5,
+      day5_wait_days: 8,
+      send_start_hour: 9,
+      send_end_hour: 20,
+    }),
   });
-  assert.equal(goodLogin.status, 200);
-  const rawCookie = goodLogin.headers.get('set-cookie') || '';
-  const cookiePair = rawCookie.split(';')[0] || '';
-  assert.match(cookiePair, /^cb_wa_auth_session=/);
+  assert.equal(addRuleRes.status, 200);
+  const listRuleRes = await (await fetch(`${baseUrl}/api/system/state-rules?tenant_slug=default-client`)).json() as { rules: StateRuleRow[] };
+  assert.equal(listRuleRes.rules.length, 1);
+  assert.equal(listRuleRes.rules[0]?.day3_wait_days, 5);
+  assert.equal(listRuleRes.rules[0]?.day5_wait_days, 8);
+  assert.equal(listRuleRes.rules[0]?.send_start_hour, 9);
+  assert.equal(listRuleRes.rules[0]?.send_end_hour, 20);
 
-  // Authenticated check & /api/qr succeed with cookie
-  const check1 = await fetch(`${baseUrl}/api/auth/check`, { headers: { Cookie: cookiePair } });
-  assert.equal(check1.status, 200);
-  const checkJson = (await check1.json()) as { authenticated: boolean; passwordRequired: boolean };
-  assert.equal(checkJson.authenticated, true);
-  assert.equal(checkJson.passwordRequired, true);
+  const delRuleRes = await fetch(`${baseUrl}/api/system/state-rules/11111111-2222-3333-4444-555555555555`, { method: 'DELETE' });
+  assert.equal(delRuleRes.status, 200);
 
-  const qr1 = await fetch(`${baseUrl}/api/qr`, { headers: { Cookie: cookiePair } });
-  assert.equal(qr1.status, 200);
-
-  // Logout clears cookie
-  const logoutRes = await fetch(`${baseUrl}/api/auth/logout`, {
+  // 2. Concurrent async dispatch job
+  const dispStart = await fetch(`${baseUrl}/api/system/dispatch/run`, {
     method: 'POST',
-    headers: { Cookie: cookiePair },
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ tenant_slug: 'default-client', async: true, auto_drain: true }),
   });
-  assert.equal(logoutRes.status, 200);
-  assert.match(logoutRes.headers.get('set-cookie') || '', /Max-Age=0/);
+  assert.equal(dispStart.status, 202);
+  const dispStartJson = (await dispStart.json()) as { jobId: string };
+
+  let dispJob: Record<string, unknown> | null = null;
+  for (let i = 0; i < 20; i++) {
+    await new Promise(r => setTimeout(r, 25));
+    const j = (await (await fetch(`${baseUrl}/api/system/jobs/${dispStartJson.jobId}`)).json()) as { job: Record<string, unknown> };
+    if (j.job.status === 'completed') {
+      dispJob = j.job;
+      break;
+    }
+  }
+  assert.ok(dispJob);
+  const dispResult = dispJob.result as Record<string, unknown>;
+  assert.equal(dispResult.sentCount, 1);
+  assert.equal(dispResult.failedCount, 1);
+  assert.equal(sentMarks.length, 1);
+  assert.equal(failedMarks.length, 1);
+
+  // 3. Async export job
+  const expStart = await fetch(`${baseUrl}/api/system/report/export-job`, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ tenant_slug: 'default-client', export_limit: 50000 }),
+  });
+  assert.equal(expStart.status, 202);
+  const expJson = (await expStart.json()) as { jobId: string };
+  let expJob: Record<string, unknown> | null = null;
+  for (let i = 0; i < 20; i++) {
+    await new Promise(r => setTimeout(r, 25));
+    const j = (await (await fetch(`${baseUrl}/api/system/jobs/${expJson.jobId}`)).json()) as { job: Record<string, unknown> };
+    if (j.job.status === 'completed') {
+      expJob = j.job;
+      break;
+    }
+  }
+  assert.ok(expJob);
+  const expResult = expJob.result as { summaryVendors: unknown[]; excelRows: unknown[] };
+  assert.equal(expResult.summaryVendors.length, 1);
+  assert.equal(expResult.excelRows.length, 1);
+
+  // 4. Journal inspect
+  const jrRes = await fetch(`${baseUrl}/api/system/journal`);
+  assert.equal(jrRes.status, 200);
+});
+
+test('Care Engine proxy & Zero-Order routes: /api/system/care/*, /api/system/analytics/zero-orders, and /api/system/health careEngine', async t => {
+  const tempDir = fs.mkdtempSync(path.join(os.tmpdir(), 'cb-gw-care-'));
+  const seenCareCalls: Array<{ method: string; url: string; body: string }> = [];
+
+  const mockCare = http.createServer(async (req, res) => {
+    const chunks: Buffer[] = [];
+    for await (const chunk of req) chunks.push(chunk as Buffer);
+    const bodyStr = Buffer.concat(chunks).toString('utf8');
+    const urlPath = req.url || '';
+
+    if (req.method === 'GET' && urlPath === '/health') {
+      res.writeHead(200, { 'Content-Type': 'application/json' });
+      res.end(JSON.stringify({ ok: true, service: 'cb-care-engine', llmConfigured: false }));
+      return;
+    }
+
+    seenCareCalls.push({ method: req.method || '', url: urlPath, body: bodyStr });
+    res.writeHead(200, { 'Content-Type': 'application/json' });
+    res.end(JSON.stringify({ ok: true, proxiedUrl: urlPath, count: 1 }));
+  });
+
+  const careOrigin = await startServer(mockCare);
+  const config = loadConfig({
+    PORT: '0',
+    PROVIDER_MODE: 'simulator',
+    JOURNAL_DIR: tempDir,
+    GATEWAY_API_KEY: 'care_key_123',
+    CARE_ENGINE_URL: careOrigin,
+  });
+
+  const { sender } = createMockSender(true);
+  const metrics = createMetrics();
+  const journal = new RecoveryJournal(tempDir);
+  const settingsStore = new SettingsStore(tempDir, config);
+  const server = createHttpServer(config, sender, journal, metrics, settingsStore);
+  const baseUrl = await startServer(server);
+
+  t.after(() => {
+    server.close();
+    mockCare.close();
+    fs.rmSync(tempDir, { recursive: true, force: true });
+  });
+
+  const hRes = await fetch(`${baseUrl}/api/system/health`, { headers: { 'X-API-Key': 'care_key_123' } });
+  assert.equal(hRes.status, 200);
+  const hJson = (await hRes.json()) as { careEngine?: { configured: boolean; healthy: boolean } };
+  assert.equal(hJson.careEngine?.configured, true);
+  assert.equal(hJson.careEngine?.healthy, true);
+
+  const tRes = await fetch(`${baseUrl}/api/system/care/tickets?department=WAREHOUSE`, {
+    headers: { 'X-API-Key': 'care_key_123' },
+  });
+  assert.equal(tRes.status, 200);
+  assert.equal(((await tRes.json()) as { proxiedUrl: string }).proxiedUrl, '/api/care/tickets?department=WAREHOUSE');
+
+  const rRes = await fetch(`${baseUrl}/api/system/care/tickets/abc/reply`, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json', 'X-API-Key': 'care_key_123' },
+    body: JSON.stringify({ message: 'Replacement shipped' }),
+  });
+  assert.equal(rRes.status, 200);
+
+  const zRes = await fetch(`${baseUrl}/api/system/analytics/zero-orders?days_back=15`, {
+    headers: { 'X-API-Key': 'care_key_123' },
+  });
+  assert.equal(zRes.status, 200);
+  assert.equal(seenCareCalls.length, 3);
 });

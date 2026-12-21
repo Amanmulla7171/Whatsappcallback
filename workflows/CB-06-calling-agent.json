@@ -1,0 +1,388 @@
+{
+  "name": "CB-06: Calling Agent Scheduler & Post-Call Bridge (Dograh + Zero-Orders)",
+  "nodes": [
+    {
+      "parameters": {
+        "rule": {
+          "interval": [
+            {
+              "field": "cronExpression",
+              "expression": "30 11,16 * * *"
+            }
+          ]
+        }
+      },
+      "id": "cb06-sched-trigger",
+      "name": "Schedule: Calling Sweep (11:30 & 16:30 IST)",
+      "type": "n8n-nodes-base.scheduleTrigger",
+      "typeVersion": 1.2,
+      "position": [
+        -1200,
+        160
+      ]
+    },
+    {
+      "parameters": {
+        "httpMethod": "POST",
+        "path": "cb-calling-trigger",
+        "responseMode": "responseNode",
+        "options": {}
+      },
+      "id": "cb06-wh-trigger",
+      "name": "Webhook: Trigger Calling Agent",
+      "type": "n8n-nodes-base.webhook",
+      "typeVersion": 2.1,
+      "position": [
+        -1200,
+        360
+      ],
+      "webhookId": "cb06-calling-trigger-hook"
+    },
+    {
+      "parameters": {
+        "jsCode": "const body = $json.body || {};\nconst headers = $json.headers || null;\nreturn [{\n  json: {\n    is_webhook: Boolean(headers),\n    tenant_slug: String(body.tenant_slug || 'default-client').trim() || 'default-client',\n    mode: String(body.mode || 'BOTH').trim().toUpperCase(),\n    days_back: Math.min(Math.max(Number(body.days_back) || 15, 1), 180),\n    state_filter: String(body.state_filter || 'ALL').trim() || 'ALL',\n    limit: Math.min(Math.max(Number(body.limit) || 20, 1), 100),\n    simulate_outcome: body.simulate_outcome ? String(body.simulate_outcome).trim() : null\n  }\n}];"
+      },
+      "id": "cb06-code-norm",
+      "name": "Code: Normalize Calling Params",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        -940,
+        260
+      ]
+    },
+    {
+      "parameters": {
+        "method": "POST",
+        "url": "http://care-engine:8000/api/calling/enqueue",
+        "sendBody": true,
+        "specifyBody": "json",
+        "jsonBody": "={{ JSON.stringify({ tenant_slug: $json.tenant_slug, mode: $json.mode === 'ZERO_ORDER_15D' ? 'ZERO_ORDER_15D' : 'NO_REPLY_CALLBACK', days_back: $json.days_back, state_filter: $json.state_filter, limit: $json.limit, ...( $json.simulate_outcome ? { simulate_outcome: $json.simulate_outcome } : {} ) }) }}",
+        "options": {
+          "timeout": 20000
+        }
+      },
+      "id": "cb06-http-enqueue-primary",
+      "name": "HTTP: Enqueue Primary Calls",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [
+        -680,
+        260
+      ],
+      "retryOnFail": true,
+      "maxTries": 3,
+      "waitBetweenTries": 3000,
+      "onError": "continueErrorOutput"
+    },
+    {
+      "parameters": {
+        "conditions": {
+          "options": {
+            "caseSensitive": true,
+            "leftValue": "",
+            "typeValidation": "strict",
+            "version": 2
+          },
+          "conditions": [
+            {
+              "id": "cb06-both-cond",
+              "leftValue": "={{ $('Code: Normalize Calling Params').first().json.mode === 'BOTH' }}",
+              "rightValue": true,
+              "operator": {
+                "type": "boolean",
+                "operation": "equals"
+              }
+            }
+          ],
+          "combinator": "and"
+        },
+        "options": {}
+      },
+      "id": "cb06-if-both",
+      "name": "IF: Also Enqueue Zero-Order Calls?",
+      "type": "n8n-nodes-base.if",
+      "typeVersion": 2.2,
+      "position": [
+        -420,
+        200
+      ]
+    },
+    {
+      "parameters": {
+        "method": "POST",
+        "url": "http://care-engine:8000/api/calling/enqueue",
+        "sendBody": true,
+        "specifyBody": "json",
+        "jsonBody": "={{ JSON.stringify({ tenant_slug: $('Code: Normalize Calling Params').first().json.tenant_slug, mode: 'ZERO_ORDER_15D', days_back: $('Code: Normalize Calling Params').first().json.days_back, state_filter: $('Code: Normalize Calling Params').first().json.state_filter, limit: $('Code: Normalize Calling Params').first().json.limit, ...( $('Code: Normalize Calling Params').first().json.simulate_outcome ? { simulate_outcome: $('Code: Normalize Calling Params').first().json.simulate_outcome } : {} ) }) }}",
+        "options": {
+          "timeout": 20000
+        }
+      },
+      "id": "cb06-http-enqueue-zero",
+      "name": "HTTP: Enqueue 15-Day Zero-Order Calls",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [
+        -160,
+        120
+      ],
+      "retryOnFail": true,
+      "maxTries": 3,
+      "waitBetweenTries": 3000,
+      "onError": "continueErrorOutput"
+    },
+    {
+      "parameters": {
+        "respondWith": "json",
+        "responseBody": "={{ { ok: true, callbackBatch: $('HTTP: Enqueue Primary Calls').first().json, zeroOrderBatch: $json } }}",
+        "options": {
+          "responseCode": 200
+        }
+      },
+      "id": "cb06-respond-both-ok",
+      "name": "Respond: Calling Sweep OK",
+      "type": "n8n-nodes-base.respondToWebhook",
+      "typeVersion": 1.1,
+      "position": [
+        120,
+        120
+      ]
+    },
+    {
+      "parameters": {
+        "respondWith": "json",
+        "responseBody": "={{ { ok: true, batch: $('HTTP: Enqueue Primary Calls').first().json } }}",
+        "options": {
+          "responseCode": 200
+        }
+      },
+      "id": "cb06-respond-single-ok",
+      "name": "Respond: Single Batch OK",
+      "type": "n8n-nodes-base.respondToWebhook",
+      "typeVersion": 1.1,
+      "position": [
+        120,
+        300
+      ]
+    },
+    {
+      "parameters": {
+        "respondWith": "json",
+        "responseBody": "={{ { ok: false, error: 'calling_enqueue_failed', message: String($json.error?.message || $json.message || 'Care Engine calling enqueue failed') } }}",
+        "options": {
+          "responseCode": 502
+        }
+      },
+      "id": "cb06-respond-trigger-err",
+      "name": "Respond: Enqueue Error (502)",
+      "type": "n8n-nodes-base.respondToWebhook",
+      "typeVersion": 1.1,
+      "position": [
+        120,
+        460
+      ]
+    },
+    {
+      "parameters": {
+        "httpMethod": "POST",
+        "path": "cb-calling-result",
+        "responseMode": "responseNode",
+        "options": {}
+      },
+      "id": "cb06-wh-result",
+      "name": "Webhook: Dograh Post-Call Result",
+      "type": "n8n-nodes-base.webhook",
+      "typeVersion": 2.1,
+      "position": [
+        -1200,
+        740
+      ],
+      "webhookId": "cb06-calling-result-hook"
+    },
+    {
+      "parameters": {
+        "method": "POST",
+        "url": "http://care-engine:8000/api/calling/webhook",
+        "sendBody": true,
+        "specifyBody": "json",
+        "jsonBody": "={{ JSON.stringify({ tenant_slug: String(($json.body || $json).tenant_slug || 'default-client'), call_log_id: ($json.body || $json).call_log_id || null, workflow_run_id: ($json.body || $json).workflow_run_id ? Number(($json.body || $json).workflow_run_id) : null, call_id: ($json.body || $json).call_id || null, customer_name: ($json.body || $json).customer_name || null, phone_number: ($json.body || $json).phone_number || null, call_disposition: ($json.body || $json).call_disposition || ($json.body || $json).outcome || null, call_status: ($json.body || $json).call_status || 'COMPLETED', recording_url: ($json.body || $json).recording_url || null, transcript_url: ($json.body || $json).transcript_url || null, transcript_text: ($json.body || $json).transcript_text || null, ai_summary: ($json.body || $json).ai_summary || null, raw_payload: $json.body || $json }) }}",
+        "options": {
+          "timeout": 15000
+        }
+      },
+      "id": "cb06-http-ingest-result",
+      "name": "HTTP: Ingest Call Result & Triage",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [
+        -880,
+        740
+      ],
+      "retryOnFail": true,
+      "maxTries": 3,
+      "waitBetweenTries": 3000,
+      "onError": "continueErrorOutput"
+    },
+    {
+      "parameters": {
+        "respondWith": "json",
+        "responseBody": "={{ $json }}",
+        "options": {
+          "responseCode": 200
+        }
+      },
+      "id": "cb06-respond-result-ok",
+      "name": "Respond: Post-Call OK",
+      "type": "n8n-nodes-base.respondToWebhook",
+      "typeVersion": 1.1,
+      "position": [
+        -580,
+        680
+      ]
+    },
+    {
+      "parameters": {
+        "respondWith": "json",
+        "responseBody": "={{ { ok: false, error: 'post_call_ingest_failed', message: String($json.error?.message || $json.message || 'Care Engine webhook ingestion failed') } }}",
+        "options": {
+          "responseCode": 502
+        }
+      },
+      "id": "cb06-respond-result-err",
+      "name": "Respond: Post-Call Error (502)",
+      "type": "n8n-nodes-base.respondToWebhook",
+      "typeVersion": 1.1,
+      "position": [
+        -580,
+        860
+      ]
+    }
+  ],
+  "connections": {
+    "Schedule: Calling Sweep (11:30 & 16:30 IST)": {
+      "main": [
+        [
+          {
+            "node": "Code: Normalize Calling Params",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Webhook: Trigger Calling Agent": {
+      "main": [
+        [
+          {
+            "node": "Code: Normalize Calling Params",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Code: Normalize Calling Params": {
+      "main": [
+        [
+          {
+            "node": "HTTP: Enqueue Primary Calls",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "HTTP: Enqueue Primary Calls": {
+      "main": [
+        [
+          {
+            "node": "IF: Also Enqueue Zero-Order Calls?",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "Respond: Enqueue Error (502)",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "IF: Also Enqueue Zero-Order Calls?": {
+      "main": [
+        [
+          {
+            "node": "HTTP: Enqueue 15-Day Zero-Order Calls",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "Respond: Single Batch OK",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "HTTP: Enqueue 15-Day Zero-Order Calls": {
+      "main": [
+        [
+          {
+            "node": "Respond: Calling Sweep OK",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "Respond: Enqueue Error (502)",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Webhook: Dograh Post-Call Result": {
+      "main": [
+        [
+          {
+            "node": "HTTP: Ingest Call Result & Triage",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "HTTP: Ingest Call Result & Triage": {
+      "main": [
+        [
+          {
+            "node": "Respond: Post-Call OK",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "Respond: Post-Call Error (502)",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    }
+  },
+  "active": true,
+  "settings": {
+    "executionOrder": "v1",
+    "binaryMode": "separate",
+    "availableInMCP": false
+  },
+  "id": "CB06CallingAgent01",
+  "tags": []
+}

@@ -98,15 +98,27 @@ export function isApiRequestAuthorized(
   config: GatewayConfig,
   settingsStore?: SettingsStore
 ): boolean {
-  if (!isApiKeyConfigured(config, settingsStore)) {
+  const hasApiKey = isApiKeyConfigured(config, settingsStore);
+  const hasPassword = config.DASHBOARD_PASSWORD.trim().length > 0;
+
+  if (!hasApiKey && !hasPassword) {
     return true;
   }
 
-  if (isApiKeyAuthorized(req, config.GATEWAY_API_KEY, settingsStore)) {
+  const internalToken = req.headers['x-internal-token'];
+  if (
+    config.INTERNAL_SERVICE_SECRET.length > 0 &&
+    typeof internalToken === 'string' &&
+    timingSafeEqualHex(internalToken.trim(), config.INTERNAL_SERVICE_SECRET)
+  ) {
     return true;
   }
 
-  if (config.DASHBOARD_PASSWORD.trim().length > 0) {
+  if (hasApiKey && isApiKeyAuthorized(req, config.GATEWAY_API_KEY, settingsStore)) {
+    return true;
+  }
+
+  if (hasPassword) {
     return isDashboardAuthenticated(req, config.DASHBOARD_PASSWORD);
   }
 

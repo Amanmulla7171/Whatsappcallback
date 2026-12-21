@@ -1,0 +1,56 @@
+{
+  "name": "CB-00: Global Dispatch Error Handler",
+  "nodes": [
+    {
+      "parameters": {},
+      "id": "cb00-err-trigger-01",
+      "name": "Error Trigger",
+      "type": "n8n-nodes-base.errorTrigger",
+      "typeVersion": 1,
+      "position": [0, 240]
+    },
+    {
+      "parameters": {
+        "jsCode": "const item = $input.first().json || {};\nconst wf = item.workflow || {};\nconst ex = item.execution || {};\nconst err = ex.error || {};\nreturn [{\n  json: {\n    workflow_id: String(wf.id || ''),\n    workflow_name: String(wf.name || 'Unknown Workflow'),\n    execution_id: String(ex.id || ''),\n    execution_url: String(ex.url || ''),\n    last_node: String(ex.lastNodeExecuted || ''),\n    error_name: String(err.name || 'Error'),\n    error_message: String(err.message || 'Unhandled workflow error').slice(0, 1000),\n    mode: String(ex.mode || 'unknown')\n  }\n}];"
+      },
+      "id": "cb00-code-extract-01",
+      "name": "Code: Format Execution Error",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [240, 240]
+    },
+    {
+      "parameters": {
+        "operation": "executeQuery",
+        "query": "INSERT INTO cb_workflow_errors (\n  workflow_id, workflow_name, execution_id, execution_url, last_node, error_name, error_message, execution_mode\n)\nVALUES ($1, $2, $3, $4, $5, $6, $7, $8);",
+        "options": {
+          "queryReplacement": "={{ [$json.workflow_id, $json.workflow_name, $json.execution_id, $json.execution_url, $json.last_node, $json.error_name, $json.error_message, $json.mode] }}"
+        }
+      },
+      "id": "cb00-pg-log-01",
+      "name": "Postgres: Log Workflow Error",
+      "type": "n8n-nodes-base.postgres",
+      "typeVersion": 2.5,
+      "position": [480, 240],
+      "onError": "continueRegularOutput",
+      "credentials": {
+        "postgres": {
+          "id": "IB6g1iiCDs7UdgL4",
+          "name": "Postgres account 2"
+        }
+      }
+    }
+  ],
+  "pinData": {},
+  "connections": {
+    "Error Trigger": {
+      "main": [[{"node": "Code: Format Execution Error", "type": "main", "index": 0}]]
+    },
+    "Code: Format Execution Error": {
+      "main": [[{"node": "Postgres: Log Workflow Error", "type": "main", "index": 0}]]
+    }
+  },
+  "active": true,
+  "settings": { "executionOrder": "v1", "binaryMode": "separate", "availableInMCP": false },
+  "tags": []
+}

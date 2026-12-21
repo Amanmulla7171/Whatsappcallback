@@ -2,6 +2,8 @@ import { loadConfig } from './config.ts';
 import { logger } from './logger.ts';
 import { RecoveryJournal } from './journal.ts';
 import { SettingsStore } from './settings-store.ts';
+import { DatabasePool } from './db.ts';
+import { JobManager } from './jobs.ts';
 import { BaileysClient } from './baileys-client.ts';
 import { createHttpServer } from './server.ts';
 import { replayPendingJournal } from './forwarder.ts';
@@ -33,21 +35,23 @@ async function main(): Promise<void> {
   };
 
   const client = new BaileysClient(config, journal, metrics);
-  const server = createHttpServer(config, client, journal, metrics, settingsStore);
+  const db = new DatabasePool(config);
+  const jobManager = new JobManager();
+  const server = createHttpServer(config, client, journal, metrics, settingsStore, db, jobManager);
 
   server.listen(config.PORT, config.HOST, () => {
     logger.info(`CB WhatsApp Gateway listening on http://${config.HOST}:${config.PORT}`);
-    if (!config.WA_CLOUD_ENABLED) {
+    if (config.PROVIDER_MODE === 'baileys') {
       logger.info(`Open http://localhost:${config.PORT} in your browser to scan the WhatsApp QR code.`);
     }
   });
 
-  if (!config.WA_CLOUD_ENABLED) {
+  if (config.PROVIDER_MODE === 'baileys') {
     await client.start();
   }
 
   const replayTimer = setInterval(() => {
-    if (journal.getPendingCount() > 0) {
+    if (journal.getPendingCount() > 0 || journal.getPendingStatusCount() > 0) {
       replayPendingJournal(config, journal).catch(err =>
         logger.error('Journal replay error', { error: String(err) })
       );

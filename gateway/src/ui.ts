@@ -1,62 +1,90 @@
 const SHARED_STYLES = `
   :root {
-    --bg: #090d16;
-    --card: #131c2e;
-    --border: #1e293b;
+    color-scheme: light;
+    --bg: #f8fafc;
+    --card: #ffffff;
+    --surface-2: #f1f5f9;
+    --border: #e2e8f0;
+    --border-strong: #cbd5e1;
+    --text: #0f172a;
+    --muted: #64748b;
+    --green: #25d366;
+    --green-text: #157b3b;
+    --blue: #2563eb;
+    --red: #dc2626;
+    --amber: #d97706;
+  }
+  [data-theme='dark'] {
+    color-scheme: dark;
+    --bg: #0b1120;
+    --card: #11192a;
+    --surface-2: #172238;
+    --border: #233046;
+    --border-strong: #334155;
     --text: #f1f5f9;
     --muted: #94a3b8;
     --green: #25d366;
-    --blue: #3b82f6;
-    --red: #ef4444;
-    --amber: #f59e0b;
+    --green-text: #4ade80;
+    --blue: #60a5fa;
+    --red: #f87171;
+    --amber: #fbbf24;
   }
-  * { box-sizing: border-box; margin: 0; padding: 0; font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif; }
-  body { background: var(--bg); color: var(--text); padding: 24px; }
-  .container { max-width: 1100px; margin: 0 auto; }
-  header { display: flex; justify-content: space-between; align-items: center; gap: 12px; flex-wrap: wrap; padding-bottom: 16px; margin-bottom: 20px; border-bottom: 1px solid var(--border); }
-  h1 { font-size: 22px; font-weight: 800; }
-  .sub { font-size: 13px; color: var(--muted); margin-top: 2px; }
+  * { box-sizing: border-box; margin: 0; padding: 0; font-family: "Plus Jakarta Sans", "Inter", -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif; }
+  body { background: var(--bg); color: var(--text); padding: 24px; line-height: 1.5; }
+  .container { max-width: 1180px; margin: 0 auto; }
+  header { display: flex; justify-content: space-between; align-items: center; gap: 12px; flex-wrap: wrap; padding: 14px 18px; margin-bottom: 20px; border: 1px solid var(--border); background: var(--card); border-radius: 12px; box-shadow: 0 1px 3px rgba(15,23,42,0.06); }
+  .brand-row { display: flex; align-items: center; gap: 12px; }
+  .brand-mark { width: 36px; height: 36px; border-radius: 10px; background: linear-gradient(135deg, #25d366, #15803d); color: #fff; font-weight: 800; font-size: 13px; display: grid; place-items: center; }
+  h1 { font-size: 18px; font-weight: 800; letter-spacing: -0.02em; }
+  .sub { font-size: 12px; color: var(--muted); margin-top: 2px; }
   .nav { display: flex; gap: 8px; align-items: center; flex-wrap: wrap; }
-  .nav-link { text-decoration: none; padding: 8px 14px; border-radius: 8px; font-size: 13px; font-weight: 600; color: var(--muted); border: 1px solid var(--border); background: #0f172a; }
-  .nav-link:hover { color: var(--text); border-color: #334155; }
-  .nav-link.active { background: rgba(37, 211, 102, 0.14); color: #4ade80; border-color: rgba(37, 211, 102, 0.45); }
+  .nav-link { text-decoration: none; padding: 7px 12px; border-radius: 8px; font-size: 12.5px; font-weight: 600; color: var(--muted); border: 1px solid var(--border); background: var(--surface-2); }
+  .nav-link:hover { color: var(--text); border-color: var(--border-strong); }
+  .nav-link.active { background: rgba(37, 211, 102, 0.14); color: var(--green-text); border-color: rgba(37, 211, 102, 0.45); font-weight: 700; }
   .grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(220px, 1fr)); gap: 14px; margin-bottom: 20px; }
   .two-col { display: grid; grid-template-columns: repeat(auto-fit, minmax(340px, 1fr)); gap: 18px; margin-bottom: 20px; }
-  .card { background: var(--card); border: 1px solid var(--border); border-radius: 12px; padding: 20px; margin-bottom: 18px; }
-  .stat-label { font-size: 11px; text-transform: uppercase; letter-spacing: 0.5px; color: var(--muted); margin-bottom: 6px; font-weight: 600; }
+  .card { background: var(--card); border: 1px solid var(--border); border-radius: 12px; padding: 20px; margin-bottom: 18px; box-shadow: 0 1px 2px rgba(15,23,42,0.04); }
+  .stat-label { font-size: 11px; text-transform: uppercase; letter-spacing: 0.04em; color: var(--muted); margin-bottom: 6px; font-weight: 700; }
   .stat-val { font-size: 16px; font-weight: 700; word-break: break-all; }
   .badge { display: inline-block; padding: 3px 10px; border-radius: 999px; font-size: 12px; font-weight: 700; }
-  .badge-ok { background: rgba(37, 211, 102, 0.18); color: #4ade80; }
-  .badge-warn { background: rgba(245, 158, 11, 0.18); color: #fbbf24; }
-  .badge-err { background: rgba(239, 68, 68, 0.18); color: #f87171; }
-  .badge-info { background: rgba(59, 130, 246, 0.2); color: #93c5fd; }
+  .badge-ok { background: rgba(37, 211, 102, 0.16); color: var(--green-text); }
+  .badge-warn { background: rgba(245, 158, 11, 0.16); color: var(--amber); }
+  .badge-err { background: rgba(239, 68, 68, 0.16); color: var(--red); }
+  .badge-info { background: rgba(37, 99, 235, 0.14); color: var(--blue); }
   label { display: block; font-size: 12px; color: var(--muted); margin-bottom: 6px; font-weight: 600; }
-  input, textarea { width: 100%; background: #090d16; border: 1px solid #334155; color: #fff; padding: 10px 12px; border-radius: 8px; font-size: 14px; margin-bottom: 12px; outline: none; }
+  input, textarea { width: 100%; background: var(--card); border: 1px solid var(--border-strong); color: var(--text); padding: 9px 11px; border-radius: 8px; font-size: 13px; margin-bottom: 12px; outline: none; }
   input:focus, textarea:focus { border-color: var(--blue); }
-  .btn { padding: 9px 15px; border: none; border-radius: 8px; font-size: 13px; font-weight: 700; cursor: pointer; display: inline-flex; align-items: center; gap: 6px; }
+  .btn { padding: 8px 14px; border: none; border-radius: 8px; font-size: 13px; font-weight: 600; cursor: pointer; display: inline-flex; align-items: center; gap: 6px; }
   .btn-sm { padding: 5px 10px; font-size: 12px; }
   .btn-primary { background: var(--blue); color: #fff; }
-  .btn-green { background: var(--green); color: #052e16; }
-  .btn-danger { background: rgba(239,68,68,0.18); color: #fca5a5; border: 1px solid #ef4444; }
-  .btn-ghost { background: transparent; color: var(--muted); border: 1px solid #334155; }
-  .btn-ghost:hover { color: var(--text); border-color: #475569; }
-  .result { margin-top: 10px; font-size: 12px; font-family: monospace; white-space: pre-wrap; color: #cbd5e1; background: #090d16; padding: 10px; border-radius: 8px; display: none; border: 1px solid #1e293b; }
-  .mono { font-family: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace; font-size: 12px; color: #cbd5e1; }
+  .btn-green { background: var(--green); color: #052e16; font-weight: 700; }
+  .btn-danger { background: rgba(220,38,38,0.14); color: var(--red); border: 1px solid rgba(220,38,38,0.4); }
+  .btn-ghost { background: var(--card); color: var(--text); border: 1px solid var(--border-strong); }
+  .btn-ghost:hover { background: var(--surface-2); }
+  .result { margin-top: 10px; font-size: 12px; font-family: monospace; white-space: pre-wrap; color: var(--text); background: var(--surface-2); padding: 10px; border-radius: 8px; display: none; border: 1px solid var(--border); }
+  .mono { font-family: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace; font-size: 12px; color: var(--muted); }
+  .code-box { background: var(--surface-2) !important; border: 1px solid var(--border) !important; color: var(--text) !important; }
   .code-box { background: #090d16; border: 1px solid #1e293b; border-radius: 8px; padding: 12px; font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace; font-size: 12px; color: #e2e8f0; white-space: pre-wrap; word-break: break-all; margin-bottom: 10px; }
 `;
+
+const THEME_INIT_SCRIPT = `<script>(function(){try{var s=localStorage.getItem('cb_portal_theme_v1');var t=(s==='dark'||s==='light')?s:(window.matchMedia&&window.matchMedia('(prefers-color-scheme: dark)').matches?'dark':'light');document.documentElement.setAttribute('data-theme',t);}catch(e){}})();</script>`;
 
 function renderHeader(
   activePath: '/' | '/control-plane' | '/api-keys',
   hasPassword: boolean,
   extraButtons = ''
 ): string {
-  return `<header>
-    <div>
-      <h1>CB WhatsApp Gateway</h1>
-      <div class="sub">Unified Control Plane &bull; Baileys QR + n8n (CB-01 / CB-02 / CB-03 / CB-04)</div>
+  return `${THEME_INIT_SCRIPT}<header>
+    <div class="brand-row">
+      <div class="brand-mark">CB</div>
+      <div>
+        <h1>CB Ops &mdash; Gateway &amp; Control Plane</h1>
+        <div class="sub">WhatsApp Cloud API + Baileys QR &bull; Callback &amp; Customer Care Infrastructure</div>
+      </div>
     </div>
     <div class="nav">
-      <a href="/" class="nav-link ${activePath === '/' ? 'active' : ''}">QR &amp; Messaging</a>
+      <a href="/portal" class="nav-link">Operations Portal</a>
+      <a href="/gateway" class="nav-link ${activePath === '/' ? 'active' : ''}">QR &amp; Messaging</a>
       <a href="/control-plane" class="nav-link ${activePath === '/control-plane' ? 'active' : ''}">System Control Plane</a>
       <a href="/api-keys" class="nav-link ${activePath === '/api-keys' ? 'active' : ''}">API Keys &amp; n8n Setup</a>
       ${extraButtons}
@@ -71,26 +99,35 @@ export function renderLoginPage(isError = false): string {
 <head>
   <meta charset="UTF-8">
   <meta name="viewport" content="width=device-width, initial-scale=1.0">
-  <title>Login - CB WhatsApp Gateway</title>
+  <title>Sign In &mdash; CB Ops Dispatch &amp; Care Suite</title>
+  ${THEME_INIT_SCRIPT}
   <style>
-    * { box-sizing: border-box; margin: 0; padding: 0; font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif; }
-    body { background: #090d16; display: flex; align-items: center; justify-content: center; min-height: 100vh; color: #f8fafc; }
-    .card { background: #131c2e; border: 1px solid #1e293b; border-radius: 12px; padding: 32px; width: 100%; max-width: 390px; }
-    h1 { font-size: 20px; margin-bottom: 6px; text-align: center; }
-    p { font-size: 13px; color: #94a3b8; margin-bottom: 20px; text-align: center; }
-    .err { background: rgba(239,68,68,0.15); border: 1px solid #ef4444; color: #fca5a5; font-size: 13px; padding: 10px; border-radius: 8px; margin-bottom: 14px; text-align: center; }
-    input { width: 100%; padding: 12px; background: #090d16; border: 1px solid #334155; border-radius: 8px; color: #fff; margin-bottom: 16px; }
-    button { width: 100%; padding: 12px; background: #25d366; color: #052e16; border: none; border-radius: 8px; font-weight: 700; cursor: pointer; }
+    :root { --bg:#f8fafc; --card:#ffffff; --border:#e2e8f0; --text:#0f172a; --muted:#64748b; --input-bg:#ffffff; --input-bd:#cbd5e1; }
+    [data-theme='dark'] { --bg:#0b1120; --card:#11192a; --border:#233046; --text:#f1f5f9; --muted:#94a3b8; --input-bg:#0b1120; --input-bd:#334155; }
+    * { box-sizing: border-box; margin: 0; padding: 0; font-family: "Plus Jakarta Sans", "Inter", -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif; }
+    body { background: var(--bg); display: flex; align-items: center; justify-content: center; min-height: 100vh; color: var(--text); padding: 20px; }
+    .card { background: var(--card); border: 1px solid var(--border); border-radius: 16px; padding: 36px; width: 100%; max-width: 410px; box-shadow: 0 16px 36px -8px rgba(15,23,42,0.12); }
+    .mark { width: 48px; height: 48px; border-radius: 12px; background: linear-gradient(135deg, #25d366, #15803d); color: #ffffff; font-weight: 800; font-size: 16px; display: grid; place-items: center; margin: 0 auto 14px; box-shadow: 0 4px 12px rgba(37,211,102,0.28); }
+    h1 { font-size: 20px; font-weight: 800; margin-bottom: 6px; text-align: center; letter-spacing: -0.02em; }
+    p { font-size: 13px; color: var(--muted); margin-bottom: 22px; text-align: center; }
+    .err { background: rgba(220,38,38,0.12); border: 1px solid rgba(220,38,38,0.45); color: #dc2626; font-size: 13px; padding: 10px; border-radius: 8px; margin-bottom: 14px; text-align: center; font-weight: 600; }
+    label { display: block; font-size: 12px; font-weight: 600; color: var(--muted); margin-bottom: 6px; }
+    input { width: 100%; padding: 11px 12px; background: var(--input-bg); border: 1px solid var(--input-bd); border-radius: 8px; color: var(--text); margin-bottom: 16px; outline: none; font-size: 14px; }
+    input:focus { border-color: #2563eb; box-shadow: 0 0 0 3px rgba(37,99,235,0.14); }
+    button { width: 100%; padding: 11px; background: #25d366; color: #052e16; border: none; border-radius: 8px; font-weight: 700; cursor: pointer; font-size: 14px; }
+    button:hover { filter: brightness(0.96); }
   </style>
 </head>
 <body>
   <div class="card">
-    <h1>CB WhatsApp Gateway</h1>
-    <p>Scan QR &amp; Connect Directly to n8n</p>
-    ${isError ? '<div class="err">Invalid dashboard password.</div>' : ''}
+    <div class="mark">CB</div>
+    <h1>CB Ops &mdash; Dispatch Confirmation Portal</h1>
+    <p>Sign in to manage Callback Service, Calling Agent QA, Customer Care &amp; WhatsApp channels</p>
+    ${isError ? '<div class="err">Invalid dashboard password. Please try again.</div>' : ''}
     <form method="POST" action="/login">
-      <input type="password" name="password" placeholder="Dashboard password" autofocus required />
-      <button type="submit">Unlock Gateway</button>
+      <label for="password">Dashboard Password</label>
+      <input id="password" type="password" name="password" placeholder="Enter password" autofocus required />
+      <button type="submit">Unlock Operations Portal</button>
     </form>
   </div>
 </body>
@@ -151,6 +188,10 @@ export function renderDashboardHtml(hasPassword: boolean): string {
         <input id="testPhone" type="text" placeholder="9198XXXXXXXX" />
         <label>Message Text</label>
         <textarea id="testText" rows="3" placeholder="Reminder: Please reply 1 for YES or 2 for NO."></textarea>
+        <label style="display:flex;align-items:center;gap:8px;text-transform:none;font-size:13px;color:#e2e8f0;margin-bottom:12px;">
+          <input id="testClickableButtons" type="checkbox" checked style="width:auto;margin:0;" />
+          Include clickable 1 (Yes) / 2 (No) buttons (Cloud API)
+        </label>
         <div id="localKeyNotice" style="display:none; margin-bottom:12px;">
           <label>Gateway API Key (for browser test calls)</label>
           <input id="browserApiKey" type="password" placeholder="Paste API key from API Keys & n8n Setup page" style="margin-bottom:4px;" />
@@ -280,13 +321,21 @@ export function renderDashboardHtml(hasPassword: boolean): string {
     document.getElementById('sendTestBtn').addEventListener('click', async () => {
       const phone = document.getElementById('testPhone').value.trim();
       const text = document.getElementById('testText').value.trim();
+      const useBtns = document.getElementById('testClickableButtons')?.checked;
       const out = document.getElementById('sendResult');
       out.style.display = 'block';
       out.textContent = 'Sending...';
+      const payload = { phone, text };
+      if (useBtns) {
+        payload.buttons = [
+          { id: 'CB_YES', title: '1 - Yes, Arrived' },
+          { id: 'CB_NO', title: '2 - No, Not Arrived' }
+        ];
+      }
       const res = await fetch('/api/messages/send', {
         method: 'POST',
         headers: getApiHeaders(),
-        body: JSON.stringify({ phone, text })
+        body: JSON.stringify(payload)
       });
       if (res.status === 401) {
         document.getElementById('localKeyNotice').style.display = 'block';

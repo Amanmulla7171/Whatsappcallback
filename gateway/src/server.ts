@@ -1,17 +1,26 @@
 import * as http from 'node:http';
+import fs from 'node:fs';
+import path from 'node:path';
 import type {
   CbReplyEvent,
   GatewayConfig,
   GatewayMetrics,
+  InteractiveButtonInput,
+  ProviderMode,
+  TemplateButtonInput,
 } from './types.ts';
 import type { WhatsAppSender } from './baileys-client.ts';
 import type { RecoveryJournal } from './journal.ts';
 import {
-  extractCloudApiReplyEvent,
+  extractCloudApiReplyEvents,
+  extractCloudApiStatusEvents,
+  sendInteractiveButtonsViaCloudApi,
   sendTemplateViaCloudApi,
-  sendTextViaCloudApi,
+  sendTextWithTemplateFallback,
+  verifyMetaSignature,
+  type TemplateFallbackOption,
 } from './cloud-api.ts';
-import { forwardReplyToN8n, pipelineHealth } from './forwarder.ts';
+import { forwardReplyToN8n, forwardStatusToN8n, pipelineHealth } from './forwarder.ts';
 import {
   normalizePhone,
   renderTemplateFallbackText,
@@ -25,6 +34,9 @@ import {
   isDashboardAuthenticated,
 } from './auth.ts';
 import { SettingsStore } from './settings-store.ts';
+import { DatabasePool } from './db.ts';
+import { JobManager } from './jobs.ts';
+import type { SendTemplateExecutor } from './dispatcher.ts';
 import {
   renderApiKeysPageHtml,
   renderControlPlanePageHtml,
@@ -36,7 +48,7 @@ import { logger } from './logger.ts';
 
 const MAX_BODY_BYTES = 5 * 1024 * 1024;
 
-function readBody(req: http.IncomingMessage): Promise<string> {
+function readRawBuffer(req: http.IncomingMessage): Promise<Buffer> {
   return new Promise((resolve, reject) => {
     const chunks: Buffer[] = [];
     let total = 0;
@@ -51,9 +63,29 @@ function readBody(req: http.IncomingMessage): Promise<string> {
       chunks.push(chunk);
     });
 
-    req.on('end', () => resolve(Buffer.concat(chunks).toString('utf8')));
+    req.on('end', () => resolve(Buffer.concat(chunks)));
     req.on('error', reject);
   });
+}
+
+async function readBody(req: http.IncomingMessage): Promise<string> {
+  const buf = await readRawBuffer(req);
+  return buf.toString('utf8');
+}
+
+async function serveStaticFile(
+  res: http.ServerResponse,
+  filePath: string,
+  contentType: string
+): Promise<boolean> {
+  try {
+    const content = await fs.promises.readFile(filePath);
+    res.writeHead(200, { 'Content-Type': contentType });
+    res.end(content);
+    return true;
+  } catch {
+    return false;
+  }
 }
 
 async function readJsonBody(req: http.IncomingMessage): Promise<Record<string, unknown>> {
@@ -67,14 +99,150 @@ function sendJson(res: http.ServerResponse, statusCode: number, data: unknown): 
   res.end(JSON.stringify(data));
 }
 
+function isGatewayConnected(config: GatewayConfig, sender: WhatsAppSender): boolean {
+  if (config.PROVIDER_MODE === 'simulator') return true;
+  if (config.WA_CLOUD_ENABLED) {
+    return Boolean(config.WA_PHONE_NUMBER_ID && config.WA_ACCESS_TOKEN);
+  }
+  return sender.isConnected;
+}
+
+function mapTemplateButtonsToInteractive(buttons: TemplateButtonInput[]): InteractiveButtonInput[] {
+  return buttons.slice(0, 3).map((b, idx) => {
+    const p = String(b.payload || '');
+    let title = p;
+    if (/^CB_YES/i.test(p)) title = '1 - Yes, Arrived';
+    else if (/^CB_NO/i.test(p)) title = '2 - No, Not Arrived';
+    else if (!title) title = `Option ${idx + 1}`;
+    return { id: p, title };
+  });
+}
+
+function recordAndSendSimulatedMessage(
+  config: GatewayConfig,
+  sender: WhatsAppSender,
+  metrics: GatewayMetrics,
+  target: string,
+  text: string,
+  buttons: InteractiveButtonInput[],
+  templateName?: string
+): Record<string, unknown> {
+  const to = normalizePhone(target, config.DEFAULT_COUNTRY_CODE);
+  const chatId = toCanonicalChatId(to, config.DEFAULT_COUNTRY_CODE);
+  const messageId = `sim_out_${Date.now()}_${Math.floor(Math.random() * 1000)}`;
+
+  metrics.outboundSent++;
+  sender.recordActivity({
+    id: messageId,
+    direction: 'outbound',
+    timestamp: new Date().toISOString(),
+    peer: chatId,
+    preview: text.length > 90 ? `${text.slice(0, 90)}...` : text,
+    fullText: text,
+    ...(buttons.length > 0 ? { buttons } : {}),
+    ...(templateName ? { templateName } : {}),
+    status: 'sent',
+  });
+
+  // Notify CB-03 status tracking webhook non-blockingly so delivery receipts work in simulator tests
+  forwardStatusToN8n(
+    {
+      wamid: messageId,
+      status: 'delivered',
+      recipient: to,
+      timestamp: new Date().toISOString(),
+    },
+    config
+  ).catch(err => logger.debug('Simulated status forward failed', { error: String(err) }));
+
+  return {
+    sent: true,
+    simulated: true,
+    messageId,
+    to,
+    chatId,
+    provider: 'simulator',
+    buttons,
+    buttonsMode: buttons.length > 0 ? 'simulated_interactive' : 'none',
+    ...(templateName ? { templateName } : {}),
+  };
+}
+
 export function createHttpServer(
   config: GatewayConfig,
   sender: WhatsAppSender,
   journal: RecoveryJournal,
   metrics: GatewayMetrics,
-  settingsStore: SettingsStore = new SettingsStore(config.JOURNAL_DIR, config)
+  settingsStore: SettingsStore = new SettingsStore(config.JOURNAL_DIR, config),
+  db: DatabasePool = new DatabasePool(config),
+  jobManager: JobManager = new JobManager()
 ): http.Server {
-  return http.createServer(async (req, res) => {
+  const executeOutboundTemplate: SendTemplateExecutor = async ({
+    phone,
+    templateName,
+    languageCode,
+    params,
+    buttons,
+    fallbackText,
+  }) => {
+    if (config.PROVIDER_MODE === 'simulator') {
+      const rendered = renderTemplateFallbackText(templateName, params, fallbackText);
+      const interactiveBtns = mapTemplateButtonsToInteractive(buttons);
+      const res = recordAndSendSimulatedMessage(
+        config,
+        sender,
+        metrics,
+        phone,
+        rendered,
+        interactiveBtns,
+        templateName
+      );
+      return {
+        sent: true,
+        messageId: String(res.messageId),
+        provider: 'simulator',
+      };
+    }
+
+    if (config.WA_CLOUD_ENABLED) {
+      const result = await sendTemplateViaCloudApi(
+        config,
+        phone,
+        templateName,
+        params,
+        languageCode,
+        buttons
+      );
+      metrics.outboundSent++;
+      sender.recordActivity({
+        id: result.messageId,
+        direction: 'outbound',
+        timestamp: new Date().toISOString(),
+        peer: result.chatId,
+        preview: `[${templateName}] ${params.join(' | ')}`.slice(0, 90),
+        fullText: renderTemplateFallbackText(templateName, params, fallbackText),
+        buttons: mapTemplateButtonsToInteractive(buttons),
+        templateName,
+        status: 'sent',
+      });
+      return {
+        sent: true,
+        messageId: result.messageId,
+        provider: 'cloud_api',
+      };
+    }
+
+    const rendered = renderTemplateFallbackText(templateName, params, fallbackText);
+    const result = await sender.sendTextMessage(phone, rendered);
+    return {
+      sent: Boolean(result.sent),
+      messageId: result.messageId,
+      provider: 'baileys',
+    };
+  };
+
+  const server = http.createServer(async (req, res) => {
+    try {
     const url = new URL(req.url || '/', `http://${req.headers.host || 'localhost'}`);
     const method = (req.method || 'GET').toUpperCase();
 
@@ -84,9 +252,6 @@ export function createHttpServer(
       'Access-Control-Allow-Origin',
       typeof origin === 'string' && origin.trim() ? origin : '*'
     );
-    if (typeof origin === 'string' && origin.trim()) {
-      res.setHeader('Access-Control-Allow-Credentials', 'true');
-    }
     res.setHeader('Access-Control-Allow-Methods', 'GET, POST, PUT, DELETE, OPTIONS');
     res.setHeader('Access-Control-Allow-Headers', 'Content-Type, X-API-Key, Authorization');
     res.setHeader('Vary', 'Origin');
@@ -105,15 +270,14 @@ export function createHttpServer(
 
     // 2. Public Status / Health endpoint (matches both /api/status and /health contracts)
     if (method === 'GET' && (url.pathname === '/api/status' || url.pathname === '/health')) {
-      const connected = config.WA_CLOUD_ENABLED
-        ? Boolean(config.WA_PHONE_NUMBER_ID && config.WA_ACCESS_TOKEN)
-        : sender.isConnected;
+      const connected = isGatewayConnected(config, sender);
 
       sendJson(res, 200, {
         ok: true,
         connected,
         provider: config.PROVIDER_MODE,
         cloudApiEnabled: config.WA_CLOUD_ENABLED,
+        simulatorEnabled: config.PROVIDER_MODE === 'simulator',
         hasPhoneNumberId: Boolean(config.WA_PHONE_NUMBER_ID),
         hasAccessToken: Boolean(config.WA_ACCESS_TOKEN),
         userJid: sender.userJid,
@@ -153,8 +317,37 @@ export function createHttpServer(
           return;
         }
 
+        const rawButtons = Array.isArray(body.buttons)
+          ? (body.buttons as InteractiveButtonInput[]).filter(b => b && b.title)
+          : [];
+
+        if (config.PROVIDER_MODE === 'simulator' || body.simulate === true) {
+          const result = recordAndSendSimulatedMessage(
+            config,
+            sender,
+            metrics,
+            target,
+            text,
+            rawButtons.slice(0, 3)
+          );
+          sendJson(res, 200, result);
+          return;
+        }
+
         if (config.WA_CLOUD_ENABLED) {
-          const result = await sendTextViaCloudApi(config, target, text);
+          const footerText = typeof body.footerText === 'string' ? body.footerText : undefined;
+          const templateFallback =
+            body.templateFallback && typeof body.templateFallback === 'object'
+              ? (body.templateFallback as TemplateFallbackOption)
+              : body.isSupportAlert === true
+                ? { languageCode: 'en', params: [text] }
+                : undefined;
+
+          const result =
+            rawButtons.length > 0
+              ? await sendInteractiveButtonsViaCloudApi(config, target, text, rawButtons, footerText)
+              : await sendTextWithTemplateFallback(config, target, text, templateFallback);
+
           metrics.outboundSent++;
           sender.recordActivity({
             id: result.messageId,
@@ -162,6 +355,8 @@ export function createHttpServer(
             timestamp: new Date().toISOString(),
             peer: result.chatId,
             preview: text.length > 90 ? `${text.slice(0, 90)}...` : text,
+            fullText: text,
+            ...(rawButtons.length > 0 ? { buttons: rawButtons.slice(0, 3) } : {}),
             status: 'sent',
           });
           sendJson(res, 200, {
@@ -170,14 +365,25 @@ export function createHttpServer(
             to: result.to,
             chatId: result.chatId,
             provider: 'cloud_api',
+            usedTemplateFallback: Boolean(result.usedTemplateFallback),
+            buttonsMode: rawButtons.length > 0 ? 'cloud_api_interactive' : 'none',
           });
           return;
         }
 
-        const result = await sender.sendTextMessage(target, text);
+        let baileysText = text;
+        if (rawButtons.length > 0 && !/reply\s*[\r\n:]+\s*\*?1\*?/i.test(text)) {
+          const optionLines = rawButtons
+            .slice(0, 3)
+            .map((b, idx) => `*${idx + 1}* — ${b.title}`);
+          baileysText = `${text.trim()}\n\nPlease reply:\n${optionLines.join('\n')}`;
+        }
+
+        const result = await sender.sendTextMessage(target, baileysText);
         sendJson(res, 200, {
           ...result,
           provider: 'baileys',
+          buttonsMode: rawButtons.length > 0 ? 'baileys_text_fallback' : 'none',
         });
       } catch (err) {
         metrics.outboundFailed++;
@@ -207,6 +413,9 @@ export function createHttpServer(
         const templateName = String(body.templateName || '').trim();
         const params = Array.isArray(body.params) ? body.params : [];
         const languageCode = String(body.languageCode || 'en').trim() || 'en';
+        const buttons = Array.isArray(body.buttons)
+          ? (body.buttons as TemplateButtonInput[]).filter(b => b && b.payload)
+          : [];
         const fallbackText = typeof body.fallbackText === 'string' ? body.fallbackText : undefined;
 
         if (!target || !templateName) {
@@ -217,13 +426,30 @@ export function createHttpServer(
           return;
         }
 
+        if (config.PROVIDER_MODE === 'simulator' || body.simulate === true) {
+          const rendered = renderTemplateFallbackText(templateName, params, fallbackText);
+          const interactiveBtns = mapTemplateButtonsToInteractive(buttons);
+          const result = recordAndSendSimulatedMessage(
+            config,
+            sender,
+            metrics,
+            target,
+            rendered,
+            interactiveBtns,
+            templateName
+          );
+          sendJson(res, 200, result);
+          return;
+        }
+
         if (config.WA_CLOUD_ENABLED) {
           const result = await sendTemplateViaCloudApi(
             config,
             target,
             templateName,
             params,
-            languageCode
+            languageCode,
+            buttons
           );
           metrics.outboundSent++;
           sender.recordActivity({
@@ -232,6 +458,9 @@ export function createHttpServer(
             timestamp: new Date().toISOString(),
             peer: result.chatId,
             preview: `[${templateName}] ${params.join(' | ')}`.slice(0, 90),
+            fullText: renderTemplateFallbackText(templateName, params, fallbackText),
+            buttons: mapTemplateButtonsToInteractive(buttons),
+            templateName,
             status: 'sent',
           });
           sendJson(res, 200, {
@@ -284,9 +513,21 @@ export function createHttpServer(
       }
 
       if (method === 'POST') {
+        let rawBuffer: Buffer;
         let payload: Record<string, unknown> = {};
         try {
-          payload = await readJsonBody(req);
+          rawBuffer = await readRawBuffer(req);
+          if (config.WA_APP_SECRET) {
+            const sig = typeof req.headers['x-hub-signature-256'] === 'string'
+              ? req.headers['x-hub-signature-256']
+              : undefined;
+            if (!verifyMetaSignature(rawBuffer, sig, config.WA_APP_SECRET)) {
+              sendJson(res, 401, { received: false, error: 'Invalid Meta webhook signature' });
+              return;
+            }
+          }
+          const rawText = rawBuffer.toString('utf8');
+          payload = rawText.trim() ? (JSON.parse(rawText) as Record<string, unknown>) : {};
         } catch {
           sendJson(res, 400, { received: false, error: 'Invalid JSON payload' });
           return;
@@ -295,8 +536,8 @@ export function createHttpServer(
         // Respond quickly to Meta to avoid webhook retries
         sendJson(res, 200, { received: true });
 
-        const event = extractCloudApiReplyEvent(payload, config.DEFAULT_COUNTRY_CODE);
-        if (event) {
+        const events = extractCloudApiReplyEvents(payload, config.DEFAULT_COUNTRY_CODE);
+        for (const event of events) {
           metrics.inboundReceived++;
           forwardReplyToN8n(event, config, journal)
             .then(result => {
@@ -314,6 +555,13 @@ export function createHttpServer(
             })
             .catch(err => logger.error('Cloud webhook forward failed', { error: String(err) }));
         }
+
+        const statuses = extractCloudApiStatusEvents(payload, config.DEFAULT_COUNTRY_CODE);
+        for (const st of statuses) {
+          forwardStatusToN8n(st, config, journal).catch(err =>
+            logger.debug('Cloud status forward failed', { error: String(err) })
+          );
+        }
         return;
       }
     }
@@ -329,10 +577,11 @@ export function createHttpServer(
         const body = await readJsonBody(req);
         const fromRaw = String(body.from || body.phone || body.chatId || '').trim();
         const text = String(body.text ?? '').trim();
+        const buttonPayload = typeof body.buttonPayload === 'string' ? body.buttonPayload.trim() : null;
         const messageId = String(body.messageId || `sim_${Date.now()}`);
 
-        if (!fromRaw || !text) {
-          sendJson(res, 400, { error: 'Both from/phone and text are required.' });
+        if (!fromRaw || (!text && !buttonPayload)) {
+          sendJson(res, 400, { error: 'Both from/phone and text (or buttonPayload) are required.' });
           return;
         }
 
@@ -342,7 +591,8 @@ export function createHttpServer(
           messageId,
           from: toCanonicalChatId(phone, config.DEFAULT_COUNTRY_CODE),
           phone,
-          text,
+          text: text || buttonPayload || '',
+          ...(buttonPayload ? { buttonPayload } : {}),
           timestamp: new Date().toISOString(),
           provider: 'simulator',
         };
@@ -388,9 +638,7 @@ export function createHttpServer(
           waPhoneNumberId: config.WA_PHONE_NUMBER_ID,
           hasAccessToken: Boolean(config.WA_ACCESS_TOKEN),
           hasVerifyToken: Boolean(config.WA_VERIFY_TOKEN),
-          connected: config.WA_CLOUD_ENABLED
-            ? Boolean(config.WA_PHONE_NUMBER_ID && config.WA_ACCESS_TOKEN)
-            : sender.isConnected,
+          connected: isGatewayConnected(config, sender),
           userPhone: sender.userPhone,
           userName: sender.userName,
         });
@@ -401,7 +649,12 @@ export function createHttpServer(
         try {
           const body = await readJsonBody(req);
           const modeRaw = String(body.providerMode || config.PROVIDER_MODE).trim().toLowerCase();
-          const providerMode = modeRaw === 'cloud_api' ? 'cloud_api' : 'baileys';
+          const providerMode: ProviderMode =
+            modeRaw === 'cloud_api'
+              ? 'cloud_api'
+              : modeRaw === 'simulator'
+                ? 'simulator'
+                : 'baileys';
 
           if (providerMode === 'cloud_api') {
             const phoneId = String(body.waPhoneNumberId || config.WA_PHONE_NUMBER_ID || '').trim();
@@ -450,64 +703,13 @@ export function createHttpServer(
     }
 
     // 7. Unified System Control Plane Proxy & Health Routes (/api/system/*)
-    if (await handleSystemRoutes(req, res, url, method, config, sender, journal, settingsStore)) {
-      return;
-    }
-
-    // 7b. JSON Auth Endpoints for Client Portal UI & Nginx auth_request
-    if (method === 'GET' && url.pathname === '/api/auth/check') {
-      const passwordRequired = config.DASHBOARD_PASSWORD.trim().length > 0;
-      const authenticated = isDashboardAuthenticated(req, config.DASHBOARD_PASSWORD);
-      sendJson(res, authenticated ? 200 : 401, {
-        ok: authenticated,
-        authenticated,
-        passwordRequired,
-      });
-      return;
-    }
-
-    if (method === 'POST' && url.pathname === '/api/auth/login') {
-      const passwordRequired = config.DASHBOARD_PASSWORD.trim().length > 0;
-      if (!passwordRequired) {
-        sendJson(res, 200, { ok: true, authenticated: true, passwordRequired: false });
-        return;
-      }
-
-      try {
-        const body = await readJsonBody(req);
-        const password = typeof body.password === 'string' ? body.password : '';
-        if (password === config.DASHBOARD_PASSWORD) {
-          res.writeHead(200, {
-            'Content-Type': 'application/json',
-            'Set-Cookie': createAuthCookieHeader(config.DASHBOARD_PASSWORD),
-          });
-          res.end(JSON.stringify({ ok: true, authenticated: true, passwordRequired: true }));
-          return;
-        }
-        sendJson(res, 401, {
-          ok: false,
-          authenticated: false,
-          passwordRequired: true,
-          error: 'Incorrect password.',
-        });
-      } catch {
-        sendJson(res, 400, { ok: false, authenticated: false, error: 'Invalid JSON request body.' });
-      }
-      return;
-    }
-
-    if (method === 'POST' && url.pathname === '/api/auth/logout') {
-      res.writeHead(200, {
-        'Content-Type': 'application/json',
-        'Set-Cookie': createLogoutCookieHeader(),
-      });
-      res.end(
-        JSON.stringify({
-          ok: true,
-          authenticated: false,
-          passwordRequired: config.DASHBOARD_PASSWORD.trim().length > 0,
-        })
-      );
+    if (
+      await handleSystemRoutes(req, res, url, method, config, sender, journal, settingsStore, {
+        db,
+        jobManager,
+        sendTemplate: executeOutboundTemplate,
+      })
+    ) {
       return;
     }
 
@@ -776,6 +978,14 @@ export function createHttpServer(
       return;
     }
 
+    if (method === 'GET' && url.pathname === '/api/auth/session') {
+      sendJson(res, 200, {
+        authenticated: true,
+        passwordRequired: Boolean(config.DASHBOARD_PASSWORD),
+      });
+      return;
+    }
+
     if (method === 'GET' && (url.pathname === '/control-plane' || url.pathname === '/system')) {
       res.writeHead(200, { 'Content-Type': 'text/html; charset=utf-8' });
       res.end(renderControlPlanePageHtml(Boolean(config.DASHBOARD_PASSWORD)));
@@ -788,12 +998,55 @@ export function createHttpServer(
       return;
     }
 
-    if (method === 'GET' && (url.pathname === '/' || url.pathname === '/qr')) {
+    if (method === 'GET' && (url.pathname === '/gateway' || url.pathname === '/qr')) {
+      res.writeHead(200, { 'Content-Type': 'text/html; charset=utf-8' });
+      res.end(renderDashboardHtml(Boolean(config.DASHBOARD_PASSWORD)));
+      return;
+    }
+
+    // Serve protected Client Operations Portal (client-ui/) when present
+    if (method === 'GET' && url.pathname === '/styles.css') {
+      if (await serveStaticFile(res, path.join(config.CLIENT_UI_DIR, 'styles.css'), 'text/css; charset=utf-8')) {
+        return;
+      }
+    }
+
+    if (method === 'GET' && url.pathname === '/app.js') {
+      if (await serveStaticFile(res, path.join(config.CLIENT_UI_DIR, 'app.js'), 'application/javascript; charset=utf-8')) {
+        return;
+      }
+    }
+
+    if (method === 'GET' && url.pathname === '/xlsx-export.js') {
+      if (await serveStaticFile(res, path.join(config.CLIENT_UI_DIR, 'xlsx-export.js'), 'application/javascript; charset=utf-8')) {
+        return;
+      }
+    }
+
+    if (method === 'GET' && (url.pathname === '/' || url.pathname === '/portal')) {
+      if (await serveStaticFile(res, path.join(config.CLIENT_UI_DIR, 'index.html'), 'text/html; charset=utf-8')) {
+        return;
+      }
       res.writeHead(200, { 'Content-Type': 'text/html; charset=utf-8' });
       res.end(renderDashboardHtml(Boolean(config.DASHBOARD_PASSWORD)));
       return;
     }
 
     sendJson(res, 404, { error: 'Route not found' });
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : String(err);
+      logger.error('Unhandled HTTP request error', { url: req.url, method: req.method, error: msg });
+      if (!res.headersSent) {
+        const status = msg.toLowerCase().includes('too large') ? 413 : 500;
+        sendJson(res, status, { ok: false, error: msg });
+      } else if (!res.writableEnded) {
+        res.end();
+      }
+    }
   });
+
+  server.requestTimeout = 190_000;
+  server.headersTimeout = 30_000;
+  server.keepAliveTimeout = 65_000;
+  return server;
 }

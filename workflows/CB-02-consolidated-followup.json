@@ -3,13 +3,23 @@
   "nodes": [
     {
       "parameters": {
-        "rule": { "interval": [{ "triggerAtHour": 9, "triggerAtMinute": 30 }] }
+        "rule": {
+          "interval": [
+            {
+              "field": "cronExpression",
+              "expression": "*/10 9-20 * * *"
+            }
+          ]
+        }
       },
       "id": "1ecd8a77-3de6-441d-811f-dd9cf4d1edc2",
       "name": "Schedule: 9:30 AM IST",
       "type": "n8n-nodes-base.scheduleTrigger",
       "typeVersion": 1.2,
-      "position": [-1936, 1328]
+      "position": [
+        -1936,
+        1328
+      ]
     },
     {
       "parameters": {
@@ -22,7 +32,10 @@
       "name": "Webhook: Demo / Manual Trigger",
       "type": "n8n-nodes-base.webhook",
       "typeVersion": 2.1,
-      "position": [-1936, 1520],
+      "position": [
+        -1936,
+        1520
+      ],
       "webhookId": "e92bdcec-0996-45d9-a0aa-e48617b0a293"
     },
     {
@@ -33,7 +46,10 @@
       "name": "Code: Normalize Trigger Params",
       "type": "n8n-nodes-base.code",
       "typeVersion": 2,
-      "position": [-1712, 1424]
+      "position": [
+        -1712,
+        1424
+      ]
     },
     {
       "parameters": {
@@ -41,28 +57,44 @@
         "sendHeaders": true,
         "headerParameters": {
           "parameters": [
-            { "name": "X-API-Key", "value": "={{ $env.GATEWAY_API_KEY || '' }}" }
+            {
+              "name": "X-API-Key",
+              "value": "={{ $env.GATEWAY_API_KEY || '' }}"
+            }
           ]
         },
-        "options": { "timeout": 5000 }
+        "options": {
+          "timeout": 5000
+        }
       },
       "id": "4c1a3452-08ad-44a0-a614-24bd09bea258",
       "name": "HTTP: Check Gateway Status",
       "type": "n8n-nodes-base.httpRequest",
       "typeVersion": 4.2,
-      "position": [-1488, 1424],
+      "position": [
+        -1488,
+        1424
+      ],
       "onError": "continueRegularOutput"
     },
     {
       "parameters": {
         "conditions": {
-          "options": { "caseSensitive": true, "leftValue": "", "typeValidation": "strict", "version": 2 },
+          "options": {
+            "caseSensitive": true,
+            "leftValue": "",
+            "typeValidation": "strict",
+            "version": 2
+          },
           "conditions": [
             {
               "id": "cb02a-gw-ok",
-              "leftValue": "={{ Boolean($json.connected === true || $json.cloudApiEnabled === true) }}",
+              "leftValue": "={{ Boolean($json.connected === true) }}",
               "rightValue": true,
-              "operator": { "type": "boolean", "operation": "equals" }
+              "operator": {
+                "type": "boolean",
+                "operation": "equals"
+              }
             }
           ],
           "combinator": "and"
@@ -73,19 +105,27 @@
       "name": "IF: Gateway Connected?",
       "type": "n8n-nodes-base.if",
       "typeVersion": 2.2,
-      "position": [-1264, 1424]
+      "position": [
+        -1264,
+        1424
+      ]
     },
     {
       "parameters": {
         "respondWith": "json",
         "responseBody": "={{ { status: 'ABORTED', reason: 'GATEWAY_NOT_CONNECTED', gatewayStatus: $json } }}",
-        "options": { "responseCode": 503 }
+        "options": {
+          "responseCode": 503
+        }
       },
       "id": "f115c946-75ce-4751-999d-84d3861712ad",
       "name": "Respond 503 Gateway Offline",
       "type": "n8n-nodes-base.respondToWebhook",
       "typeVersion": 1.1,
-      "position": [-1056, 1584]
+      "position": [
+        -1056,
+        1584
+      ]
     },
     {
       "parameters": {
@@ -99,9 +139,18 @@
       "name": "Postgres: Claim Due Followups",
       "type": "n8n-nodes-base.postgres",
       "typeVersion": 2.5,
-      "position": [-1056, 1344],
+      "position": [
+        -1056,
+        1344
+      ],
       "alwaysOutputData": true,
-      "credentials": { "postgres": { "id": "IB6g1iiCDs7UdgL4", "name": "Postgres account 2" } }
+      "onError": "continueErrorOutput",
+      "credentials": {
+        "postgres": {
+          "id": "IB6g1iiCDs7UdgL4",
+          "name": "Postgres account 2"
+        }
+      }
     },
     {
       "parameters": {
@@ -111,18 +160,29 @@
       "name": "Code: Filter Claimed Vendors",
       "type": "n8n-nodes-base.code",
       "typeVersion": 2,
-      "position": [-832, 1344]
+      "position": [
+        -832,
+        1344
+      ]
     },
     {
       "parameters": {
         "conditions": {
-          "options": { "caseSensitive": true, "leftValue": "", "typeValidation": "strict", "version": 2 },
+          "options": {
+            "caseSensitive": true,
+            "leftValue": "",
+            "typeValidation": "strict",
+            "version": 2
+          },
           "conditions": [
             {
               "id": "cb02a-has-rows",
               "leftValue": "={{ Boolean($json.hasRows === true) }}",
               "rightValue": true,
-              "operator": { "type": "boolean", "operation": "equals" }
+              "operator": {
+                "type": "boolean",
+                "operation": "equals"
+              }
             }
           ],
           "combinator": "and"
@@ -133,48 +193,72 @@
       "name": "IF: Any Claimed Vendors?",
       "type": "n8n-nodes-base.if",
       "typeVersion": 2.2,
-      "position": [-704, 1344]
+      "position": [
+        -704,
+        1344
+      ]
     },
     {
       "parameters": {
         "respondWith": "json",
         "responseBody": "={{ { status: 'COMPLETED', sentCount: 0, failedCount: 0, reason: 'NO_DUE_VENDORS', tenant_slug: $('Code: Normalize Trigger Params').first().json.tenant_slug, force_group_id: $('Code: Normalize Trigger Params').first().json.force_group_id } }}",
-        "options": { "responseCode": 200 }
+        "options": {
+          "responseCode": 200
+        }
       },
       "id": "9a1f2b3c-4d5e-6f70-8192-a3b4c5d6e7f9",
       "name": "Respond 200 Nothing Due",
       "type": "n8n-nodes-base.respondToWebhook",
       "typeVersion": 1.1,
-      "position": [-528, 1120]
+      "position": [
+        -528,
+        1120
+      ]
     },
     {
-      "parameters": { "options": {} },
+      "parameters": {
+        "options": {}
+      },
       "id": "b7473fc4-1d12-415a-8389-422139693cee",
       "name": "SplitInBatches: 1 Vendor at a Time",
       "type": "n8n-nodes-base.splitInBatches",
       "typeVersion": 3,
-      "position": [-528, 1360]
+      "position": [
+        -528,
+        1360
+      ]
     },
     {
       "parameters": {
-        "jsCode": "const row = $input.first().json;\nconst triggerParams = $('Code: Normalize Trigger Params').first().json || {};\nconst stageLabel = row.target_stage === 'DAY_5' ? '2nd Follow-Up (Day +5)' : '1st Follow-Up (Day +3)';\n\nlet digits = String(row.whatsapp_no || '').replace(/\\D/g, '');\nif (digits.length === 11 && digits.startsWith('0')) digits = digits.slice(1);\nif (digits.length === 10 && /^[6-9]/.test(digits)) digits = `91${digits}`;\nconst isValidPhone = /^[1-9]\\d{10,14}$/.test(digits);\nconst delaySeconds = Number((4 + Math.random() * 5).toFixed(1));\n\nconst rawSummary = String(row.product_summary || `${row.item_count || 1} items`).trim();\nconst formattedItems = rawSummary.startsWith('•') ? rawSummary : `• ${rawSummary}`;\n\nconst customTpl = triggerParams.custom_template;\nlet text;\nif (customTpl) {\n  const vars = {\n    stage_label: stageLabel,\n    enterprise_name: row.enterprise_name || '',\n    rmf_code: row.rmf_code || '',\n    item_count: String(row.item_count || 1),\n    total_amount: Number(row.total_amount || 0).toFixed(2),\n    billing_date: row.billing_date || '',\n    dispatch_nos: row.dispatch_nos || '',\n    invoice_nos: row.invoice_nos || '',\n    courier_names: row.courier_names || '',\n    items: formattedItems\n  };\n  text = customTpl.replace(/\\{\\{\\s*([a-zA-Z0-9_]+)\\s*\\}\\}/g, (_, k) => (vars[k] !== undefined ? vars[k] : ''));\n} else {\n  text = [\n    `📦 *Delivery Confirmation — ${stageLabel}*`,\n    ``,\n    `🏢 *Franchise:* ${row.enterprise_name} (${row.rmf_code})`,\n    `📋 *Total Orders:* ${row.item_count || 1} | *Total Value:* ₹${Number(row.total_amount || 0).toFixed(2)}`,\n    `📅 *Billing Date:* ${row.billing_date}`,\n    `🚚 *Dispatch Docs:* ${row.dispatch_nos}`,\n    `🧾 *Invoices:* ${row.invoice_nos}`,\n    `🚛 *Courier:* ${row.courier_names}`,\n    ``,\n    `📦 *Items Dispatched:*`,\n    formattedItems,\n    ``,\n    `Has your material arrived? Please reply:`,\n    `*1* — Yes, Arrived`,\n    `*2* — No, Not Arrived`\n  ].join('\\n');\n}\n\nreturn [{\n  json: {\n    ...row,\n    phone: digits,\n    chat_id: `${digits}@c.us`,\n    is_valid_phone: isValidPhone,\n    delay_seconds: delaySeconds,\n    message_body: text\n  }\n}];"
+        "jsCode": "const row = $input.first().json;\nconst triggerParams = $('Code: Normalize Trigger Params').first().json || {};\nconst stageLabel = row.target_stage === 'DAY_5' ? '2nd Follow-Up (Day +5)' : '1st Follow-Up (Day +3)';\n\nlet digits = String(row.whatsapp_no || '').replace(/\\D/g, '');\nif (digits.length === 11 && digits.startsWith('0')) digits = digits.slice(1);\nif (digits.length === 10 && /^[6-9]/.test(digits)) digits = `91${digits}`;\nconst isValidPhone = /^[1-9]\\d{10,14}$/.test(digits);\nconst gwSt = $('HTTP: Check Gateway Status').first().json || {};\nconst isFastMode = Boolean(gwSt.cloudApiEnabled || gwSt.simulatorEnabled);\nconst delaySeconds = isFastMode ? 0.2 : Number((4 + Math.random() * 5).toFixed(1));\n\nconst rawSummary = String(row.product_summary || `${row.item_count || 1} items`).trim();\nconst formattedItems = rawSummary.startsWith('•') ? rawSummary : `• ${rawSummary}`;\n\nconst customTpl = triggerParams.custom_template;\nlet text;\nif (customTpl) {\n  const vars = {\n    stage_label: stageLabel,\n    enterprise_name: row.enterprise_name || '',\n    rmf_code: row.rmf_code || '',\n    item_count: String(row.item_count || 1),\n    total_amount: Number(row.total_amount || 0).toFixed(2),\n    billing_date: row.billing_date || '',\n    dispatch_nos: row.dispatch_nos || '',\n    invoice_nos: row.invoice_nos || '',\n    courier_names: row.courier_names || '',\n    items: formattedItems\n  };\n  text = customTpl.replace(/\\{\\{\\s*([a-zA-Z0-9_]+)\\s*\\}\\}/g, (_, k) => (vars[k] !== undefined ? vars[k] : ''));\n} else {\n  text = [\n    `📦 *Delivery Confirmation — ${stageLabel}*`,\n    ``,\n    `🏢 *Franchise:* ${row.enterprise_name} (${row.rmf_code})`,\n    `📋 *Total Orders:* ${row.item_count || 1} | *Total Value:* ₹${Number(row.total_amount || 0).toFixed(2)}`,\n    `📅 *Billing Date:* ${row.billing_date}`,\n    `🚚 *Dispatch Docs:* ${row.dispatch_nos}`,\n    `🧾 *Invoices:* ${row.invoice_nos}`,\n    `🚛 *Courier:* ${row.courier_names}`,\n    ``,\n    `📦 *Items Dispatched:*`,\n    formattedItems,\n    ``,\n    `Has your material arrived? Please reply:`,\n    `*1* — Yes, Arrived`,\n    `*2* — No, Not Arrived`\n  ].join('\\n');\n}\n\nconst templateName = row.template_name || 'cb_delivery_confirm_v1';\nconst languageCode = row.language_code || 'en';\nconst cleanTplParam = (v) => String(v ?? '').replace(/[\\r\\n\\t]+/g, ' ').replace(/ {2,}/g, ' ').trim().slice(0, 1024) || '-';\nconst templateParams = [\n  stageLabel,\n  row.enterprise_name || 'Vendor',\n  row.rmf_code || '-',\n  String(row.item_count || 1),\n  Number(row.total_amount || 0).toFixed(2),\n  row.billing_date || '-',\n  row.dispatch_nos || '-',\n  row.invoice_nos || '-',\n  row.courier_names || '-',\n  formattedItems.replace(/\\n+/g, ', ')\n].map(cleanTplParam);\nconst templateButtons = [\n  { index: 0, subType: 'quick_reply', payload: `CB_YES:${row.group_id}` },\n  { index: 1, subType: 'quick_reply', payload: `CB_NO:${row.group_id}` }\n];\n\nreturn [{\n  json: {\n    ...row,\n    phone: digits,\n    chat_id: `${digits}@c.us`,\n    is_valid_phone: isValidPhone,\n    delay_seconds: delaySeconds,\n    message_body: text,\n    template_name: templateName,\n    language_code: languageCode,\n    template_params: templateParams,\n    template_buttons: templateButtons\n  }\n}];"
       },
       "id": "eb422a43-18d5-4671-9ff5-19ce804a0928",
       "name": "Code: Format Consolidated 2-Option Msg",
       "type": "n8n-nodes-base.code",
       "typeVersion": 2,
-      "position": [-288, 1440]
+      "position": [
+        -288,
+        1440
+      ]
     },
     {
       "parameters": {
         "conditions": {
-          "options": { "caseSensitive": true, "leftValue": "", "typeValidation": "strict", "version": 2 },
+          "options": {
+            "caseSensitive": true,
+            "leftValue": "",
+            "typeValidation": "strict",
+            "version": 2
+          },
           "conditions": [
             {
               "id": "cb02a-valid-phone",
               "leftValue": "={{ $json.is_valid_phone }}",
               "rightValue": true,
-              "operator": { "type": "boolean", "operation": "equals" }
+              "operator": {
+                "type": "boolean",
+                "operation": "equals"
+              }
             }
           ],
           "combinator": "and"
@@ -185,37 +269,53 @@
       "name": "IF: Valid Phone?",
       "type": "n8n-nodes-base.if",
       "typeVersion": 2.2,
-      "position": [-64, 1440]
+      "position": [
+        -64,
+        1440
+      ]
     },
     {
-      "parameters": { "amount": "={{ $json.delay_seconds }}" },
+      "parameters": {
+        "amount": "={{ $json.delay_seconds }}"
+      },
       "id": "8cb5afa5-20c8-4ffb-9290-c2d5a07c9094",
       "name": "Wait: 4-9s Anti-Ban Jitter",
       "type": "n8n-nodes-base.wait",
       "typeVersion": 1.1,
-      "position": [160, 1360],
+      "position": [
+        160,
+        1360
+      ],
       "webhookId": "f7dd9b1e-5be9-4956-a021-759c070e9b80"
     },
     {
       "parameters": {
         "method": "POST",
-        "url": "http://whatsapp-gateway:3000/api/messages/send",
+        "url": "http://whatsapp-gateway:3000/api/messages/send-template",
         "sendHeaders": true,
         "headerParameters": {
           "parameters": [
-            { "name": "X-API-Key", "value": "={{ $env.GATEWAY_API_KEY || '' }}" }
+            {
+              "name": "X-API-Key",
+              "value": "={{ $env.GATEWAY_API_KEY || '' }}"
+            }
           ]
         },
         "sendBody": true,
         "specifyBody": "json",
-        "jsonBody": "={{ JSON.stringify({ chatId: $json.chat_id, phone: $json.phone, text: $json.message_body }) }}",
-        "options": { "timeout": 15000 }
+        "jsonBody": "={{ JSON.stringify({ chatId: $json.chat_id, phone: $json.phone, templateName: $json.template_name, languageCode: $json.language_code, params: $json.template_params, buttons: $json.template_buttons, fallbackText: $json.message_body }) }}",
+        "options": {
+          "timeout": 15000
+        }
       },
       "id": "efaa9be0-23a3-4ef2-8c0d-1c2508e5b750",
       "name": "HTTP: Send WhatsApp Message",
       "type": "n8n-nodes-base.httpRequest",
       "typeVersion": 4.2,
-      "position": [384, 1360],
+      "position": [
+        384,
+        1360
+      ],
       "retryOnFail": true,
       "maxTries": 2,
       "waitBetweenTries": 3000,
@@ -224,13 +324,21 @@
     {
       "parameters": {
         "conditions": {
-          "options": { "caseSensitive": true, "leftValue": "", "typeValidation": "strict", "version": 2 },
+          "options": {
+            "caseSensitive": true,
+            "leftValue": "",
+            "typeValidation": "strict",
+            "version": 2
+          },
           "conditions": [
             {
               "id": "cb02a-sent-ok",
               "leftValue": "={{ Boolean($json.sent === true) }}",
               "rightValue": true,
-              "operator": { "type": "boolean", "operation": "equals" }
+              "operator": {
+                "type": "boolean",
+                "operation": "equals"
+              }
             }
           ],
           "combinator": "and"
@@ -241,22 +349,33 @@
       "name": "IF: Sent OK?",
       "type": "n8n-nodes-base.if",
       "typeVersion": 2.2,
-      "position": [592, 1360]
+      "position": [
+        592,
+        1360
+      ]
     },
     {
       "parameters": {
         "operation": "executeQuery",
-        "query": "WITH upd AS (\n  UPDATE cb_vendor_groups\n  SET\n    followup_stage = CASE WHEN $2 = 'DAY_5' THEN 'DAY_5_SENT' ELSE 'DAY_3_SENT' END,\n    day3_sent_at = CASE WHEN $2 = 'DAY_3' AND day3_sent_at IS NULL THEN NOW() ELSE day3_sent_at END,\n    day5_sent_at = CASE WHEN $2 = 'DAY_5' AND day5_sent_at IS NULL THEN NOW() ELSE day5_sent_at END,\n    last_wa_message_id = NULLIF($3, ''),\n    send_lock = 'IDLE',\n    send_locked_at = NULL,\n    updated_at = NOW()\n  WHERE id = $1::uuid\n  RETURNING id, tenant_id, whatsapp_no\n)\nINSERT INTO cb_message_logs (\n  tenant_id, group_id, direction, wa_message_id, whatsapp_no, stage, message_body, resolved_by\n)\nSELECT\n  upd.tenant_id, upd.id, 'OUTBOUND', NULLIF($3, ''), upd.whatsapp_no, $2, $4, 'SCHEDULER'\nFROM upd\nRETURNING group_id;",
+        "query": "WITH upd AS (\n  UPDATE cb_vendor_groups\n  SET\n    followup_stage = CASE WHEN $2 = 'DAY_5' THEN 'DAY_5_SENT' ELSE 'DAY_3_SENT' END,\n    day3_sent_at = CASE WHEN $2 = 'DAY_3' AND day3_sent_at IS NULL THEN NOW() ELSE day3_sent_at END,\n    day5_sent_at = CASE WHEN $2 = 'DAY_5' AND day5_sent_at IS NULL THEN NOW() ELSE day5_sent_at END,\n    last_wa_message_id = NULLIF($3, ''),\n    wa_delivery_status = 'SENT',\n    wa_delivery_error = NULL,\n    wa_status_updated_at = NOW(),\n    send_lock = 'IDLE',\n    send_locked_at = NULL,\n    updated_at = NOW()\n  WHERE id = $1::uuid\n  RETURNING id, tenant_id, whatsapp_no\n)\nINSERT INTO cb_message_logs (\n  tenant_id, group_id, direction, wa_message_id, whatsapp_no, stage, message_body, resolved_by,\n  template_name, language_code, delivery_status, status_updated_at\n)\nSELECT\n  upd.tenant_id, upd.id, 'OUTBOUND', NULLIF($3, ''), upd.whatsapp_no, $2, $4, 'SCHEDULER',\n  NULLIF($5, ''), NULLIF($6, ''), 'SENT', NOW()\nFROM upd\nRETURNING group_id;",
         "options": {
-          "queryReplacement": "={{ [$('Code: Format Consolidated 2-Option Msg').item.json.group_id, $('Code: Format Consolidated 2-Option Msg').item.json.target_stage, String($json.messageId || $json.id || ''), $('Code: Format Consolidated 2-Option Msg').item.json.message_body] }}"
+          "queryReplacement": "={{ [$('Code: Format Consolidated 2-Option Msg').item.json.group_id, $('Code: Format Consolidated 2-Option Msg').item.json.target_stage, String($json.messageId || $json.id || ''), $('Code: Format Consolidated 2-Option Msg').item.json.message_body, $('Code: Format Consolidated 2-Option Msg').item.json.template_name, $('Code: Format Consolidated 2-Option Msg').item.json.language_code] }}"
         }
       },
       "id": "91ad237b-8b7e-4f29-baa6-e47a3dd41432",
       "name": "Postgres: Update Stage & Log Sent",
       "type": "n8n-nodes-base.postgres",
       "typeVersion": 2.5,
-      "position": [832, 1280],
-      "credentials": { "postgres": { "id": "IB6g1iiCDs7UdgL4", "name": "Postgres account 2" } }
+      "position": [
+        832,
+        1280
+      ],
+      "credentials": {
+        "postgres": {
+          "id": "IB6g1iiCDs7UdgL4",
+          "name": "Postgres account 2"
+        }
+      }
     },
     {
       "parameters": {
@@ -270,8 +389,16 @@
       "name": "Postgres: Unlock & Log Error",
       "type": "n8n-nodes-base.postgres",
       "typeVersion": 2.5,
-      "position": [1088, 1456],
-      "credentials": { "postgres": { "id": "IB6g1iiCDs7UdgL4", "name": "Postgres account 2" } }
+      "position": [
+        1088,
+        1456
+      ],
+      "credentials": {
+        "postgres": {
+          "id": "IB6g1iiCDs7UdgL4",
+          "name": "Postgres account 2"
+        }
+      }
     },
     {
       "parameters": {
@@ -281,92 +408,284 @@
       "name": "Code: Summarize Trigger Results",
       "type": "n8n-nodes-base.code",
       "typeVersion": 2,
-      "position": [-288, 1216]
+      "position": [
+        -288,
+        1216
+      ]
     },
     {
       "parameters": {
         "respondWith": "json",
         "responseBody": "={{ $json }}",
-        "options": { "responseCode": 200 }
+        "options": {
+          "responseCode": 200
+        }
       },
       "id": "377cec6d-2fd6-4918-9e15-9d7221f1c0f4",
       "name": "Respond Trigger Complete",
       "type": "n8n-nodes-base.respondToWebhook",
       "typeVersion": 1.1,
-      "position": [-64, 1216]
+      "position": [
+        -64,
+        1216
+      ]
+    },
+    {
+      "parameters": {
+        "respondWith": "json",
+        "responseBody": "={{ { status: 'DATABASE_ERROR', error: 'database_error', message: $json.message || 'Failed to claim due followups' } }}",
+        "options": {
+          "responseCode": 500
+        }
+      },
+      "id": "cb02-respond-db-err",
+      "name": "Respond 500 DB Error",
+      "type": "n8n-nodes-base.respondToWebhook",
+      "typeVersion": 1.1,
+      "position": [
+        -832,
+        1600
+      ]
     }
   ],
   "pinData": {},
   "connections": {
     "Schedule: 9:30 AM IST": {
-      "main": [[{ "node": "Code: Normalize Trigger Params", "type": "main", "index": 0 }]]
+      "main": [
+        [
+          {
+            "node": "Code: Normalize Trigger Params",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
     },
     "Webhook: Demo / Manual Trigger": {
-      "main": [[{ "node": "Code: Normalize Trigger Params", "type": "main", "index": 0 }]]
+      "main": [
+        [
+          {
+            "node": "Code: Normalize Trigger Params",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
     },
     "Code: Normalize Trigger Params": {
-      "main": [[{ "node": "HTTP: Check Gateway Status", "type": "main", "index": 0 }]]
+      "main": [
+        [
+          {
+            "node": "HTTP: Check Gateway Status",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
     },
     "HTTP: Check Gateway Status": {
-      "main": [[{ "node": "IF: Gateway Connected?", "type": "main", "index": 0 }]]
+      "main": [
+        [
+          {
+            "node": "IF: Gateway Connected?",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
     },
     "IF: Gateway Connected?": {
       "main": [
-        [{ "node": "Postgres: Claim Due Followups", "type": "main", "index": 0 }],
-        [{ "node": "Respond 503 Gateway Offline", "type": "main", "index": 0 }]
+        [
+          {
+            "node": "Postgres: Claim Due Followups",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "Respond 503 Gateway Offline",
+            "type": "main",
+            "index": 0
+          }
+        ]
       ]
     },
     "Postgres: Claim Due Followups": {
-      "main": [[{ "node": "Code: Filter Claimed Vendors", "type": "main", "index": 0 }]]
+      "main": [
+        [
+          {
+            "node": "Code: Filter Claimed Vendors",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "Respond 500 DB Error",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
     },
     "Code: Filter Claimed Vendors": {
-      "main": [[{ "node": "IF: Any Claimed Vendors?", "type": "main", "index": 0 }]]
+      "main": [
+        [
+          {
+            "node": "IF: Any Claimed Vendors?",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
     },
     "IF: Any Claimed Vendors?": {
       "main": [
-        [{ "node": "SplitInBatches: 1 Vendor at a Time", "type": "main", "index": 0 }],
-        [{ "node": "Respond 200 Nothing Due", "type": "main", "index": 0 }]
+        [
+          {
+            "node": "SplitInBatches: 1 Vendor at a Time",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "Respond 200 Nothing Due",
+            "type": "main",
+            "index": 0
+          }
+        ]
       ]
     },
     "SplitInBatches: 1 Vendor at a Time": {
       "main": [
-        [{ "node": "Code: Summarize Trigger Results", "type": "main", "index": 0 }],
-        [{ "node": "Code: Format Consolidated 2-Option Msg", "type": "main", "index": 0 }]
+        [
+          {
+            "node": "Code: Summarize Trigger Results",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "Code: Format Consolidated 2-Option Msg",
+            "type": "main",
+            "index": 0
+          }
+        ]
       ]
     },
     "Code: Summarize Trigger Results": {
-      "main": [[{ "node": "Respond Trigger Complete", "type": "main", "index": 0 }]]
+      "main": [
+        [
+          {
+            "node": "Respond Trigger Complete",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
     },
     "Code: Format Consolidated 2-Option Msg": {
-      "main": [[{ "node": "IF: Valid Phone?", "type": "main", "index": 0 }]]
+      "main": [
+        [
+          {
+            "node": "IF: Valid Phone?",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
     },
     "IF: Valid Phone?": {
       "main": [
-        [{ "node": "Wait: 4-9s Anti-Ban Jitter", "type": "main", "index": 0 }],
-        [{ "node": "Postgres: Unlock & Log Error", "type": "main", "index": 0 }]
+        [
+          {
+            "node": "Wait: 4-9s Anti-Ban Jitter",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "Postgres: Unlock & Log Error",
+            "type": "main",
+            "index": 0
+          }
+        ]
       ]
     },
     "Wait: 4-9s Anti-Ban Jitter": {
-      "main": [[{ "node": "HTTP: Send WhatsApp Message", "type": "main", "index": 0 }]]
+      "main": [
+        [
+          {
+            "node": "HTTP: Send WhatsApp Message",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
     },
     "HTTP: Send WhatsApp Message": {
-      "main": [[{ "node": "IF: Sent OK?", "type": "main", "index": 0 }]]
+      "main": [
+        [
+          {
+            "node": "IF: Sent OK?",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
     },
     "IF: Sent OK?": {
       "main": [
-        [{ "node": "Postgres: Update Stage & Log Sent", "type": "main", "index": 0 }],
-        [{ "node": "Postgres: Unlock & Log Error", "type": "main", "index": 0 }]
+        [
+          {
+            "node": "Postgres: Update Stage & Log Sent",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "Postgres: Unlock & Log Error",
+            "type": "main",
+            "index": 0
+          }
+        ]
       ]
     },
     "Postgres: Update Stage & Log Sent": {
-      "main": [[{ "node": "SplitInBatches: 1 Vendor at a Time", "type": "main", "index": 0 }]]
+      "main": [
+        [
+          {
+            "node": "SplitInBatches: 1 Vendor at a Time",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
     },
     "Postgres: Unlock & Log Error": {
-      "main": [[{ "node": "SplitInBatches: 1 Vendor at a Time", "type": "main", "index": 0 }]]
+      "main": [
+        [
+          {
+            "node": "SplitInBatches: 1 Vendor at a Time",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
     }
   },
   "active": true,
-  "settings": { "executionOrder": "v1", "binaryMode": "separate", "availableInMCP": false },
+  "settings": {
+    "executionOrder": "v1",
+    "binaryMode": "separate",
+    "availableInMCP": false
+  },
   "id": "Z1vu6mh31C9fdxoA",
   "tags": []
 }

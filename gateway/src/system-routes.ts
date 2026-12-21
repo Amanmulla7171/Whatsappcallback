@@ -3,11 +3,22 @@ import type { GatewayConfig } from './types.ts';
 import type { WhatsAppSender } from './baileys-client.ts';
 import type { RecoveryJournal } from './journal.ts';
 import type { SettingsStore } from './settings-store.ts';
+import type { DatabasePool } from './db.ts';
+import type { JobManager } from './jobs.ts';
+import { runConcurrentDispatch, type SendTemplateExecutor } from './dispatcher.ts';
+import { replayPendingJournal } from './forwarder.ts';
 import { isApiKeyConfigured, isApiRequestAuthorized } from './auth.ts';
 import { logger } from './logger.ts';
 
 const MAX_UPLOAD_BYTES = 25 * 1024 * 1024;
 const PROXY_TIMEOUT_MS = 180000;
+
+async function readJsonBody(req: http.IncomingMessage): Promise<Record<string, unknown>> {
+  const buf = await readRawBodyBuffer(req, 5 * 1024 * 1024);
+  const raw = buf.toString('utf8').trim();
+  if (!raw) return {};
+  return JSON.parse(raw) as Record<string, unknown>;
+}
 
 export interface WebhookCheckResult {
   workflow: string;
@@ -108,6 +119,64 @@ async function checkN8nHealthz(n8nBase: string): Promise<{ healthy: boolean; sta
   }
 }
 
+async function checkCareHealth(careUrl: string): Promise<Record<string, unknown>> {
+  if (!careUrl) {
+    return { configured: false, healthy: false };
+  }
+  try {
+    const resp = await fetch(`${careUrl}/health`, {
+      method: 'GET',
+      signal: AbortSignal.timeout(4000),
+    });
+    const data = (await resp.json().catch(() => ({}))) as Record<string, unknown>;
+    return {
+      configured: true,
+      healthy: resp.ok && data.ok === true,
+      ...data,
+    };
+  } catch (err) {
+    return {
+      configured: true,
+      healthy: false,
+      error: err instanceof Error ? err.message : String(err),
+    };
+  }
+}
+
+async function proxyToCareEngine(
+  req: http.IncomingMessage,
+  res: http.ServerResponse,
+  config: GatewayConfig,
+  method: string,
+  targetPathWithQuery: string
+): Promise<void> {
+  const careBase = config.CARE_ENGINE_URL;
+  if (!careBase) {
+    sendJson(res, 503, { ok: false, error: 'CARE_ENGINE_URL is not configured on gateway.' });
+    return;
+  }
+  const targetUrl = `${careBase}${targetPathWithQuery}`;
+  try {
+    const hasBody = method === 'POST' || method === 'PATCH' || method === 'PUT';
+    const rawBuffer = hasBody ? await readRawBodyBuffer(req, 5 * 1024 * 1024) : Buffer.alloc(0);
+    const upstream = await fetch(targetUrl, {
+      method,
+      headers: hasBody ? { 'Content-Type': 'application/json' } : undefined,
+      ...(hasBody ? { body: new Uint8Array(rawBuffer.length ? rawBuffer : Buffer.from('{}')) } : {}),
+      signal: AbortSignal.timeout(30000),
+    });
+    const buf = Buffer.from(await upstream.arrayBuffer());
+    res.writeHead(upstream.status, {
+      'Content-Type': upstream.headers.get('content-type') || 'application/json; charset=utf-8',
+    });
+    res.end(buf);
+  } catch (err) {
+    const msg = err instanceof Error ? err.message : String(err);
+    logger.error('Proxy to care-engine failed', { targetUrl, error: msg });
+    sendJson(res, 502, { ok: false, error: `care-engine unavailable: ${msg}` });
+  }
+}
+
 async function proxyToN8n(
   req: http.IncomingMessage,
   res: http.ServerResponse,
@@ -163,7 +232,12 @@ export async function handleSystemRoutes(
   config: GatewayConfig,
   sender: WhatsAppSender,
   journal: RecoveryJournal,
-  settingsStore: SettingsStore
+  settingsStore: SettingsStore,
+  deps?: {
+    db?: DatabasePool;
+    jobManager?: JobManager;
+    sendTemplate?: SendTemplateExecutor;
+  }
 ): Promise<boolean> {
   if (!url.pathname.startsWith('/api/system/')) {
     return false;
@@ -174,18 +248,28 @@ export async function handleSystemRoutes(
     return true;
   }
 
+  const db = deps?.db;
+  const jobManager = deps?.jobManager;
+  const sendTemplate = deps?.sendTemplate;
+
   if (method === 'GET' && url.pathname === '/api/system/health') {
     const n8nBase = config.N8N_WEBHOOK_BASE;
-    const connected = config.WA_CLOUD_ENABLED
-      ? Boolean(config.WA_PHONE_NUMBER_ID && config.WA_ACCESS_TOKEN)
-      : sender.isConnected;
+    const connected =
+      config.PROVIDER_MODE === 'simulator'
+        ? true
+        : config.WA_CLOUD_ENABLED
+          ? Boolean(config.WA_PHONE_NUMBER_ID && config.WA_ACCESS_TOKEN)
+          : sender.isConnected;
 
-    const [healthz, ...webhooks] = await Promise.all([
+    const [healthz, dbConnected, careHealth, ...webhooks] = await Promise.all([
       checkN8nHealthz(n8nBase),
+      db ? db.ping() : Promise.resolve(false),
+      checkCareHealth(config.CARE_ENGINE_URL),
       checkWebhookRegistered(n8nBase, 'CB-01', '/webhook/cb-dispatch-upload'),
       checkWebhookRegistered(n8nBase, 'CB-02', '/webhook/cb-trigger-followup'),
       checkWebhookRegistered(n8nBase, 'CB-03', getCb03WebhookPath(config)),
       checkWebhookRegistered(n8nBase, 'CB-04', '/webhook/cb-daily-report'),
+      checkWebhookRegistered(n8nBase, 'CB-05', '/webhook/cb-client-settings'),
     ]);
 
     sendJson(res, 200, {
@@ -198,8 +282,17 @@ export async function handleSystemRoutes(
         apiKeyRequired: isApiKeyConfigured(config, settingsStore),
         activeApiKeysCount:
           settingsStore.getActiveKeyCount() + (config.GATEWAY_API_KEY.trim() ? 1 : 0),
-        pendingJournalRecords: journal.getPendingCount(),
+        pendingJournalRecords: journal.getPendingCount() + journal.getPendingStatusCount(),
         uptimeSeconds: Math.floor(process.uptime()),
+      },
+      database: {
+        configured: Boolean(db?.isConfigured()),
+        connected: dbConnected,
+      },
+      careEngine: careHealth,
+      journal: {
+        pendingReplies: journal.getPendingCount(),
+        pendingStatuses: journal.getPendingStatusCount(),
       },
       n8nBase,
       n8nHealthy: healthz.healthy,
@@ -207,6 +300,224 @@ export async function handleSystemRoutes(
       ...(healthz.error ? { n8nError: healthz.error } : {}),
       webhooks,
     });
+    return true;
+  }
+
+  // State & Language Callback Rules CRUD (cb_state_rules)
+  if (method === 'GET' && url.pathname === '/api/system/state-rules') {
+    if (!db?.isConfigured()) {
+      sendJson(res, 503, { ok: false, error: 'Database pool not configured on gateway.' });
+      return true;
+    }
+    try {
+      const tenantSlug = (url.searchParams.get('tenant_slug') || 'default-client').trim() || 'default-client';
+      const rules = await db.listStateRules(tenantSlug);
+      sendJson(res, 200, { ok: true, tenant_slug: tenantSlug, rules });
+    } catch (err) {
+      sendJson(res, 500, { ok: false, error: err instanceof Error ? err.message : String(err) });
+    }
+    return true;
+  }
+
+  if (method === 'POST' && url.pathname === '/api/system/state-rules') {
+    if (!db?.isConfigured()) {
+      sendJson(res, 503, { ok: false, error: 'Database pool not configured on gateway.' });
+      return true;
+    }
+    try {
+      const body = await readJsonBody(req);
+      const tenantSlug = String(body.tenant_slug || 'default-client').trim() || 'default-client';
+      const stateName = String(body.state_name || '').trim();
+      const languageCode = String(body.language_code || 'en').trim() || 'en';
+      const day3Tpl = String(body.day3_template_name || 'cb_delivery_confirm_v1').trim() || 'cb_delivery_confirm_v1';
+      const day5Tpl = String(body.day5_template_name || day3Tpl).trim() || day3Tpl;
+      if (!stateName) {
+        sendJson(res, 400, { ok: false, error: 'state_name is required.' });
+        return true;
+      }
+      const parseOptInt = (v: unknown): number | null => {
+        if (v === null || v === undefined || v === '') return null;
+        const n = Number(v);
+        return Number.isFinite(n) ? Math.trunc(n) : null;
+      };
+      const rule = await db.upsertStateRule(tenantSlug, {
+        state_name: stateName,
+        language_code: languageCode,
+        day3_template_name: day3Tpl,
+        day5_template_name: day5Tpl,
+        day3_wait_days: parseOptInt(body.day3_wait_days),
+        day5_wait_days: parseOptInt(body.day5_wait_days),
+        send_start_hour: parseOptInt(body.send_start_hour),
+        send_end_hour: parseOptInt(body.send_end_hour),
+        is_active: body.is_active !== false,
+      });
+      if (!rule) {
+        sendJson(res, 404, { ok: false, error: `Tenant not found: ${tenantSlug}` });
+        return true;
+      }
+      sendJson(res, 200, { ok: true, rule });
+    } catch (err) {
+      sendJson(res, 400, { ok: false, error: err instanceof Error ? err.message : String(err) });
+    }
+    return true;
+  }
+
+  const stateRuleDeleteMatch = url.pathname.match(/^\/api\/system\/state-rules\/([^/]+)$/);
+  if (method === 'DELETE' && stateRuleDeleteMatch) {
+    if (!db?.isConfigured()) {
+      sendJson(res, 503, { ok: false, error: 'Database pool not configured on gateway.' });
+      return true;
+    }
+    try {
+      const ruleId = decodeURIComponent(stateRuleDeleteMatch[1] || '');
+      const tenantSlug = (url.searchParams.get('tenant_slug') || 'default-client').trim() || 'default-client';
+      const deleted = await db.deleteStateRule(tenantSlug, ruleId);
+      sendJson(res, deleted ? 200 : 404, { ok: deleted, id: ruleId });
+    } catch (err) {
+      sendJson(res, 400, { ok: false, error: err instanceof Error ? err.message : String(err) });
+    }
+    return true;
+  }
+
+  // Recovery Journal inspection & manual replay
+  if (method === 'GET' && url.pathname === '/api/system/journal') {
+    const records = await journal.readPendingRecords();
+    sendJson(res, 200, {
+      ok: true,
+      pendingReplies: journal.getPendingCount(),
+      pendingStatuses: journal.getPendingStatusCount(),
+      recentReplies: records.slice(0, 20).map(r => ({
+        messageId: r.event.messageId,
+        from: r.event.from,
+        failedAt: r.failedAt,
+        retryAttempts: r.retryAttempts,
+        lastError: r.lastError,
+      })),
+    });
+    return true;
+  }
+
+  if (method === 'POST' && url.pathname === '/api/system/journal/replay') {
+    const result = await replayPendingJournal(config, journal);
+    sendJson(res, 200, {
+      ok: true,
+      ...result,
+      pendingReplies: journal.getPendingCount(),
+      pendingStatuses: journal.getPendingStatusCount(),
+    });
+    return true;
+  }
+
+  // High-throughput Concurrent Batch Dispatcher (sync or async background job)
+  if (method === 'POST' && url.pathname === '/api/system/dispatch/run') {
+    if (!db?.isConfigured() || !sendTemplate) {
+      sendJson(res, 503, {
+        ok: false,
+        error: 'Concurrent dispatcher requires POSTGRES_HOST / DATABASE_URL on gateway.',
+      });
+      return true;
+    }
+
+    const connected =
+      config.PROVIDER_MODE === 'simulator'
+        ? true
+        : config.WA_CLOUD_ENABLED
+          ? Boolean(config.WA_PHONE_NUMBER_ID && config.WA_ACCESS_TOKEN)
+          : sender.isConnected;
+    if (!connected) {
+      sendJson(res, 503, { ok: false, status: 'ABORTED', reason: 'GATEWAY_NOT_CONNECTED' });
+      return true;
+    }
+
+    try {
+      const body = await readJsonBody(req);
+      const opts = {
+        tenantSlug: String(body.tenant_slug || 'default-client').trim() || 'default-client',
+        forceGroupId: body.force_group_id ? String(body.force_group_id).trim() : null,
+        batchLimit: Number(body.batch_limit) || 100,
+        autoDrain: body.auto_drain !== false,
+        maxTotal: Number(body.max_total) || 5000,
+        customTemplate: typeof body.custom_template === 'string' ? body.custom_template : null,
+        concurrency: Number(body.concurrency) || config.CONCURRENT_SEND_CONCURRENCY,
+        ratePerSec: Number(body.rate_per_sec) || config.CONCURRENT_SEND_RATE_PER_SEC,
+      };
+
+      if (body.async === true && jobManager) {
+        const job = jobManager.startJob(
+          'dispatch',
+          { claimedTotal: 0, processedCount: 0, sentCount: 0, failedCount: 0, batchesCompleted: 0 },
+          ctx =>
+            runConcurrentDispatch(config, db, sendTemplate, {
+              ...opts,
+              onProgress: p => ctx.updateProgress(p),
+            })
+        );
+        sendJson(res, 202, { ok: true, async: true, jobId: job.id, job });
+        return true;
+      }
+
+      const summary = await runConcurrentDispatch(config, db, sendTemplate, opts);
+      sendJson(res, 200, { ok: true, ...summary });
+    } catch (err) {
+      sendJson(res, 500, { ok: false, error: err instanceof Error ? err.message : String(err) });
+    }
+    return true;
+  }
+
+  // Async Background Filtered Excel Export Job (up to 50,000 rows)
+  if (method === 'POST' && url.pathname === '/api/system/report/export-job') {
+    if (!db?.isConfigured() || !jobManager) {
+      sendJson(res, 503, { ok: false, error: 'Background export requires PostgreSQL pool on gateway.' });
+      return true;
+    }
+    try {
+      const body = await readJsonBody(req);
+      const exportParams = {
+        tenantSlug: String(body.tenant_slug || 'default-client').trim() || 'default-client',
+        daysBack: Math.min(Math.max(Number(body.days_back) || 60, 1), 365),
+        statusFilter: String(body.status_filter ?? body.status ?? 'ALL').trim().toUpperCase() || 'ALL',
+        stateFilter: String(body.state_filter ?? body.state ?? 'ALL').trim() || 'ALL',
+        cityFilter: String(body.city_filter ?? body.city ?? 'ALL').trim() || 'ALL',
+        courierFilter: String(body.courier_filter ?? body.courier ?? 'ALL').trim() || 'ALL',
+        stageFilter: String(body.stage_filter ?? body.stage ?? 'ALL').trim().toUpperCase() || 'ALL',
+        waStatusFilter: String(body.wa_status_filter ?? body.wa_status ?? 'ALL').trim().toUpperCase() || 'ALL',
+        dateFrom: /^\d{4}-\d{2}-\d{2}$/.test(String(body.date_from || '').trim()) ? String(body.date_from).trim() : null,
+        dateTo: /^\d{4}-\d{2}-\d{2}$/.test(String(body.date_to || '').trim()) ? String(body.date_to).trim() : null,
+        search: String(body.search || '').trim(),
+        exportLimit: Math.min(Math.max(Number(body.export_limit) || 50000, 1), 50000),
+      };
+
+      const job = jobManager.startJob('export', { stage: 'querying_postgres' }, async ctx => {
+        const data = await db.fetchFilteredExportRows(exportParams);
+        ctx.updateProgress({
+          stage: 'ready',
+          vendorsCount: data.summaryVendors.length,
+          itemsCount: data.excelRows.length,
+        });
+        return data;
+      });
+
+      sendJson(res, 202, { ok: true, async: true, jobId: job.id, job });
+    } catch (err) {
+      sendJson(res, 400, { ok: false, error: err instanceof Error ? err.message : String(err) });
+    }
+    return true;
+  }
+
+  if (method === 'GET' && url.pathname === '/api/system/jobs') {
+    sendJson(res, 200, { ok: true, jobs: jobManager ? jobManager.listJobs() : [] });
+    return true;
+  }
+
+  const jobMatch = url.pathname.match(/^\/api\/system\/jobs\/([^/]+)$/);
+  if (method === 'GET' && jobMatch) {
+    const id = decodeURIComponent(jobMatch[1] || '');
+    const job = jobManager ? jobManager.getJob(id) : null;
+    if (!job) {
+      sendJson(res, 404, { ok: false, error: 'Job not found' });
+      return true;
+    }
+    sendJson(res, 200, { ok: true, job });
     return true;
   }
 
@@ -222,6 +533,29 @@ export async function handleSystemRoutes(
 
   if (method === 'POST' && url.pathname === '/api/system/report/daily') {
     await proxyToN8n(req, res, config, '/webhook/cb-daily-report', false);
+    return true;
+  }
+
+  if (method === 'POST' && url.pathname === '/api/system/settings') {
+    await proxyToN8n(req, res, config, '/webhook/cb-client-settings', false);
+    return true;
+  }
+
+  // Customer Care (Module 2), Calling Agent (Module 1B) & Zero-Order Analytics -> Python FastAPI care-engine
+  if (url.pathname.startsWith('/api/system/care/') || url.pathname === '/api/system/care/tickets') {
+    const suffix = url.pathname.replace(/^\/api\/system\/care/, '/api/care');
+    await proxyToCareEngine(req, res, config, method, `${suffix}${url.search}`);
+    return true;
+  }
+
+  if (url.pathname.startsWith('/api/system/calling/') || url.pathname === '/api/system/calling/logs') {
+    const suffix = url.pathname.replace(/^\/api\/system\/calling/, '/api/calling');
+    await proxyToCareEngine(req, res, config, method, `${suffix}${url.search}`);
+    return true;
+  }
+
+  if (method === 'GET' && url.pathname === '/api/system/analytics/zero-orders') {
+    await proxyToCareEngine(req, res, config, 'GET', `/api/analytics/zero-orders${url.search}`);
     return true;
   }
 
