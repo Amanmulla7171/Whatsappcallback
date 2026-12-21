@@ -86,7 +86,7 @@ services:
     networks:
       - cb_automation_net
     ports:
-      - "${GATEWAY_PORT:-3002}:3000"
+      - "${GATEWAY_PORT:-13002}:3000"
     healthcheck:
       test: ["CMD", "node", "-e", "fetch('http://127.0.0.1:3000/health/live').then(r => process.exit(r.ok ? 0 : 1)).catch(() => process.exit(1))"]
       interval: 30s
@@ -156,7 +156,7 @@ services:
       - EXECUTIONS_DATA_PRUNE=true
       - EXECUTIONS_DATA_MAX_AGE=48
       - EXECUTIONS_DATA_PRUNE_MAX_COUNT=5000
-      - WEBHOOK_URL=${N8N_PUBLIC_URL:-http://localhost:5678}
+      - WEBHOOK_URL=${N8N_PUBLIC_URL:-http://localhost:15678}
       - GATEWAY_API_KEY=${GATEWAY_API_KEY:-}
       - SUPPORT_ALERT_TEMPLATE_NAME=${SUPPORT_ALERT_TEMPLATE_NAME:-}
       - DB_TYPE=postgresdb
@@ -178,7 +178,7 @@ services:
     networks:
       - cb_automation_net
     ports:
-      - "${N8N_PORT:-5678}:5678"
+      - "${N8N_PORT:-15678}:5678"
     depends_on:
       postgres:
         condition: service_healthy
@@ -196,8 +196,8 @@ services:
     environment:
       - PORTAL_DOMAIN=${PORTAL_DOMAIN:-localhost}
     ports:
-      - "80:80"
-      - "443:443"
+      - "${CADDY_HTTP_PORT:-18080}:80"
+      - "${CADDY_HTTPS_PORT:-18443}:443"
     volumes:
       - ./Caddyfile:/etc/caddy/Caddyfile:ro
       - cb_caddy_data:/data

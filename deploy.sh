@@ -31,7 +31,7 @@ if [ ! -f .env ]; then
 
     PUBLIC_IP=$(curl -s -m 5 https://api.ipify.org || curl -s -m 5 https://ifconfig.me || echo "localhost")
     if [ "$PUBLIC_IP" != "localhost" ]; then
-        sed -i "s|N8N_PUBLIC_URL=http://localhost:5678|N8N_PUBLIC_URL=http://${PUBLIC_IP}:5678|g" .env
+        sed -i "s|N8N_PUBLIC_URL=http://localhost:15678|N8N_PUBLIC_URL=http://${PUBLIC_IP}:15678|g" .env
     fi
 fi
 
@@ -61,7 +61,7 @@ fi
 echo "Verifying local gateway health..."
 GATEWAY_OK=0
 for i in $(seq 1 25); do
-    if curl -fsS "http://127.0.0.1:${GATEWAY_PORT:-3002}/health/live" >/dev/null 2>&1; then
+    if curl -fsS "http://127.0.0.1:${GATEWAY_PORT:-13002}/health/live" >/dev/null 2>&1; then
         echo "Gateway health check passed."
         GATEWAY_OK=1
         break
@@ -69,7 +69,7 @@ for i in $(seq 1 25); do
     sleep 2
 done
 if [ "$GATEWAY_OK" -ne 1 ]; then
-    echo "ERROR: Gateway failed health check on port ${GATEWAY_PORT:-3002}." >&2
+    echo "ERROR: Gateway failed health check on port ${GATEWAY_PORT:-13002}." >&2
     exit 1
 fi
 
@@ -79,10 +79,10 @@ echo ""
 echo "========================================================"
 echo "  VPS DEPLOYMENT COMPLETE"
 echo "========================================================"
-echo "1. Password-Protected Dashboard : http://${SERVER_IP}:${GATEWAY_PORT:-3002}"
+echo "1. Password-Protected Dashboard : http://${SERVER_IP}:${GATEWAY_PORT:-13002}"
 echo "   Login Password               : (set in .env DASHBOARD_PASSWORD)"
 echo ""
-echo "2. n8n Workflow Engine          : http://${SERVER_IP}:${N8N_PORT:-5678}"
+echo "2. n8n Workflow Engine          : http://${SERVER_IP}:${N8N_PORT:-15678}"
 echo "   Workflows in ./workflows/    : CB-00 .. CB-06"
 echo ""
 echo "3. Customer Care & Dograh Engine: Internal http://care-engine:8000 (proxied via Gateway)"
