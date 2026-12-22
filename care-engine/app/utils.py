@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import re
 from datetime import datetime, timedelta, timezone
 from typing import Any
 
@@ -32,3 +33,30 @@ def care_window_status(last_inbound_wa_at: Any) -> tuple[bool, str | None, float
     expires = dt + timedelta(hours=24)
     remaining_hrs = (expires - datetime.now(timezone.utc)).total_seconds() / 3600.0
     return (remaining_hrs > 0, expires.isoformat(), round(max(0.0, remaining_hrs), 1))
+
+
+def match_best_faq(message_text: str, faqs: list[dict[str, Any]]) -> dict[str, Any] | None:
+    low = (message_text or "").lower().strip()
+    tokens = {t for t in re.findall(r"[a-z0-9\u0900-\u097f\u0a80-\u0aff]{2,}", low)}
+    if not tokens:
+        return None
+    best_faq = None
+    best_score = 0
+    for faq in faqs:
+        score = 0
+        for kw in faq.get("keywords") or []:
+            kw_low = str(kw or "").strip().lower()
+            if kw_low and kw_low in low:
+                score += 4
+        q_tokens = {
+            t
+            for t in re.findall(
+                r"[a-z0-9\u0900-\u097f\u0a80-\u0aff]{3,}",
+                str(faq.get("question") or "").lower(),
+            )
+        }
+        score += len(tokens & q_tokens) * 2
+        if score > best_score:
+            best_score = score
+            best_faq = faq
+    return best_faq if best_score >= 4 else None

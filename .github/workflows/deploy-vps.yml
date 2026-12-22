@@ -33,11 +33,16 @@ jobs:
       - name: Verify client-ui JS syntax & DOM IDs
         run: |
           node --check client-ui/app.js
+          node --check client-ui/xlsx-export.js
           node << 'EOF'
           const fs = require('node:fs');
           const html = fs.readFileSync('client-ui/index.html', 'utf8');
+          const cbHtml = fs.readFileSync('client-ui/callback.html', 'utf8');
           const js = fs.readFileSync('client-ui/app.js', 'utf8');
-          const ids = new Set([...html.matchAll(/id="([^"]+)"/g)].map(m => m[1]));
+          const ids = new Set([
+            ...[...html.matchAll(/id="([^"]+)"/g)].map(m => m[1]),
+            ...[...cbHtml.matchAll(/id="([^"]+)"/g)].map(m => m[1]),
+          ]);
           const used = [...js.matchAll(/getElementById\('([^']+)'\)/g)].map(m => m[1]);
           const missing = [...new Set(used.filter(u => !ids.has(u)))];
           if (missing.length) {

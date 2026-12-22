@@ -123,11 +123,13 @@ export function renderLoginPage(isError = false): string {
     <div class="mark">CB</div>
     <h1>CB Ops &mdash; Dispatch Confirmation Portal</h1>
     <p>Sign in to manage Callback Service, Calling Agent QA, Customer Care &amp; WhatsApp channels</p>
-    ${isError ? '<div class="err">Invalid dashboard password. Please try again.</div>' : ''}
+    ${isError ? '<div class="err">Invalid login ID or password. Please try again.</div>' : ''}
     <form method="POST" action="/login">
-      <label for="password">Dashboard Password</label>
-      <input id="password" type="password" name="password" placeholder="Enter password" autofocus required />
-      <button type="submit">Unlock Operations Portal</button>
+      <label for="username">Login ID / Username <span style="font-weight:400;opacity:0.8;">(leave blank for Admin password)</span></label>
+      <input id="username" type="text" name="username" placeholder="e.g. callback_admin" autocomplete="username" autofocus />
+      <label for="password">Password</label>
+      <input id="password" type="password" name="password" placeholder="Enter password" autocomplete="current-password" required />
+      <button type="submit">Sign In to Portal</button>
     </form>
   </div>
 </body>

@@ -32,6 +32,8 @@
     courierFilter: 'ALL',
     stageFilter: 'ALL',
     waStatusFilter: 'ALL',
+    dispatchCallFilter: 'ALL',
+    escalationCallFilter: 'ALL',
     dateFrom: '',
     dateTo: '',
     searchQuery: '',
@@ -44,7 +46,9 @@
     lastReportData: null,
     stateRules: [],
     callQaMap: {},
-    activeCallGroupId: null
+    activeCallGroupId: null,
+    activeDrawerGroupId: null,
+    currentUser: null
   };
 
   function isServedFromHttp() {
@@ -170,10 +174,32 @@
   async function checkSessionGateStatus() {
     if (!isServedFromHttp()) return;
     try {
-      const res = await fetch(`${state.config.gatewayUrl}/api/auth/session`, { credentials: 'same-origin' });
+      const res = await fetch(`${state.config.gatewayUrl}/api/auth/me`, { credentials: 'same-origin' });
       const data = await res.json();
       if (res.ok && data.passwordRequired) {
         document.getElementById('portalLogoutForm')?.classList.remove('hidden');
+      }
+      if (res.ok && data.user) {
+        state.currentUser = data.user;
+        const bar = document.getElementById('userIdentityBar');
+        const nameEl = document.getElementById('userDisplayName');
+        const roleEl = document.getElementById('userRoleBadge');
+        const scopeEl = document.getElementById('userStateScopeBadge');
+        if (bar) bar.classList.remove('hidden');
+        if (nameEl) nameEl.textContent = data.user.fullName || data.user.username || 'User';
+        if (roleEl) roleEl.textContent = data.user.role || 'OPERATOR';
+        const states = Array.isArray(data.user.allowedStates) ? data.user.allowedStates : [];
+        if (scopeEl) scopeEl.textContent = states.length ? `• ${states.join(', ')}` : '• ALL States';
+        if (data.user.role === 'SUPER_ADMIN') {
+          document.getElementById('superAdminLinksWrap')?.classList.remove('hidden');
+          if (typeof loadUsers === 'function') loadUsers();
+        } else {
+          document.getElementById('teamUsersCard')?.classList.add('hidden');
+        }
+        if (data.user.role === 'CALLBACK_OPERATOR') {
+          document.getElementById('saveSettingsBtn')?.classList.add('hidden');
+          document.getElementById('srSaveBtn')?.classList.add('hidden');
+        }
       }
     } catch {
       // Ignore if running standalone against older gateway
@@ -213,6 +239,8 @@
       courier_filter: state.courierFilter,
       stage_filter: state.stageFilter,
       wa_status_filter: state.waStatusFilter,
+      dispatch_call_filter: state.dispatchCallFilter,
+      escalation_call_filter: state.escalationCallFilter,
       date_from: state.dateFrom || null,
       date_to: state.dateTo || null,
       search: state.searchQuery
@@ -366,17 +394,20 @@
         : waDeliv === 'FAILED' ? 'wa-failed'
         : 'wa-pending';
       const locLine = [v.city, v.state].filter(Boolean).join(', ') || '-';
+      const d0 = String(v.dispatch_call_status || 'PENDING').toUpperCase();
+      const escCall = String(v.escalation_call_status || 'NONE').toUpperCase();
+      const callLine = `<div class="muted" style="font-size:11px;">D0 Call: <strong>${esc(d0)}</strong>${escCall !== 'NONE' ? ' • Esc: <strong>' + esc(escCall) + '</strong>' : ''}</div>`;
       const actionBtn = canTrigger
         ? `<button class="btn btn-primary btn-sm trigger-one-btn" data-gid="${esc(v.group_id)}" data-name="${esc(v.enterprise_name)}">Send Follow-Up</button>`
-        : '<span class="muted">-</span>';
-      return `<tr>
+        : `<button class="btn btn-ghost btn-sm inspect-one-btn" data-gid="${esc(v.group_id)}">Inspect</button>`;
+      return `<tr class="clickable-row" data-gid="${esc(v.group_id || '')}">
         <td>${esc(v.billing_date || '-')}</td>
         <td><strong>${esc(v.enterprise_name || '-')}</strong><div class="muted">${esc(v.rmf_code || '')}</div></td>
         <td>${esc(locLine)}</td>
         <td>${esc(v.whatsapp_no ? '+' + v.whatsapp_no : 'Missing')}</td>
         <td><div>${esc(v.dispatch_nos || '-')}</div><div class="muted">${esc(v.invoice_nos || '')}</div></td>
         <td>${esc(v.item_count || 1)} orders<div class="muted">₹${Number(v.total_amount || 0).toFixed(2)}</div></td>
-        <td><div>${esc(v.followup_stage || 'UPLOADED')}</div><span class="wa-badge ${waClass}" title="${esc(v.wa_delivery_error || '')}">${esc(waDeliv)}</span></td>
+        <td><div>${esc(v.followup_stage || 'UPLOADED')}</div><span class="wa-badge ${waClass}" title="${esc(v.wa_delivery_error || '')}">${esc(waDeliv)}</span>${callLine}</td>
         <td class="muted">${esc(notes)}${quotedHtml}</td>
         <td>${statusBadge(v.status)}</td>
         <td>${actionBtn}</td>
@@ -384,7 +415,21 @@
     }).join('');
 
     tbody.querySelectorAll('.trigger-one-btn').forEach(btn => {
-      btn.addEventListener('click', () => triggerSingleFollowUp(btn.dataset.gid, btn.dataset.name, btn));
+      btn.addEventListener('click', e => {
+        e.stopPropagation();
+        triggerSingleFollowUp(btn.dataset.gid, btn.dataset.name, btn);
+      });
+    });
+    tbody.querySelectorAll('.inspect-one-btn').forEach(btn => {
+      btn.addEventListener('click', e => {
+        e.stopPropagation();
+        if (btn.dataset.gid) openVendorDrawer(btn.dataset.gid);
+      });
+    });
+    tbody.querySelectorAll('tr.clickable-row').forEach(tr => {
+      tr.addEventListener('click', () => {
+        if (tr.dataset.gid) openVendorDrawer(tr.dataset.gid);
+      });
     });
   }
 
@@ -394,7 +439,7 @@
     btn.disabled = true;
     btn.textContent = 'Sending...';
     try {
-      const custTpl = document.getElementById('custTemplate').value.trim();
+      const custTpl = (document.getElementById('custTemplate')?.value || '').trim();
       const resp = await postEndpoint('followup', {
         tenant_slug: state.config.tenantSlug,
         force_group_id: groupId,
@@ -447,14 +492,14 @@
     }
   }
 
-  document.getElementById('runDueBatchBtn').addEventListener('click', async () => {
+  document.getElementById('runDueBatchBtn')?.addEventListener('click', async () => {
     if (!confirm('Trigger follow-up dispatch for all currently due Day +3 / Day +5 vendors?')) return;
     const btn = document.getElementById('runDueBatchBtn');
     const orig = btn.textContent;
     btn.disabled = true;
     btn.textContent = 'Running...';
     try {
-      const custTpl = document.getElementById('custTemplate').value.trim();
+      const custTpl = (document.getElementById('custTemplate')?.value || '').trim();
       const dbReady = await isGatewayDbReady();
       if (dbReady) {
         const res = await fetch(`${state.config.gatewayUrl}/api/system/dispatch/run`, {
@@ -502,7 +547,10 @@
 
   // ---------- Excel (.xlsx) & CSV Export (Multi-Filtered) ----------
   function csvEscape(v) {
-    const s = String(v === null || v === undefined ? '' : v);
+    let s = String(v === null || v === undefined ? '' : v);
+    if (/^[=+\-@\t\r]/.test(s) && typeof v !== 'number') {
+      s = `'${s}`;
+    }
     return /[",\r\n]/.test(s) ? `"${s.replace(/"/g, '""')}"` : s;
   }
 
@@ -578,7 +626,7 @@
       const summaryHeaders = [
         'Billing Date', 'RMF Code', 'Franchisee / Vendor', 'State', 'Location / City',
         'Distributor', 'WhatsApp No', 'Dispatch Docs', 'Invoices', 'Courier',
-        'Orders', 'Total Amount', 'Stage', 'WA Delivery', 'Live Status', 'Quoted Reply', 'Follow-Up 1', 'Follow-Up 2'
+        'Orders', 'Total Amount', 'Stage', 'WA Delivery', 'Day 0 Call', 'Escalation Call', 'Live Status', 'Quoted Reply', 'Follow-Up 1', 'Follow-Up 2'
       ];
       const summaryRows = summaryVendors.map(v => [
         v.billing_date || '',
@@ -595,6 +643,8 @@
         Number(v.total_amount || 0),
         v.followup_stage || 'UPLOADED',
         v.wa_delivery_status || 'PENDING',
+        v.dispatch_call_status || 'PENDING',
+        v.escalation_call_status || 'NONE',
         v.status || 'PENDING',
         v.quoted_status_note || '',
         v.followup1_text || '',
@@ -680,10 +730,10 @@
     }
   }
 
-  document.getElementById('exportXlsxTopBtn').addEventListener('click', downloadExcelWorkbook);
-  document.getElementById('repDownloadXlsxBtn').addEventListener('click', downloadExcelWorkbook);
-  document.getElementById('exportCsvTopBtn').addEventListener('click', downloadExcelCsv);
-  document.getElementById('repDownloadCsvBtn').addEventListener('click', downloadExcelCsv);
+  document.getElementById('exportXlsxTopBtn')?.addEventListener('click', downloadExcelWorkbook);
+  document.getElementById('repDownloadXlsxBtn')?.addEventListener('click', downloadExcelWorkbook);
+  document.getElementById('exportCsvTopBtn')?.addEventListener('click', downloadExcelCsv);
+  document.getElementById('repDownloadCsvBtn')?.addEventListener('click', downloadExcelCsv);
 
   // ---------- Upload Excel (CB-01) ----------
   const dropzone = document.getElementById('dropzone');
@@ -691,26 +741,31 @@
 
   function setSelectedFile(f) {
     state.selectedFile = f;
-    document.getElementById('dropzoneTitle').textContent = f ? f.name : 'Drop Excel file here or click to browse';
-    document.getElementById('dropzoneHint').textContent = f ? `${(f.size / 1024).toFixed(1)} KB ready to upload` : 'Expected field: file • Max 25 MB';
+    const dt = document.getElementById('dropzoneTitle');
+    const dh = document.getElementById('dropzoneHint');
+    if (dt) dt.textContent = f ? f.name : 'Drop Excel file here or click to browse';
+    if (dh) dh.textContent = f ? `${(f.size / 1024).toFixed(1)} KB ready to upload` : 'Expected field: file • Max 25 MB';
   }
 
-  fileInput.addEventListener('change', () => setSelectedFile(fileInput.files[0] || null));
-  dropzone.addEventListener('dragover', e => { e.preventDefault(); dropzone.classList.add('dragover'); });
-  dropzone.addEventListener('dragleave', () => dropzone.classList.remove('dragover'));
-  dropzone.addEventListener('drop', e => {
+  fileInput?.addEventListener('change', () => setSelectedFile(fileInput.files[0] || null));
+  dropzone?.addEventListener('dragover', e => { e.preventDefault(); dropzone.classList.add('dragover'); });
+  dropzone?.addEventListener('dragleave', () => dropzone.classList.remove('dragover'));
+  dropzone?.addEventListener('drop', e => {
     e.preventDefault();
     dropzone.classList.remove('dragover');
     if (e.dataTransfer.files?.[0]) setSelectedFile(e.dataTransfer.files[0]);
   });
 
-  document.getElementById('uploadSubmitBtn').addEventListener('click', async () => {
+  document.getElementById('uploadSubmitBtn')?.addEventListener('click', async () => {
     if (!state.selectedFile) {
       showToast('Please choose an Excel/CSV file first.', 'err');
       return;
     }
     const fd = new FormData();
-    fd.append('tenant_slug', document.getElementById('uploadTenantInput').value.trim() || state.config.tenantSlug);
+    fd.append('tenant_slug', document.getElementById('uploadTenantInput')?.value.trim() || state.config.tenantSlug);
+    if (document.getElementById('uploadAutoDispatchCall')?.checked) {
+      fd.append('auto_call_on_dispatch', 'true');
+    }
     fd.append('file', state.selectedFile);
 
     const btn = document.getElementById('uploadSubmitBtn');
@@ -795,7 +850,10 @@
 
   // ---------- Customizations & Template Preview ----------
   function renderTemplatePreview() {
-    const raw = document.getElementById('custTemplate').value.trim() || DEFAULT_TEMPLATE;
+    const prevEl = document.getElementById('custTemplatePreview');
+    const taEl = document.getElementById('custTemplate');
+    if (!prevEl || !taEl) return;
+    const raw = taEl.value.trim() || DEFAULT_TEMPLATE;
     const sampleVars = {
       stage_label: '1st Follow-Up (Day +3)',
       enterprise_name: 'Sunrise Realty Hub',
@@ -811,13 +869,14 @@
     const rendered = raw.replace(/\{\{\s*([a-zA-Z0-9_]+)\s*\}?\}/g, (_, k) =>
       sampleVars[k] !== undefined ? sampleVars[k] : `{{${k}}}`
     );
-    document.getElementById('custTemplatePreview').textContent = rendered;
+    prevEl.textContent = rendered;
   }
 
-  document.getElementById('custTemplate').addEventListener('input', renderTemplatePreview);
+  document.getElementById('custTemplate')?.addEventListener('input', renderTemplatePreview);
   document.querySelectorAll('#templateTokens .token-chip').forEach(chip => {
     chip.addEventListener('click', () => {
       const ta = document.getElementById('custTemplate');
+      if (!ta) return;
       const start = ta.selectionStart || ta.value.length;
       const tok = chip.dataset.token;
       ta.value = ta.value.slice(0, start) + tok + ta.value.slice(start);
@@ -826,45 +885,47 @@
     });
   });
 
-  document.getElementById('resetTemplateBtn').addEventListener('click', () => {
-    document.getElementById('custTemplate').value = DEFAULT_TEMPLATE;
+  document.getElementById('resetTemplateBtn')?.addEventListener('click', () => {
+    const ta = document.getElementById('custTemplate');
+    if (ta) ta.value = DEFAULT_TEMPLATE;
     renderTemplatePreview();
   });
 
   function applySettingsToUi(s) {
     if (!s) return;
-    if (s.support_whatsapp_no) document.getElementById('custSupportWa').value = s.support_whatsapp_no;
+    const setVal = (id, v) => { const el = document.getElementById(id); if (el && v !== undefined && v !== null) el.value = v; };
+    const setChk = (id, v) => { const el = document.getElementById(id); if (el && v !== undefined) el.checked = Boolean(v); };
+
+    if (s.support_whatsapp_no) setVal('custSupportWa', s.support_whatsapp_no);
     if (s.report_email_to) {
-      document.getElementById('custReportEmail').value = s.report_email_to;
-      document.getElementById('repEmailTo').value = s.report_email_to;
+      setVal('custReportEmail', s.report_email_to);
+      setVal('repEmailTo', s.report_email_to);
     }
-    if (s.exclude_by_hand !== undefined) document.getElementById('custExcludeByHand').checked = Boolean(s.exclude_by_hand);
+    setChk('custExcludeByHand', s.exclude_by_hand);
     if (s.send_report_whatsapp !== undefined) {
-      document.getElementById('custDefaultWa').checked = Boolean(s.send_report_whatsapp);
-      document.getElementById('repSendWhatsapp').checked = Boolean(s.send_report_whatsapp);
+      setChk('custDefaultWa', s.send_report_whatsapp);
+      setChk('repSendWhatsapp', s.send_report_whatsapp);
     }
     if (s.send_report_email !== undefined) {
-      document.getElementById('custDefaultEmail').checked = Boolean(s.send_report_email);
-      document.getElementById('repSendEmail').checked = Boolean(s.send_report_email);
+      setChk('custDefaultEmail', s.send_report_email);
+      setChk('repSendEmail', s.send_report_email);
     }
-    if (s.custom_followup_template) {
-      document.getElementById('custTemplate').value = s.custom_followup_template;
-    }
-    if (s.day3_wait_days !== undefined && s.day3_wait_days !== null) {
-      document.getElementById('custDay3Days').value = s.day3_wait_days;
-    }
-    if (s.day5_wait_days !== undefined && s.day5_wait_days !== null) {
-      document.getElementById('custDay5Days').value = s.day5_wait_days;
-    }
-    if (s.zero_order_days !== undefined && s.zero_order_days !== null) {
-      document.getElementById('custZeroOrderDays').value = s.zero_order_days;
-    }
+    if (s.custom_followup_template) setVal('custTemplate', s.custom_followup_template);
+    setVal('custDay3Days', s.day3_wait_days);
+    setVal('custDay5Days', s.day5_wait_days);
+    setVal('custEscCallDays', s.escalation_call_days);
+    setVal('custCallStartHour', s.call_start_hour);
+    setVal('custCallEndHour', s.call_end_hour);
+    setVal('custMaxCallRetries', s.max_call_retries);
+    setVal('custZeroOrderDays', s.zero_order_days);
+    setChk('custAutoCallDispatch', s.auto_call_on_dispatch);
+    setChk('custAutoCallNoReply', s.auto_call_no_reply);
     if (s.department_contacts_json && typeof s.department_contacts_json === 'object') {
       const dc = s.department_contacts_json;
-      document.getElementById('custDeptLogistics').value = dc.LOGISTICS || '';
-      document.getElementById('custDeptWarehouse').value = dc.WAREHOUSE || '';
-      document.getElementById('custDeptSupport').value = dc.SUPPORT || '';
-      document.getElementById('custDeptAccounts').value = dc.ACCOUNTS || dc.SUPERVISOR || '';
+      setVal('custDeptLogistics', dc.LOGISTICS || '');
+      setVal('custDeptWarehouse', dc.WAREHOUSE || '');
+      setVal('custDeptSupport', dc.SUPPORT || '');
+      setVal('custDeptAccounts', dc.ACCOUNTS || dc.SUPERVISOR || '');
     }
     renderTemplatePreview();
   }
@@ -884,29 +945,37 @@
     }
   }
 
-  document.getElementById('loadSettingsBtn').addEventListener('click', loadClientSettings);
+  document.getElementById('loadSettingsBtn')?.addEventListener('click', loadClientSettings);
 
-  document.getElementById('saveSettingsBtn').addEventListener('click', async () => {
-    const deptContacts = {
-      LOGISTICS: document.getElementById('custDeptLogistics').value.trim(),
-      WAREHOUSE: document.getElementById('custDeptWarehouse').value.trim(),
-      SUPPORT: document.getElementById('custDeptSupport').value.trim(),
-      ACCOUNTS: document.getElementById('custDeptAccounts').value.trim(),
-      SUPERVISOR: document.getElementById('custDeptAccounts').value.trim()
-    };
+  document.getElementById('saveSettingsBtn')?.addEventListener('click', async () => {
+    const getVal = (id, def = '') => (document.getElementById(id)?.value ?? def);
+    const getChk = (id, def = false) => { const el = document.getElementById(id); return el ? Boolean(el.checked) : def; };
+    const deptContacts = document.getElementById('custDeptLogistics') ? {
+      LOGISTICS: getVal('custDeptLogistics').trim(),
+      WAREHOUSE: getVal('custDeptWarehouse').trim(),
+      SUPPORT: getVal('custDeptSupport').trim(),
+      ACCOUNTS: getVal('custDeptAccounts').trim(),
+      SUPERVISOR: getVal('custDeptAccounts').trim()
+    } : undefined;
     const payload = {
       action: 'save',
       tenant_slug: state.config.tenantSlug,
-      support_whatsapp_no: document.getElementById('custSupportWa').value.trim(),
-      report_email_to: document.getElementById('custReportEmail').value.trim(),
-      exclude_by_hand: document.getElementById('custExcludeByHand').checked,
-      send_report_whatsapp: document.getElementById('custDefaultWa').checked,
-      send_report_email: document.getElementById('custDefaultEmail').checked,
-      custom_followup_template: document.getElementById('custTemplate').value.trim(),
-      day3_wait_days: Number(document.getElementById('custDay3Days').value || 3),
-      day5_wait_days: Number(document.getElementById('custDay5Days').value || 5),
-      zero_order_days: Number(document.getElementById('custZeroOrderDays').value || 15),
-      department_contacts_json: deptContacts
+      ...(document.getElementById('custSupportWa') ? { support_whatsapp_no: getVal('custSupportWa').trim() } : {}),
+      ...(document.getElementById('custReportEmail') ? { report_email_to: getVal('custReportEmail').trim() } : {}),
+      exclude_by_hand: getChk('custExcludeByHand', true),
+      ...(document.getElementById('custDefaultWa') ? { send_report_whatsapp: getChk('custDefaultWa', true) } : {}),
+      ...(document.getElementById('custDefaultEmail') ? { send_report_email: getChk('custDefaultEmail', false) } : {}),
+      custom_followup_template: getVal('custTemplate').trim(),
+      day3_wait_days: Number(getVal('custDay3Days', 3) || 3),
+      day5_wait_days: Number(getVal('custDay5Days', 5) || 5),
+      escalation_call_days: Number(getVal('custEscCallDays', 7) || 7),
+      call_start_hour: Number(getVal('custCallStartHour', 10) || 10),
+      call_end_hour: Number(getVal('custCallEndHour', 19) || 19),
+      max_call_retries: Number(getVal('custMaxCallRetries', 1) || 1),
+      auto_call_on_dispatch: getChk('custAutoCallDispatch', false),
+      auto_call_no_reply: getChk('custAutoCallNoReply', false),
+      ...(document.getElementById('custZeroOrderDays') ? { zero_order_days: Number(getVal('custZeroOrderDays', 15) || 15) } : {}),
+      ...(deptContacts ? { department_contacts_json: deptContacts } : {})
     };
     localStorage.setItem(CUST_KEY, JSON.stringify(payload));
     applySettingsToUi(payload);
@@ -914,12 +983,12 @@
     try {
       const resp = await postEndpoint('settings', payload);
       if (resp.ok && resp.data?.ok) {
-        showToast('Customizations saved to PostgreSQL via n8n!', 'ok');
+        showToast('Callback settings saved to PostgreSQL!', 'ok');
       } else {
-        showToast('Saved locally in browser (import CB-05 in n8n to persist in DB).', 'info');
+        showToast(`Save failed (HTTP ${resp.status})`, 'err');
       }
     } catch {
-      showToast('Saved locally in browser (import CB-05 in n8n to persist in DB).', 'info');
+      showToast('Saved locally in browser (CB-05 unreachable).', 'info');
     }
   });
 
@@ -1012,9 +1081,9 @@
     }
   }
 
-  document.getElementById('simSendBtn').addEventListener('click', async () => {
-    const from = document.getElementById('simPhone').value.trim();
-    const text = document.getElementById('simText').value.trim();
+  document.getElementById('simSendBtn')?.addEventListener('click', async () => {
+    const from = document.getElementById('simPhone')?.value.trim();
+    const text = document.getElementById('simText')?.value.trim();
     if (!from || !text) {
       showToast('Enter both phone and reply text.', 'err');
       return;
@@ -1093,6 +1162,8 @@
       ['filterCourier', 'courierFilter'], ['repCourierFilter', 'courierFilter'],
       ['filterStage', 'stageFilter'], ['repStageFilter', 'stageFilter'],
       ['filterWaStatus', 'waStatusFilter'], ['repWaStatusFilter', 'waStatusFilter'],
+      ['filterDispatchCall', 'dispatchCallFilter'], ['repDispatchCallFilter', 'dispatchCallFilter'],
+      ['filterEscalationCall', 'escalationCallFilter'], ['repEscalationCallFilter', 'escalationCallFilter'],
       ['filterDateFrom', 'dateFrom'], ['repDateFrom', 'dateFrom'],
       ['filterDateTo', 'dateTo'], ['repDateTo', 'dateTo'],
       ['vendorSearch', 'searchQuery'], ['repSearch', 'searchQuery'],
@@ -1121,6 +1192,8 @@
   bindMultiFilter('filterCourier', 'courierFilter');
   bindMultiFilter('filterStage', 'stageFilter');
   bindMultiFilter('filterWaStatus', 'waStatusFilter');
+  bindMultiFilter('filterDispatchCall', 'dispatchCallFilter');
+  bindMultiFilter('filterEscalationCall', 'escalationCallFilter');
   bindMultiFilter('filterDateFrom', 'dateFrom');
   bindMultiFilter('filterDateTo', 'dateTo');
 
@@ -1129,6 +1202,8 @@
   bindMultiFilter('repCourierFilter', 'courierFilter');
   bindMultiFilter('repStageFilter', 'stageFilter');
   bindMultiFilter('repWaStatusFilter', 'waStatusFilter');
+  bindMultiFilter('repDispatchCallFilter', 'dispatchCallFilter');
+  bindMultiFilter('repEscalationCallFilter', 'escalationCallFilter');
   bindMultiFilter('repDateFrom', 'dateFrom');
   bindMultiFilter('repDateTo', 'dateTo');
   bindMultiFilter('repStatusFilter', 'statusFilter');
@@ -1156,6 +1231,8 @@
     state.courierFilter = 'ALL';
     state.stageFilter = 'ALL';
     state.waStatusFilter = 'ALL';
+    state.dispatchCallFilter = 'ALL';
+    state.escalationCallFilter = 'ALL';
     state.dateFrom = '';
     state.dateTo = '';
     state.searchQuery = '';
@@ -1168,7 +1245,8 @@
   document.getElementById('repResetFiltersBtn')?.addEventListener('click', resetAllFilters);
 
   const connModal = document.getElementById('connModal');
-  document.getElementById('openConnModalBtn').addEventListener('click', () => {
+  document.getElementById('openConnModalBtn')?.addEventListener('click', () => {
+    if (!connModal) return;
     document.getElementById('cfgMode').value = state.config.mode;
     document.getElementById('cfgN8nUrl').value = state.config.n8nUrl;
     document.getElementById('cfgGatewayUrl').value = state.config.gatewayUrl;
@@ -1176,9 +1254,9 @@
     document.getElementById('cfgTenantSlug').value = state.config.tenantSlug;
     connModal.classList.remove('hidden');
   });
-  document.getElementById('closeConnModalBtn').addEventListener('click', () => connModal.classList.add('hidden'));
-  document.getElementById('cancelConnBtn').addEventListener('click', () => connModal.classList.add('hidden'));
-  document.getElementById('saveConnBtn').addEventListener('click', () => {
+  document.getElementById('closeConnModalBtn')?.addEventListener('click', () => connModal?.classList.add('hidden'));
+  document.getElementById('cancelConnBtn')?.addEventListener('click', () => connModal?.classList.add('hidden'));
+  document.getElementById('saveConnBtn')?.addEventListener('click', () => {
     saveConfig({
       mode: document.getElementById('cfgMode').value,
       n8nUrl: document.getElementById('cfgN8nUrl').value.trim().replace(/\/+$/, ''),
@@ -1186,10 +1264,13 @@
       apiKey: document.getElementById('cfgApiKey').value.trim(),
       tenantSlug: document.getElementById('cfgTenantSlug').value.trim() || 'default-client'
     });
-    document.getElementById('uploadTenantInput').value = state.config.tenantSlug;
-    document.getElementById('repTenantSlug').value = state.config.tenantSlug;
-    document.getElementById('openGatewayLink').href = state.config.gatewayUrl;
-    connModal.classList.add('hidden');
+    const ut = document.getElementById('uploadTenantInput');
+    const rt = document.getElementById('repTenantSlug');
+    const og = document.getElementById('openGatewayLink');
+    if (ut) ut.value = state.config.tenantSlug;
+    if (rt) rt.value = state.config.tenantSlug;
+    if (og) og.href = state.config.gatewayUrl;
+    connModal?.classList.add('hidden');
     showToast('Connection settings updated.', 'ok');
     checkGatewayStatus();
     refreshLiveDashboard();
@@ -1238,12 +1319,12 @@
         return;
       }
       tbody.innerHTML = rules.map(r => {
-        const waitTxt = (r.day3_wait_days !== null || r.day5_wait_days !== null)
-          ? `Day +${r.day3_wait_days ?? '-'} / +${r.day5_wait_days ?? '-'}`
+        const waitTxt = (r.day3_wait_days !== null || r.day5_wait_days !== null || r.escalation_call_days !== null)
+          ? `+${r.day3_wait_days ?? '-'}d / +${r.day5_wait_days ?? '-'}d / Call +${r.escalation_call_days ?? 7}d`
           : '<span class="muted">Tenant default</span>';
         const winTxt = (r.send_start_hour !== null || r.send_end_hour !== null)
-          ? `${r.send_start_hour ?? 0}:00 – ${r.send_end_hour ?? 24}:00 IST`
-          : '<span class="muted">Anytime</span>';
+          ? `WA ${r.send_start_hour ?? 0}-${r.send_end_hour ?? 24}h • Call ${r.call_start_hour ?? 10}-${r.call_end_hour ?? 19}h`
+          : `Call ${r.call_start_hour ?? 10}-${r.call_end_hour ?? 19}h IST`;
         return `<tr>
           <td><strong>${esc(r.state_name)}</strong></td>
           <td>${esc(r.language_code)}</td>
@@ -1279,8 +1360,11 @@
     const day5Tpl = document.getElementById('srDay5Tpl').value.trim() || day3Tpl;
     const rawDay3Wait = document.getElementById('srDay3Days')?.value.trim();
     const rawDay5Wait = document.getElementById('srDay5Days')?.value.trim();
+    const rawEscWait = document.getElementById('srEscDays')?.value.trim();
     const rawStartHr = document.getElementById('srStartHour')?.value.trim();
     const rawEndHr = document.getElementById('srEndHour')?.value.trim();
+    const rawCallStartHr = document.getElementById('srCallStartHour')?.value.trim();
+    const rawCallEndHr = document.getElementById('srCallEndHour')?.value.trim();
     if (!stateName) {
       showToast('Enter a state name (e.g. Maharashtra or Other).', 'err');
       return;
@@ -1298,8 +1382,11 @@
           day5_template_name: day5Tpl,
           day3_wait_days: rawDay3Wait !== '' ? Number(rawDay3Wait) : null,
           day5_wait_days: rawDay5Wait !== '' ? Number(rawDay5Wait) : null,
+          escalation_call_days: rawEscWait !== '' ? Number(rawEscWait) : null,
           send_start_hour: rawStartHr !== '' ? Number(rawStartHr) : null,
           send_end_hour: rawEndHr !== '' ? Number(rawEndHr) : null,
+          call_start_hour: rawCallStartHr !== '' ? Number(rawCallStartHr) : null,
+          call_end_hour: rawCallEndHr !== '' ? Number(rawCallEndHr) : null,
           is_active: true
         })
       });
@@ -1712,6 +1799,7 @@
     dashboard: { dept: 'Callback Service Department', title: 'Callback Service Operations' },
     calling: { dept: 'Module 1B • Voice Fallback', title: 'Calling Agent Dashboard (Dograh)' },
     care: { dept: 'Department 02 • Support Triage', title: 'Customer Care Inbox' },
+    faq: { dept: 'Self-Serve Knowledge Base', title: 'WhatsApp FAQ Chatbot' },
     zeroorders: { dept: 'Retention Analytics', title: '15-Day Zero Orders' },
     upload: { dept: 'Automation • CB-01', title: 'Upload Dispatch Excel' },
     reports: { dept: 'Automation • CB-04', title: 'Reports & Multi-Sheet Export' },
@@ -1747,8 +1835,11 @@
       refreshInteractiveFeed();
       loadStateRules();
       refreshJournalCounts();
+      if (state.currentUser?.role === 'SUPER_ADMIN') loadUsers();
     } else if (tabName === 'care') {
       loadCareTickets();
+    } else if (tabName === 'faq') {
+      loadFaqs();
     } else if (tabName === 'zeroorders') {
       loadZeroOrders();
     } else if (tabName === 'calling') {
@@ -1873,11 +1964,13 @@
     }
   });
 
-  document.getElementById('waStatusBtn').addEventListener('click', () => switchToTab('whatsapp'));
-  document.getElementById('waRefreshStateBtn').addEventListener('click', refreshWhatsAppSignupState);
-  document.getElementById('waRefreshQrBtn').addEventListener('click', refreshWhatsAppSignupState);
+  document.getElementById('waStatusBtn')?.addEventListener('click', () => {
+    if (document.getElementById('tab-whatsapp')) switchToTab('whatsapp');
+  });
+  document.getElementById('waRefreshStateBtn')?.addEventListener('click', refreshWhatsAppSignupState);
+  document.getElementById('waRefreshQrBtn')?.addEventListener('click', refreshWhatsAppSignupState);
 
-  document.getElementById('waResetQrBtn').addEventListener('click', async () => {
+  document.getElementById('waResetQrBtn')?.addEventListener('click', async () => {
     try {
       await fetch(`${state.config.gatewayUrl}/api/session/logout`, {
         method: 'POST',
@@ -1890,7 +1983,7 @@
     }
   });
 
-  document.getElementById('waDisconnectBtn').addEventListener('click', async () => {
+  document.getElementById('waDisconnectBtn')?.addEventListener('click', async () => {
     if (!confirm('Disconnect the current WhatsApp number and generate a new QR code?')) return;
     try {
       await fetch(`${state.config.gatewayUrl}/api/session/logout`, {
@@ -1904,7 +1997,7 @@
     }
   });
 
-  document.getElementById('waSendTestBtn').addEventListener('click', async () => {
+  document.getElementById('waSendTestBtn')?.addEventListener('click', async () => {
     const phone = document.getElementById('waTestPhone').value.trim();
     const text = document.getElementById('waTestMsg').value.trim();
     const includeButtons = document.getElementById('waTestIncludeButtons')?.checked !== false;
@@ -1955,9 +2048,9 @@
     }, 4500);
   }
 
-  document.getElementById('closeQrModalBtn').addEventListener('click', () => qrModal.classList.add('hidden'));
-  document.getElementById('refreshQrModalBtn').addEventListener('click', loadQrModal);
-  document.getElementById('refreshAllBtn').addEventListener('click', () => {
+  document.getElementById('closeQrModalBtn')?.addEventListener('click', () => qrModal?.classList.add('hidden'));
+  document.getElementById('refreshQrModalBtn')?.addEventListener('click', loadQrModal);
+  document.getElementById('refreshAllBtn')?.addEventListener('click', () => {
     checkGatewayStatus();
     refreshLiveDashboard();
   });
@@ -2085,6 +2178,7 @@
 
     const logs = Array.isArray(state.callingLogs) ? state.callingLogs : [];
     return logs.map(c => ({ _kind: 'LOG', ...c })).filter(c => {
+      if (stFilter === 'DISPATCH_ALERT' && c.trigger_reason !== 'DISPATCH_ALERT') return false;
       if (stFilter === 'COMPLETED' && c.call_status !== 'COMPLETED') return false;
       if (stFilter === 'INITIATED' && !['QUEUED', 'INITIATED'].includes(c.call_status)) return false;
       if (stFilter === 'NO_ANSWER' && c.call_disposition !== 'NO_ANSWER' && c.call_status !== 'NO_ANSWER') return false;
@@ -2408,6 +2502,10 @@
     await enqueueCallingBatch({ mode: 'NO_REPLY_CALLBACK', limit: 20 });
   });
 
+  document.getElementById('callRunDispatchBatchBtn')?.addEventListener('click', async () => {
+    await enqueueCallingBatch({ mode: 'DISPATCH_ALERT', limit: 50 });
+  });
+
   document.getElementById('callRunZeroOrderBtn')?.addEventListener('click', async () => {
     await enqueueCallingBatch({ mode: 'ZERO_ORDER_15D', days_back: 15, limit: 20 });
   });
@@ -2482,10 +2580,295 @@
     await loadCallingLogs();
   });
 
+  // ---------- Vendor Detail Drawer (Line Items, Phone Fix, Calls & Audit) ----------
+  const vendorDrawerModal = document.getElementById('vendorDrawerModal');
+  async function openVendorDrawer(groupId) {
+    if (!vendorDrawerModal) return;
+    state.activeDrawerGroupId = groupId;
+    vendorDrawerModal.classList.remove('hidden');
+    document.getElementById('vdTitle').textContent = 'Loading Vendor Dispatch...';
+    document.getElementById('vdItemsBody').innerHTML = '<tr><td colspan="5" class="empty-cell">Loading...</td></tr>';
+    try {
+      const res = await fetch(
+        `${state.config.gatewayUrl}/api/system/groups/${encodeURIComponent(groupId)}/detail?tenant_slug=${encodeURIComponent(state.config.tenantSlug)}`,
+        { credentials: 'same-origin', headers: gatewayHeaders(false) }
+      );
+      const data = await res.json();
+      if (!res.ok || !data.ok) {
+        showToast(data.error || `Failed to load vendor detail (HTTP ${res.status})`, 'err');
+        return;
+      }
+      const g = data.group || {};
+      document.getElementById('vdTitle').textContent = `${g.enterprise_name || 'Vendor'} (${g.rmf_code || '-'})`;
+      document.getElementById('vdMeta').textContent = `${g.billing_date_fmt || ''} • ${[g.city, g.state].filter(Boolean).join(', ')} • Docs: ${g.dispatch_nos || '-'}`;
+      document.getElementById('vdPhoneInput').value = g.whatsapp_no || '';
+      document.getElementById('vdStatusSelect').value = g.status || 'PENDING';
+      document.getElementById('vdStatusNoteInput').value = g.quoted_status_note || '';
+
+      const items = Array.isArray(data.items) ? data.items : [];
+      document.getElementById('vdItemsBody').innerHTML = items.length
+        ? items.map(it => `<tr>
+            <td>${esc(it.invoice_no || '-')}</td>
+            <td>${esc(it.product_name || '-')}</td>
+            <td>${esc(it.qty ?? 0)}</td>
+            <td>₹${Number(it.total_amount || 0).toFixed(2)}</td>
+            <td>${esc(it.item_status || 'PENDING')}</td>
+          </tr>`).join('')
+        : '<tr><td colspan="5" class="empty-cell">No line items recorded.</td></tr>';
+
+      const calls = Array.isArray(data.calls) ? data.calls : [];
+      document.getElementById('vdCallsBody').innerHTML = calls.length
+        ? calls.map(c => `<div class="timeline-item">
+            <div class="timeline-meta"><strong>${esc(c.trigger_reason || 'CALL')} (${esc(c.language_code || 'en')})</strong><span>${esc(c.call_status || '')} • ${esc(c.call_disposition || '-')}</span></div>
+            <div>${esc(c.ai_summary || c.error_message || '-')}</div>
+            ${c.recording_url ? `<audio controls style="width:100%;margin-top:6px;" src="${state.config.gatewayUrl}/api/system/calling/recording/${encodeURIComponent(c.id)}?tenant_slug=${encodeURIComponent(state.config.tenantSlug)}"></audio>` : ''}
+          </div>`).join('')
+        : '<div class="muted">No Dograh calls logged for this batch yet.</div>';
+
+      const msgs = Array.isArray(data.messages) ? data.messages : [];
+      const tkts = Array.isArray(data.tickets) ? data.tickets : [];
+      const combined = [
+        ...tkts.map(t => `<div class="timeline-item"><div class="timeline-meta"><strong>Ticket ${esc(t.ticket_number)} [${esc(t.department)}]</strong><span>${esc(t.status)}</span></div><div>${esc(t.ai_summary || '-')}</div></div>`),
+        ...msgs.map(m => `<div class="timeline-item"><div class="timeline-meta"><strong>${esc(m.direction)} (${esc(m.stage || '')})</strong><span>${esc(m.delivery_status || m.parsed_intent || '')}</span></div><div>${esc(m.message_body || '')}</div></div>`),
+      ];
+      document.getElementById('vdMessagesBody').innerHTML = combined.length ? combined.join('') : '<div class="muted">No WhatsApp messages logged yet.</div>';
+    } catch (err) {
+      showToast(`Detail load error: ${err.message}`, 'err');
+    }
+  }
+
+  document.getElementById('vdCloseBtn')?.addEventListener('click', () => vendorDrawerModal?.classList.add('hidden'));
+  document.getElementById('vdSavePhoneBtn')?.addEventListener('click', async () => {
+    const gid = state.activeDrawerGroupId;
+    const phone = document.getElementById('vdPhoneInput')?.value.trim();
+    if (!gid || !phone) return;
+    const res = await fetch(`${state.config.gatewayUrl}/api/system/groups/${encodeURIComponent(gid)}/phone`, {
+      method: 'PATCH',
+      credentials: 'same-origin',
+      headers: gatewayHeaders(true),
+      body: JSON.stringify({ tenant_slug: state.config.tenantSlug, whatsapp_no: phone })
+    });
+    const d = await res.json();
+    if (res.ok && d.ok) {
+      showToast('Vendor phone saved & synced to directory!', 'ok');
+      await refreshLiveDashboard();
+      await openVendorDrawer(gid);
+    } else {
+      showToast(d.error || 'Failed to update phone', 'err');
+    }
+  });
+  document.getElementById('vdSaveStatusBtn')?.addEventListener('click', async () => {
+    const gid = state.activeDrawerGroupId;
+    const status = document.getElementById('vdStatusSelect')?.value;
+    const note = document.getElementById('vdStatusNoteInput')?.value.trim();
+    if (!gid) return;
+    const res = await fetch(`${state.config.gatewayUrl}/api/system/groups/${encodeURIComponent(gid)}/status`, {
+      method: 'PATCH',
+      credentials: 'same-origin',
+      headers: gatewayHeaders(true),
+      body: JSON.stringify({ tenant_slug: state.config.tenantSlug, status, note })
+    });
+    const d = await res.json();
+    if (res.ok && d.ok) {
+      showToast(`Updated batch status to ${status}`, 'ok');
+      await refreshLiveDashboard();
+      await openVendorDrawer(gid);
+    } else {
+      showToast(d.error || 'Status update failed', 'err');
+    }
+  });
+  document.getElementById('vdSendFollowupBtn')?.addEventListener('click', async () => {
+    if (state.activeDrawerGroupId) {
+      await triggerSingleFollowUp(state.activeDrawerGroupId, document.getElementById('vdTitle')?.textContent || 'Vendor', document.getElementById('vdSendFollowupBtn'));
+    }
+  });
+  document.getElementById('vdCallNowBtn')?.addEventListener('click', async () => {
+    if (state.activeDrawerGroupId) {
+      await enqueueCallingBatch({ mode: 'SELECTED_GROUPS', group_ids: [state.activeDrawerGroupId] });
+      await openVendorDrawer(state.activeDrawerGroupId);
+    }
+  });
+
+  // ---------- FAQ Chatbot Knowledge Base & Tester ----------
+  async function loadFaqs() {
+    const tbody = document.getElementById('faqTableBody');
+    if (!tbody) return;
+    try {
+      const res = await fetch(
+        `${state.config.gatewayUrl}/api/system/faqs?tenant_slug=${encodeURIComponent(state.config.tenantSlug)}&include_inactive=true`,
+        { credentials: 'same-origin', headers: gatewayHeaders(false) }
+      );
+      if (!res.ok) {
+        tbody.innerHTML = '<tr><td colspan="5" class="empty-cell">FAQ service unavailable.</td></tr>';
+        return;
+      }
+      const data = await res.json();
+      const faqs = Array.isArray(data.faqs) ? data.faqs : [];
+      if (!faqs.length) {
+        tbody.innerHTML = '<tr><td colspan="5" class="empty-cell">No FAQs added yet. Create your first WhatsApp auto-answer on the left!</td></tr>';
+        return;
+      }
+      tbody.innerHTML = faqs.map(f => `<tr>
+        <td><strong>${esc(f.category)}</strong><div class="muted">${esc(f.language_code)}</div></td>
+        <td><strong>${esc(f.question)}</strong><div class="muted">${esc((f.keywords || []).join(', '))}</div></td>
+        <td>${esc(f.answer_text)}</td>
+        <td class="tabular">${esc(f.hit_count ?? 0)}</td>
+        <td><button type="button" class="btn btn-ghost btn-sm faq-del-btn" data-id="${esc(f.id)}">Delete</button></td>
+      </tr>`).join('');
+      tbody.querySelectorAll('.faq-del-btn').forEach(btn => {
+        btn.addEventListener('click', async () => {
+          const dRes = await fetch(
+            `${state.config.gatewayUrl}/api/system/faqs/${encodeURIComponent(btn.dataset.id)}?tenant_slug=${encodeURIComponent(state.config.tenantSlug)}`,
+            { method: 'DELETE', credentials: 'same-origin', headers: gatewayHeaders(false) }
+          );
+          if (dRes.ok) { showToast('FAQ deleted.', 'ok'); await loadFaqs(); }
+        });
+      });
+    } catch {
+      tbody.innerHTML = '<tr><td colspan="5" class="empty-cell">Could not load FAQs.</td></tr>';
+    }
+  }
+
+  document.getElementById('faqRefreshBtn')?.addEventListener('click', loadFaqs);
+  document.getElementById('faqResetFormBtn')?.addEventListener('click', () => {
+    document.getElementById('faqEditId').value = '';
+    document.getElementById('faqQuestion').value = '';
+    document.getElementById('faqKeywords').value = '';
+    document.getElementById('faqAnswer').value = '';
+  });
+  document.getElementById('faqSaveBtn')?.addEventListener('click', async () => {
+    const question = document.getElementById('faqQuestion')?.value.trim();
+    const answerText = document.getElementById('faqAnswer')?.value.trim();
+    const keywords = (document.getElementById('faqKeywords')?.value || '').split(',').map(s => s.trim()).filter(Boolean);
+    if (!question || !answerText) {
+      showToast('Question and Answer are required.', 'err');
+      return;
+    }
+    const res = await fetch(`${state.config.gatewayUrl}/api/system/faqs`, {
+      method: 'POST',
+      credentials: 'same-origin',
+      headers: gatewayHeaders(true),
+      body: JSON.stringify({
+        tenant_slug: state.config.tenantSlug,
+        id: document.getElementById('faqEditId')?.value || null,
+        category: document.getElementById('faqCategory')?.value || 'GENERAL',
+        language_code: document.getElementById('faqLang')?.value || 'en',
+        question,
+        keywords,
+        answer_text: answerText,
+        is_active: true
+      })
+    });
+    const d = await res.json();
+    if (res.ok && d.ok) {
+      showToast('FAQ saved to Chatbot Knowledge Base!', 'ok');
+      document.getElementById('faqQuestion').value = '';
+      document.getElementById('faqKeywords').value = '';
+      document.getElementById('faqAnswer').value = '';
+      await loadFaqs();
+    } else {
+      showToast(d.detail || d.error || 'FAQ save failed', 'err');
+    }
+  });
+  document.getElementById('faqTestBtn')?.addEventListener('click', async () => {
+    const msg = document.getElementById('faqTestInput')?.value.trim();
+    const phone = document.getElementById('faqTestPhone')?.value.trim();
+    const out = document.getElementById('faqTestOut');
+    if (!msg) return;
+    if (out) { out.classList.remove('hidden'); out.textContent = 'Running 2-tier Chatbot...'; }
+    const res = await fetch(`${state.config.gatewayUrl}/api/system/chatbot`, {
+      method: 'POST',
+      credentials: 'same-origin',
+      headers: gatewayHeaders(true),
+      body: JSON.stringify({
+        tenant_slug: state.config.tenantSlug,
+        whatsapp_no: phone || null,
+        message_text: msg,
+        notify_department: false
+      })
+    });
+    const d = await res.json();
+    if (out) out.textContent = JSON.stringify(d, null, 2);
+  });
+
+  // ---------- Team Logins RBAC Admin CRUD (SUPER_ADMIN only) ----------
+  async function loadUsers() {
+    const tbody = document.getElementById('usrTableBody');
+    if (!tbody) return;
+    try {
+      const res = await fetch(
+        `${state.config.gatewayUrl}/api/system/users?tenant_slug=${encodeURIComponent(state.config.tenantSlug)}`,
+        { credentials: 'same-origin', headers: gatewayHeaders(false) }
+      );
+      if (!res.ok) return;
+      const data = await res.json();
+      const users = Array.isArray(data.users) ? data.users : [];
+      if (!users.length) {
+        tbody.innerHTML = '<tr><td colspan="6" class="empty-cell">No department logins created yet.</td></tr>';
+        return;
+      }
+      tbody.innerHTML = users.map(u => `<tr>
+        <td><code>${esc(u.username)}</code></td>
+        <td>${esc(u.full_name)}</td>
+        <td><span class="badge badge-yes">${esc(u.role)}</span></td>
+        <td>${u.allowed_states?.length ? esc(u.allowed_states.join(', ')) : '<span class="muted">ALL States</span>'}</td>
+        <td class="muted">${u.last_login_at ? esc(String(u.last_login_at).slice(0, 16).replace('T', ' ')) : 'Never'}</td>
+        <td><button type="button" class="btn btn-ghost btn-sm usr-del-btn" data-id="${esc(u.id)}">Delete</button></td>
+      </tr>`).join('');
+      tbody.querySelectorAll('.usr-del-btn').forEach(btn => {
+        btn.addEventListener('click', async () => {
+          const dRes = await fetch(
+            `${state.config.gatewayUrl}/api/system/users/${encodeURIComponent(btn.dataset.id)}?tenant_slug=${encodeURIComponent(state.config.tenantSlug)}`,
+            { method: 'DELETE', credentials: 'same-origin', headers: gatewayHeaders(false) }
+          );
+          if (dRes.ok) { showToast('Login removed.', 'ok'); await loadUsers(); }
+        });
+      });
+    } catch {
+      // Ignore if non-admin
+    }
+  }
+  document.getElementById('usersRefreshBtn')?.addEventListener('click', loadUsers);
+  document.getElementById('usrSaveBtn')?.addEventListener('click', async () => {
+    const username = document.getElementById('usrUsername')?.value.trim();
+    const fullName = document.getElementById('usrFullName')?.value.trim();
+    const password = document.getElementById('usrPassword')?.value || '';
+    const role = document.getElementById('usrRole')?.value || 'CALLBACK_OPERATOR';
+    const allowedStates = document.getElementById('usrAllowedStates')?.value.trim() || '';
+    if (!username) {
+      showToast('Enter a login username (e.g. callback_mh).', 'err');
+      return;
+    }
+    const res = await fetch(`${state.config.gatewayUrl}/api/system/users`, {
+      method: 'POST',
+      credentials: 'same-origin',
+      headers: gatewayHeaders(true),
+      body: JSON.stringify({
+        tenant_slug: state.config.tenantSlug,
+        username,
+        full_name: fullName || username,
+        ...(password ? { password } : {}),
+        role,
+        allowed_states: allowedStates
+      })
+    });
+    const d = await res.json();
+    if (res.ok && d.ok) {
+      showToast(`Saved login "${username}" (${role})!`, 'ok');
+      document.getElementById('usrPassword').value = '';
+      await loadUsers();
+    } else {
+      showToast(d.error || 'User save failed', 'err');
+    }
+  });
+
   // Initial load
-  document.getElementById('uploadTenantInput').value = state.config.tenantSlug;
-  document.getElementById('repTenantSlug').value = state.config.tenantSlug;
-  document.getElementById('openGatewayLink').href = `${state.config.gatewayUrl}/gateway`;
+  const utInit = document.getElementById('uploadTenantInput');
+  const rtInit = document.getElementById('repTenantSlug');
+  const ogInit = document.getElementById('openGatewayLink');
+  if (utInit) utInit.value = state.config.tenantSlug;
+  if (rtInit) rtInit.value = state.config.tenantSlug;
+  if (ogInit) ogInit.href = `${state.config.gatewayUrl}/gateway`;
   renderTemplatePreview();
   checkSessionGateStatus();
   checkGatewayStatus();
@@ -2493,5 +2876,6 @@
   loadCareTickets();
   loadCallingConfig();
   loadCallingLogs();
+  loadFaqs();
   refreshLiveDashboard();
 })();

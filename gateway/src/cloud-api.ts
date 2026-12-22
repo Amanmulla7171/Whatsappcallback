@@ -308,6 +308,7 @@ export function extractCloudApiReplyEvents(
             id?: string;
             from?: string;
             timestamp?: string;
+            context?: { id?: string; from?: string };
             text?: { body?: string };
             button?: { text?: string; payload?: string };
             interactive?: {
@@ -369,6 +370,7 @@ export function extractCloudApiReplyEvents(
           phone,
           text: text.trim(),
           buttonPayload: buttonPayload ? String(buttonPayload).trim() : null,
+          replyToMessageId: msg.context?.id ? String(msg.context.id).trim() : null,
           timestamp: new Date(tsSec * 1000).toISOString(),
           provider: 'cloud_api',
           senderName: contactMap.get(phone) || value?.contacts?.[0]?.profile?.name || null,

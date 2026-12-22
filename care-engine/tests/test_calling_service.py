@@ -5,16 +5,20 @@ import sys
 sys.path.insert(0, os.path.abspath(os.path.join(os.path.dirname(__file__), "..")))
 
 import httpx  # noqa: E402
+from datetime import datetime, timezone
 from app.calling_service import (  # noqa: E402
     build_dograh_run_url,
     build_dograh_trigger_url,
+    build_simulated_outcome_payload,
     fetch_dograh_run_details,
     format_e164_phone,
     initiate_dograh_call,
+    is_within_ist_hours,
     map_http_error_hint,
     normalize_call_disposition,
     resolve_voice_language,
 )
+from app.utils import match_best_faq as _match_best_faq  # noqa: E402
 
 
 def test_dograh_url_builder_and_phone_normalization():
@@ -148,3 +152,32 @@ def test_dograh_trigger_and_302_redirect_poll(monkeypatch):
     assert "Parcel delayed at hub" in poll_res["transcript_text"]
     assert poll_res["recording_url"].endswith("/rec-28")
     assert calls[2][4] is True  # follow_redirects=True enabled for 302 storage downloads
+
+
+def test_dispatch_alert_quiet_hours_and_faq_matching():
+    # DISPATCH_ALERT preserves Day 0 alert semantics instead of prematurely confirming delivery arrival
+    sim = build_simulated_outcome_payload(
+        enterprise_name="Apex Distributors",
+        language_code="mr",
+        trigger_reason="DISPATCH_ALERT",
+        disposition="YES_ARRIVED",
+        dispatch_nos="MDOC-101",
+    )
+    assert sim["call_disposition"] == "DISPATCH_NOTIFIED"
+
+    # 06:00 UTC = 11:30 IST (within 10..19); 17:00 UTC = 22:30 IST (outside 10..19)
+    assert is_within_ist_hours(10, 19, datetime(2026, 12, 22, 6, 0, tzinfo=timezone.utc)) is True
+    assert is_within_ist_hours(10, 19, datetime(2026, 12, 22, 17, 0, tzinfo=timezone.utc)) is False
+
+    faqs = [
+        {
+            "id": "faq-1",
+            "question": "How do I get courier contact details?",
+            "keywords": ["courier number", "transporter contact", "lr copy"],
+            "answer_text": "You can call DTDC helpline on 1800-xxx-xxxx with your LR number.",
+        }
+    ]
+    matched = _match_best_faq("Please share courier number and lr copy", faqs)
+    assert matched is not None
+    assert matched["id"] == "faq-1"
+    assert _match_best_faq("random unrelated greeting", faqs) is None

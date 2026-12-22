@@ -1,5 +1,5 @@
 import type * as http from 'node:http';
-import type { GatewayConfig } from './types.ts';
+import type { AuthenticatedUserSession, GatewayConfig } from './types.ts';
 import type { WhatsAppSender } from './baileys-client.ts';
 import type { RecoveryJournal } from './journal.ts';
 import type { SettingsStore } from './settings-store.ts';
@@ -7,7 +7,16 @@ import type { DatabasePool } from './db.ts';
 import type { JobManager } from './jobs.ts';
 import { runConcurrentDispatch, type SendTemplateExecutor } from './dispatcher.ts';
 import { replayPendingJournal } from './forwarder.ts';
-import { isApiKeyConfigured, isApiRequestAuthorized } from './auth.ts';
+import {
+  enforceStateFilter,
+  getAuthenticatedSession,
+  hashPassword,
+  isApiKeyAuthorized,
+  isApiKeyConfigured,
+  isApiRequestAuthorized,
+  isRoleAllowed,
+} from './auth.ts';
+import { normalizePhone } from './phone.ts';
 import { logger } from './logger.ts';
 
 const MAX_UPLOAD_BYTES = 25 * 1024 * 1024;
@@ -148,7 +157,9 @@ async function proxyToCareEngine(
   res: http.ServerResponse,
   config: GatewayConfig,
   method: string,
-  targetPathWithQuery: string
+  targetPathWithQuery: string,
+  session?: AuthenticatedUserSession | null,
+  overrideBody?: Buffer
 ): Promise<void> {
   const careBase = config.CARE_ENGINE_URL;
   if (!careBase) {
@@ -158,10 +169,24 @@ async function proxyToCareEngine(
   const targetUrl = `${careBase}${targetPathWithQuery}`;
   try {
     const hasBody = method === 'POST' || method === 'PATCH' || method === 'PUT';
-    const rawBuffer = hasBody ? await readRawBodyBuffer(req, 5 * 1024 * 1024) : Buffer.alloc(0);
+    const rawBuffer = hasBody
+      ? (overrideBody ?? (await readRawBodyBuffer(req, 5 * 1024 * 1024)))
+      : Buffer.alloc(0);
+    const headers: Record<string, string> = {};
+    if (hasBody) headers['Content-Type'] = 'application/json';
+    if (config.INTERNAL_SERVICE_SECRET) {
+      headers['X-Internal-Token'] = config.INTERNAL_SERVICE_SECRET;
+    }
+    if (session) {
+      headers['X-User-Role'] = session.role;
+      headers['X-User-Name'] = session.username;
+      if (session.allowedStates.length > 0) {
+        headers['X-Allowed-States'] = session.allowedStates.join(',');
+      }
+    }
     const upstream = await fetch(targetUrl, {
       method,
-      headers: hasBody ? { 'Content-Type': 'application/json' } : undefined,
+      headers: Object.keys(headers).length ? headers : undefined,
       ...(hasBody ? { body: new Uint8Array(rawBuffer.length ? rawBuffer : Buffer.from('{}')) } : {}),
       signal: AbortSignal.timeout(30000),
     });
@@ -182,16 +207,17 @@ async function proxyToN8n(
   res: http.ServerResponse,
   config: GatewayConfig,
   targetPath: string,
-  preserveBinary = false
+  preserveBinary = false,
+  overrideBody?: Buffer
 ): Promise<void> {
   const targetUrl = `${config.N8N_WEBHOOK_BASE}${targetPath}`;
   try {
-    const rawBuffer = await readRawBodyBuffer(req);
+    const rawBuffer = overrideBody ?? (await readRawBodyBuffer(req));
     const headers: Record<string, string> = {};
     const incomingContentType = req.headers['content-type'];
-    if (typeof incomingContentType === 'string' && incomingContentType.trim()) {
+    if (typeof incomingContentType === 'string' && incomingContentType.trim() && !overrideBody) {
       headers['Content-Type'] = incomingContentType;
-    } else if (!preserveBinary) {
+    } else if (!preserveBinary || overrideBody) {
       headers['Content-Type'] = 'application/json';
     }
 
@@ -222,7 +248,7 @@ async function proxyToN8n(
 
 /**
  * Handles `/api/system/*` unified control plane routes on the gateway so n8n
- * workflows (CB-01..CB-04) and health checks can be operated from one port.
+ * workflows (CB-01..CB-06) and health checks can be operated from one port.
  */
 export async function handleSystemRoutes(
   req: http.IncomingMessage,
@@ -243,14 +269,27 @@ export async function handleSystemRoutes(
     return false;
   }
 
-  if (!isApiRequestAuthorized(req, config, settingsStore)) {
+  const db = deps?.db;
+  const jobManager = deps?.jobManager;
+  const sendTemplate = deps?.sendTemplate;
+
+  const session = getAuthenticatedSession(req, config);
+  const hasDbUsers =
+    !session && !config.DASHBOARD_PASSWORD.trim() && db?.isConfigured() && typeof db.hasActiveDbUsers === 'function'
+      ? await db.hasActiveDbUsers()
+      : false;
+
+  if (!isApiRequestAuthorized(req, config, settingsStore, hasDbUsers)) {
     sendJson(res, 401, { ok: false, error: 'Unauthorized: invalid API key.' });
     return true;
   }
 
-  const db = deps?.db;
-  const jobManager = deps?.jobManager;
-  const sendTemplate = deps?.sendTemplate;
+  const hasConfiguredApiKey = isApiKeyConfigured(config, settingsStore);
+  const hasInternalHeader = Boolean(config.INTERNAL_SERVICE_SECRET && req.headers['x-internal-token']);
+  const isServiceCall =
+    hasInternalHeader ||
+    (hasConfiguredApiKey && isApiKeyAuthorized(req, config.GATEWAY_API_KEY, settingsStore));
+  const userSession = isServiceCall ? null : session;
 
   if (method === 'GET' && url.pathname === '/api/system/health') {
     const n8nBase = config.N8N_WEBHOOK_BASE;
@@ -320,6 +359,10 @@ export async function handleSystemRoutes(
   }
 
   if (method === 'POST' && url.pathname === '/api/system/state-rules') {
+    if (userSession && !isRoleAllowed(userSession, ['SUPER_ADMIN', 'CALLBACK_MANAGER'])) {
+      sendJson(res, 403, { ok: false, error: 'Forbidden: Callback Manager or Super Admin access required.' });
+      return true;
+    }
     if (!db?.isConfigured()) {
       sendJson(res, 503, { ok: false, error: 'Database pool not configured on gateway.' });
       return true;
@@ -347,8 +390,11 @@ export async function handleSystemRoutes(
         day5_template_name: day5Tpl,
         day3_wait_days: parseOptInt(body.day3_wait_days),
         day5_wait_days: parseOptInt(body.day5_wait_days),
+        escalation_call_days: parseOptInt(body.escalation_call_days),
         send_start_hour: parseOptInt(body.send_start_hour),
         send_end_hour: parseOptInt(body.send_end_hour),
+        call_start_hour: parseOptInt(body.call_start_hour),
+        call_end_hour: parseOptInt(body.call_end_hour),
         is_active: body.is_active !== false,
       });
       if (!rule) {
@@ -364,6 +410,10 @@ export async function handleSystemRoutes(
 
   const stateRuleDeleteMatch = url.pathname.match(/^\/api\/system\/state-rules\/([^/]+)$/);
   if (method === 'DELETE' && stateRuleDeleteMatch) {
+    if (userSession && !isRoleAllowed(userSession, ['SUPER_ADMIN', 'CALLBACK_MANAGER'])) {
+      sendJson(res, 403, { ok: false, error: 'Forbidden: Callback Manager or Super Admin access required.' });
+      return true;
+    }
     if (!db?.isConfigured()) {
       sendJson(res, 503, { ok: false, error: 'Database pool not configured on gateway.' });
       return true;
@@ -379,8 +429,191 @@ export async function handleSystemRoutes(
     return true;
   }
 
+  // Team Logins / RBAC User Management (SUPER_ADMIN only)
+  if (url.pathname === '/api/system/users' || url.pathname.startsWith('/api/system/users/')) {
+    if (userSession && !isRoleAllowed(userSession, ['SUPER_ADMIN'])) {
+      sendJson(res, 403, { ok: false, error: 'Forbidden: Super Admin access required to manage team logins.' });
+      return true;
+    }
+    if (!db?.isConfigured()) {
+      sendJson(res, 503, { ok: false, error: 'Database pool not configured on gateway.' });
+      return true;
+    }
+    if (method === 'GET' && url.pathname === '/api/system/users') {
+      const tenantSlug = (url.searchParams.get('tenant_slug') || 'default-client').trim() || 'default-client';
+      const users = await db.listUsers(tenantSlug);
+      sendJson(res, 200, { ok: true, users });
+      return true;
+    }
+    if (method === 'POST' && url.pathname === '/api/system/users') {
+      try {
+        const body = await readJsonBody(req);
+        const tenantSlug = String(body.tenant_slug || 'default-client').trim() || 'default-client';
+        const username = String(body.username || '').trim().toLowerCase();
+        const fullName = String(body.full_name || username).trim() || username;
+        const password = String(body.password || '');
+        const roleRaw = String(body.role || 'CALLBACK_OPERATOR').trim().toUpperCase();
+        const allowedRoles = ['SUPER_ADMIN', 'CALLBACK_MANAGER', 'CALLBACK_OPERATOR', 'CARE_AGENT'];
+        if (!username || !/^[a-z0-9_.-]{3,40}$/.test(username)) {
+          sendJson(res, 400, { ok: false, error: 'Username must be 3-40 lowercase characters (a-z, 0-9, _, ., -).' });
+          return true;
+        }
+        if (!allowedRoles.includes(roleRaw)) {
+          sendJson(res, 400, { ok: false, error: 'Invalid role specified.' });
+          return true;
+        }
+        const existing = await db.findUserByUsername(username).catch(() => null);
+        if (!existing && password.length < 6) {
+          sendJson(res, 400, { ok: false, error: 'Password of at least 6 characters is required for new users.' });
+          return true;
+        }
+        if (password && password.length < 6) {
+          sendJson(res, 400, { ok: false, error: 'Updated password must be at least 6 characters.' });
+          return true;
+        }
+        const allowedStates = Array.isArray(body.allowed_states)
+          ? body.allowed_states.map(s => String(s).trim()).filter(Boolean)
+          : String(body.allowed_states || '')
+              .split(',')
+              .map(s => s.trim())
+              .filter(Boolean);
+
+        const user = await db.upsertUser(tenantSlug, {
+          username,
+          full_name: fullName,
+          ...(password ? { password_hash: hashPassword(password) } : {}),
+          role: roleRaw as 'SUPER_ADMIN' | 'CALLBACK_MANAGER' | 'CALLBACK_OPERATOR' | 'CARE_AGENT',
+          allowed_states: allowedStates,
+          is_active: body.is_active !== false,
+        });
+        if (!user) {
+          sendJson(res, 404, { ok: false, error: `Tenant not found: ${tenantSlug}` });
+          return true;
+        }
+        sendJson(res, 200, { ok: true, user });
+      } catch (err) {
+        sendJson(res, 400, { ok: false, error: err instanceof Error ? err.message : String(err) });
+      }
+      return true;
+    }
+    const delUserMatch = url.pathname.match(/^\/api\/system\/users\/([^/]+)$/);
+    if (method === 'DELETE' && delUserMatch) {
+      const userId = decodeURIComponent(delUserMatch[1] || '');
+      const tenantSlug = (url.searchParams.get('tenant_slug') || 'default-client').trim() || 'default-client';
+      const deleted = await db.deleteUser(tenantSlug, userId);
+      sendJson(res, deleted ? 200 : 404, { ok: deleted, id: userId });
+      return true;
+    }
+  }
+
+  // Vendor Batch Detail Drawer, Inline Phone Fix & Manual Status Override
+  const groupDetailMatch = url.pathname.match(/^\/api\/system\/groups\/([^/]+)\/detail$/);
+  if (method === 'GET' && groupDetailMatch) {
+    if (!db?.isConfigured()) {
+      sendJson(res, 503, { ok: false, error: 'Database pool not configured on gateway.' });
+      return true;
+    }
+    try {
+      const groupId = decodeURIComponent(groupDetailMatch[1] || '');
+      const tenantSlug = (url.searchParams.get('tenant_slug') || 'default-client').trim() || 'default-client';
+      const detail = await db.getVendorGroupDetail(tenantSlug, groupId, userSession?.allowedStates || []);
+      if (!detail) {
+        sendJson(res, 404, { ok: false, error: 'Vendor group not found or outside your state access.' });
+        return true;
+      }
+      sendJson(res, 200, { ok: true, ...detail });
+    } catch (err) {
+      sendJson(res, 400, { ok: false, error: err instanceof Error ? err.message : String(err) });
+    }
+    return true;
+  }
+
+  const groupPhoneMatch = url.pathname.match(/^\/api\/system\/groups\/([^/]+)\/phone$/);
+  if ((method === 'PATCH' || method === 'POST') && groupPhoneMatch) {
+    if (!db?.isConfigured()) {
+      sendJson(res, 503, { ok: false, error: 'Database pool not configured on gateway.' });
+      return true;
+    }
+    try {
+      const groupId = decodeURIComponent(groupPhoneMatch[1] || '');
+      const body = await readJsonBody(req);
+      const tenantSlug = String(body.tenant_slug || 'default-client').trim() || 'default-client';
+      const cleanPhone = normalizePhone(String(body.whatsapp_no || body.phone || ''), config.DEFAULT_COUNTRY_CODE);
+      if (!/^[1-9]\d{10,14}$/.test(cleanPhone)) {
+        sendJson(res, 400, { ok: false, error: 'Valid 10-15 digit WhatsApp phone number is required.' });
+        return true;
+      }
+      const updated = await db.updateVendorGroupPhone(tenantSlug, groupId, cleanPhone, userSession?.allowedStates || []);
+      if (!updated) {
+        sendJson(res, 404, { ok: false, error: 'Vendor group not found or outside your state access.' });
+        return true;
+      }
+      sendJson(res, 200, { ok: true, group: updated });
+    } catch (err) {
+      sendJson(res, 400, { ok: false, error: err instanceof Error ? err.message : String(err) });
+    }
+    return true;
+  }
+
+  const groupStatusMatch = url.pathname.match(/^\/api\/system\/groups\/([^/]+)\/status$/);
+  if ((method === 'PATCH' || method === 'POST') && groupStatusMatch) {
+    if (!db?.isConfigured()) {
+      sendJson(res, 503, { ok: false, error: 'Database pool not configured on gateway.' });
+      return true;
+    }
+    try {
+      const groupId = decodeURIComponent(groupStatusMatch[1] || '');
+      const body = await readJsonBody(req);
+      const tenantSlug = String(body.tenant_slug || 'default-client').trim() || 'default-client';
+      const nextStatus = String(body.status || '').trim().toUpperCase();
+      if (!['PENDING', 'YES', 'NO', 'PARTIAL_ISSUE', 'NO_REPLY'].includes(nextStatus)) {
+        sendJson(res, 400, { ok: false, error: 'Invalid status value.' });
+        return true;
+      }
+      const note = String(body.note || '').trim().slice(0, 240);
+      const actor = userSession?.username || 'Callback Operator';
+      const updated = await db.updateVendorGroupStatus(
+        tenantSlug,
+        groupId,
+        nextStatus,
+        note,
+        actor,
+        userSession?.allowedStates || []
+      );
+      if (!updated) {
+        sendJson(res, 404, { ok: false, error: 'Vendor group not found or outside your state access.' });
+        return true;
+      }
+      sendJson(res, 200, { ok: true, group: updated });
+    } catch (err) {
+      sendJson(res, 400, { ok: false, error: err instanceof Error ? err.message : String(err) });
+    }
+    return true;
+  }
+
+  // Dedicated state-aware NO_REPLY transition (decoupled from CB-04 daily report)
+  if (method === 'POST' && url.pathname === '/api/system/escalations/run') {
+    if (!db?.isConfigured()) {
+      sendJson(res, 503, { ok: false, error: 'Database pool not configured on gateway.' });
+      return true;
+    }
+    try {
+      const body = await readJsonBody(req);
+      const tenantSlug = String(body.tenant_slug || 'default-client').trim() || 'default-client';
+      const out = await db.processNoReplyEscalations(tenantSlug);
+      sendJson(res, 200, { ok: true, ...out });
+    } catch (err) {
+      sendJson(res, 500, { ok: false, error: err instanceof Error ? err.message : String(err) });
+    }
+    return true;
+  }
+
   // Recovery Journal inspection & manual replay
   if (method === 'GET' && url.pathname === '/api/system/journal') {
+    if (userSession && !isRoleAllowed(userSession, ['SUPER_ADMIN'])) {
+      sendJson(res, 403, { ok: false, error: 'Forbidden: Super Admin access required.' });
+      return true;
+    }
     const records = await journal.readPendingRecords();
     sendJson(res, 200, {
       ok: true,
@@ -398,6 +631,10 @@ export async function handleSystemRoutes(
   }
 
   if (method === 'POST' && url.pathname === '/api/system/journal/replay') {
+    if (userSession && !isRoleAllowed(userSession, ['SUPER_ADMIN'])) {
+      sendJson(res, 403, { ok: false, error: 'Forbidden: Super Admin access required.' });
+      return true;
+    }
     const result = await replayPendingJournal(config, journal);
     sendJson(res, 200, {
       ok: true,
@@ -472,15 +709,19 @@ export async function handleSystemRoutes(
     }
     try {
       const body = await readJsonBody(req);
+      const requestedState = String(body.state_filter ?? body.state ?? 'ALL').trim() || 'ALL';
       const exportParams = {
         tenantSlug: String(body.tenant_slug || 'default-client').trim() || 'default-client',
         daysBack: Math.min(Math.max(Number(body.days_back) || 60, 1), 365),
         statusFilter: String(body.status_filter ?? body.status ?? 'ALL').trim().toUpperCase() || 'ALL',
-        stateFilter: String(body.state_filter ?? body.state ?? 'ALL').trim() || 'ALL',
+        stateFilter: enforceStateFilter(requestedState, userSession),
         cityFilter: String(body.city_filter ?? body.city ?? 'ALL').trim() || 'ALL',
         courierFilter: String(body.courier_filter ?? body.courier ?? 'ALL').trim() || 'ALL',
         stageFilter: String(body.stage_filter ?? body.stage ?? 'ALL').trim().toUpperCase() || 'ALL',
         waStatusFilter: String(body.wa_status_filter ?? body.wa_status ?? 'ALL').trim().toUpperCase() || 'ALL',
+        dispatchCallFilter: String(body.dispatch_call_filter ?? 'ALL').trim().toUpperCase() || 'ALL',
+        escalationCallFilter: String(body.escalation_call_filter ?? 'ALL').trim().toUpperCase() || 'ALL',
+        allowedStates: userSession?.allowedStates || [],
         dateFrom: /^\d{4}-\d{2}-\d{2}$/.test(String(body.date_from || '').trim()) ? String(body.date_from).trim() : null,
         dateTo: /^\d{4}-\d{2}-\d{2}$/.test(String(body.date_to || '').trim()) ? String(body.date_to).trim() : null,
         search: String(body.search || '').trim(),
@@ -532,30 +773,100 @@ export async function handleSystemRoutes(
   }
 
   if (method === 'POST' && url.pathname === '/api/system/report/daily') {
+    if (userSession && userSession.allowedStates.length > 0) {
+      const body = await readJsonBody(req);
+      body.state_filter = enforceStateFilter(String(body.state_filter ?? body.state ?? 'ALL'), userSession);
+      await proxyToN8n(req, res, config, '/webhook/cb-daily-report', false, Buffer.from(JSON.stringify(body), 'utf8'));
+      return true;
+    }
     await proxyToN8n(req, res, config, '/webhook/cb-daily-report', false);
     return true;
   }
 
   if (method === 'POST' && url.pathname === '/api/system/settings') {
+    if (userSession && !isRoleAllowed(userSession, ['SUPER_ADMIN', 'CALLBACK_MANAGER'])) {
+      const peek = await readJsonBody(req);
+      if (String(peek.action || 'get').toLowerCase() === 'save') {
+        sendJson(res, 403, { ok: false, error: 'Forbidden: Callback Manager or Super Admin required to change settings.' });
+        return true;
+      }
+      await proxyToN8n(req, res, config, '/webhook/cb-client-settings', false, Buffer.from(JSON.stringify(peek), 'utf8'));
+      return true;
+    }
     await proxyToN8n(req, res, config, '/webhook/cb-client-settings', false);
     return true;
   }
 
-  // Customer Care (Module 2), Calling Agent (Module 1B) & Zero-Order Analytics -> Python FastAPI care-engine
+  // WhatsApp FAQ Knowledge Base & Self-Serve Chatbot -> available to Callback & Care roles
+  if (url.pathname.startsWith('/api/system/faqs') || url.pathname === '/api/system/chatbot') {
+    const suffix = url.pathname === '/api/system/chatbot'
+      ? '/api/care/chatbot'
+      : url.pathname.replace(/^\/api\/system\/faqs/, '/api/care/faqs');
+    await proxyToCareEngine(req, res, config, method, `${suffix}${url.search}`, userSession);
+    return true;
+  }
+
+  // Customer Care (Module 2) -> Super Admin, Care Agent, or Callback Manager (plus GET ticket visibility)
   if (url.pathname.startsWith('/api/system/care/') || url.pathname === '/api/system/care/tickets') {
+    if (
+      userSession &&
+      method !== 'GET' &&
+      !isRoleAllowed(userSession, ['SUPER_ADMIN', 'CARE_AGENT', 'CALLBACK_MANAGER'])
+    ) {
+      sendJson(res, 403, { ok: false, error: 'Forbidden: Customer Care write access denied.' });
+      return true;
+    }
     const suffix = url.pathname.replace(/^\/api\/system\/care/, '/api/care');
-    await proxyToCareEngine(req, res, config, method, `${suffix}${url.search}`);
+    await proxyToCareEngine(req, res, config, method, `${suffix}${url.search}`, userSession);
     return true;
   }
 
   if (url.pathname.startsWith('/api/system/calling/') || url.pathname === '/api/system/calling/logs') {
+    if (
+      url.pathname === '/api/system/calling/config' &&
+      method !== 'GET' &&
+      userSession &&
+      !isRoleAllowed(userSession, ['SUPER_ADMIN'])
+    ) {
+      sendJson(res, 403, { ok: false, error: 'Forbidden: Super Admin required for Dograh endpoint config.' });
+      return true;
+    }
+    if (url.pathname === '/api/system/calling/enqueue' && method === 'POST') {
+      const body = await readJsonBody(req);
+      if (
+        userSession &&
+        ['CALLBACK_MANAGER', 'CALLBACK_OPERATOR'].includes(userSession.role) &&
+        String(body.mode || '').toUpperCase() === 'ZERO_ORDER_15D'
+      ) {
+        sendJson(res, 403, { ok: false, error: 'Forbidden: 15-Day Zero-Order campaign is restricted to Super Admin.' });
+        return true;
+      }
+      if (userSession && userSession.allowedStates.length > 0) {
+        body.state_filter = enforceStateFilter(String(body.state_filter || 'ALL'), userSession);
+      }
+      const suffix = url.pathname.replace(/^\/api\/system\/calling/, '/api/calling');
+      await proxyToCareEngine(
+        req,
+        res,
+        config,
+        method,
+        `${suffix}${url.search}`,
+        userSession,
+        Buffer.from(JSON.stringify(body), 'utf8')
+      );
+      return true;
+    }
     const suffix = url.pathname.replace(/^\/api\/system\/calling/, '/api/calling');
-    await proxyToCareEngine(req, res, config, method, `${suffix}${url.search}`);
+    await proxyToCareEngine(req, res, config, method, `${suffix}${url.search}`, userSession);
     return true;
   }
 
   if (method === 'GET' && url.pathname === '/api/system/analytics/zero-orders') {
-    await proxyToCareEngine(req, res, config, 'GET', `/api/analytics/zero-orders${url.search}`);
+    if (userSession && !isRoleAllowed(userSession, ['SUPER_ADMIN'])) {
+      sendJson(res, 403, { ok: false, error: 'Forbidden: Zero-Order retention module is restricted to Super Admin.' });
+      return true;
+    }
+    await proxyToCareEngine(req, res, config, 'GET', `/api/analytics/zero-orders${url.search}`, userSession);
     return true;
   }
 

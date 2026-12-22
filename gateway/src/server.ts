@@ -29,9 +29,15 @@ import {
 import {
   createAuthCookieHeader,
   createLogoutCookieHeader,
+  createUserAuthCookieHeader,
+  getAuthenticatedSession,
+  getSessionSigningKey,
+  hashPassword,
   isApiKeyConfigured,
   isApiRequestAuthorized,
   isDashboardAuthenticated,
+  isRoleAllowed,
+  verifyPasswordHash,
 } from './auth.ts';
 import { SettingsStore } from './settings-store.ts';
 import { DatabasePool } from './db.ts';
@@ -177,6 +183,16 @@ export function createHttpServer(
   db: DatabasePool = new DatabasePool(config),
   jobManager: JobManager = new JobManager()
 ): http.Server {
+  if (db.isConfigured() && config.CALLBACK_ADMIN_PASSWORD.trim()) {
+    db.ensureSeedUser(
+      'default-client',
+      config.CALLBACK_ADMIN_USERNAME || 'callback_admin',
+      'Callback Department Lead',
+      hashPassword(config.CALLBACK_ADMIN_PASSWORD),
+      'CALLBACK_MANAGER'
+    ).catch(err => logger.debug('Deferred Callback user seed', { error: String(err) }));
+  }
+
   const executeOutboundTemplate: SendTemplateExecutor = async ({
     phone,
     templateName,
@@ -621,11 +637,16 @@ export function createHttpServer(
 
     // 6b. WhatsApp Signup & Provider Mode Config (used by client-ui & dashboard)
     if (url.pathname === '/api/whatsapp/config') {
+      const session = getAuthenticatedSession(req, config);
       if (
         !isApiRequestAuthorized(req, config, settingsStore) &&
-        !isDashboardAuthenticated(req, config.DASHBOARD_PASSWORD)
+        !isDashboardAuthenticated(req, config)
       ) {
         sendJson(res, 401, { ok: false, error: 'Unauthorized' });
+        return;
+      }
+      if (session && !isRoleAllowed(session, ['SUPER_ADMIN'])) {
+        sendJson(res, 403, { ok: false, error: 'Forbidden: Super Admin access required.' });
         return;
       }
 
@@ -713,9 +734,10 @@ export function createHttpServer(
       return;
     }
 
-    // 8. Optional Dashboard Login / Logout (skipped when DASHBOARD_PASSWORD is blank)
+    // 8. Optional Dashboard Login / Logout (supports per-user cb_users + legacy DASHBOARD_PASSWORD)
     if (url.pathname === '/login') {
-      if (!config.DASHBOARD_PASSWORD) {
+      const hasDbUsers = db.isConfigured() && typeof db.hasActiveDbUsers === 'function' ? await db.hasActiveDbUsers() : false;
+      if (!config.DASHBOARD_PASSWORD && !hasDbUsers) {
         res.writeHead(302, { Location: '/' });
         res.end();
         return;
@@ -728,38 +750,96 @@ export function createHttpServer(
       if (method === 'POST') {
         const raw = await readBody(req);
         const params = new URLSearchParams(raw);
-        const password = params.get('password') || '';
-        if (password === config.DASHBOARD_PASSWORD) {
+        const username = String(params.get('username') || '').trim();
+        const password = String(params.get('password') || '');
+
+        if (
+          config.DASHBOARD_PASSWORD &&
+          (!username || username.toLowerCase() === 'admin') &&
+          password === config.DASHBOARD_PASSWORD
+        ) {
+          const adminSession = {
+            userId: 'super-admin',
+            username: 'admin',
+            fullName: 'Super Admin',
+            role: 'SUPER_ADMIN' as const,
+            tenantSlug: 'default-client',
+            allowedStates: [],
+            isLegacySuperAdmin: true,
+          };
           res.writeHead(302, {
             Location: '/',
-            'Set-Cookie': createAuthCookieHeader(password),
+            'Set-Cookie': createUserAuthCookieHeader(adminSession, getSessionSigningKey(config)),
           });
           res.end();
-        } else {
-          res.writeHead(401, { 'Content-Type': 'text/html; charset=utf-8' });
-          res.end(renderLoginPage(true));
+          return;
         }
+
+        if (username && db.isConfigured()) {
+          const user = await db.findUserByUsername(username).catch(() => null);
+          if (user && verifyPasswordHash(password, user.password_hash)) {
+            await db.touchUserLogin(user.id).catch(() => undefined);
+            const userSession = {
+              userId: user.id,
+              username: user.username,
+              fullName: user.full_name,
+              role: user.role,
+              tenantSlug: user.tenant_slug || 'default-client',
+              allowedStates: Array.isArray(user.allowed_states) ? user.allowed_states : [],
+            };
+            const targetLoc =
+              user.role === 'CALLBACK_MANAGER' || user.role === 'CALLBACK_OPERATOR'
+                ? '/callback'
+                : user.role === 'CARE_AGENT'
+                  ? '/#care'
+                  : '/';
+            res.writeHead(302, {
+              Location: targetLoc,
+              'Set-Cookie': createUserAuthCookieHeader(userSession, getSessionSigningKey(config)),
+            });
+            res.end();
+            return;
+          }
+        }
+
+        res.writeHead(401, { 'Content-Type': 'text/html; charset=utf-8' });
+        res.end(renderLoginPage(true));
         return;
       }
     }
 
-    if (url.pathname === '/logout' && method === 'POST') {
+    if (url.pathname === '/logout' && (method === 'POST' || method === 'GET')) {
+      const hasDbUsers = db.isConfigured() && typeof db.hasActiveDbUsers === 'function' ? await db.hasActiveDbUsers() : false;
       res.writeHead(302, {
-        Location: config.DASHBOARD_PASSWORD ? '/login' : '/',
+        Location: config.DASHBOARD_PASSWORD || hasDbUsers ? '/login' : '/',
         'Set-Cookie': createLogoutCookieHeader(),
       });
       res.end();
       return;
     }
 
-    // 8. Dashboard Authentication Gate (only enforced if DASHBOARD_PASSWORD is non-empty)
-    if (!isDashboardAuthenticated(req, config.DASHBOARD_PASSWORD)) {
+    // 8. Dashboard Authentication Gate
+    const hasDbUsers =
+      config.DASHBOARD_PASSWORD.trim().length > 0 || !db.isConfigured() || typeof db.hasActiveDbUsers !== 'function'
+        ? false
+        : await db.hasActiveDbUsers();
+    if (!isDashboardAuthenticated(req, config, hasDbUsers)) {
       if (url.pathname.startsWith('/api/')) {
         sendJson(res, 401, { error: 'Unauthorized. Please login to dashboard.' });
         return;
       }
       res.writeHead(302, { Location: '/login' });
       res.end();
+      return;
+    }
+
+    const session = getAuthenticatedSession(req, config);
+    const isAdminOnlyApi =
+      url.pathname.startsWith('/api/keys') ||
+      url.pathname.startsWith('/api/n8n/') ||
+      url.pathname === '/api/session/logout';
+    if (isAdminOnlyApi && session && !isRoleAllowed(session, ['SUPER_ADMIN'])) {
+      sendJson(res, 403, { ok: false, error: 'Forbidden: Super Admin access required.' });
       return;
     }
 
@@ -978,11 +1058,26 @@ export function createHttpServer(
       return;
     }
 
-    if (method === 'GET' && url.pathname === '/api/auth/session') {
+    if (method === 'GET' && (url.pathname === '/api/auth/session' || url.pathname === '/api/auth/me')) {
       sendJson(res, 200, {
         authenticated: true,
-        passwordRequired: Boolean(config.DASHBOARD_PASSWORD),
+        passwordRequired: Boolean(config.DASHBOARD_PASSWORD) || hasDbUsers,
+        user: session || {
+          userId: 'super-admin',
+          username: 'admin',
+          fullName: 'Super Admin',
+          role: 'SUPER_ADMIN',
+          tenantSlug: 'default-client',
+          allowedStates: [],
+        },
       });
+      return;
+    }
+
+    const adminPagePaths = new Set(['/control-plane', '/system', '/api-keys', '/api-key', '/n8n', '/gateway', '/qr']);
+    if (adminPagePaths.has(url.pathname) && session && !isRoleAllowed(session, ['SUPER_ADMIN'])) {
+      res.writeHead(302, { Location: '/callback' });
+      res.end();
       return;
     }
 
@@ -1023,7 +1118,18 @@ export function createHttpServer(
       }
     }
 
+    if (method === 'GET' && (url.pathname === '/callback' || url.pathname === '/callback-portal')) {
+      if (await serveStaticFile(res, path.join(config.CLIENT_UI_DIR, 'callback.html'), 'text/html; charset=utf-8')) {
+        return;
+      }
+    }
+
     if (method === 'GET' && (url.pathname === '/' || url.pathname === '/portal')) {
+      if (session && (session.role === 'CALLBACK_MANAGER' || session.role === 'CALLBACK_OPERATOR')) {
+        res.writeHead(302, { Location: '/callback' });
+        res.end();
+        return;
+      }
       if (await serveStaticFile(res, path.join(config.CLIENT_UI_DIR, 'index.html'), 'text/html; charset=utf-8')) {
         return;
       }

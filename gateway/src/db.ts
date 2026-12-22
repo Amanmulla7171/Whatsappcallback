@@ -35,9 +35,27 @@ export interface StateRuleRow {
   day5_template_name: string;
   day3_wait_days: number | null;
   day5_wait_days: number | null;
+  escalation_call_days: number | null;
   send_start_hour: number | null;
   send_end_hour: number | null;
+  call_start_hour: number | null;
+  call_end_hour: number | null;
   is_active: boolean;
+  created_at: string;
+  updated_at: string;
+}
+
+export interface CbUserRow {
+  id: string;
+  tenant_id: string;
+  tenant_slug: string;
+  username: string;
+  full_name: string;
+  password_hash: string;
+  role: 'SUPER_ADMIN' | 'CALLBACK_MANAGER' | 'CALLBACK_OPERATOR' | 'CARE_AGENT';
+  allowed_states: string[];
+  is_active: boolean;
+  last_login_at: string | null;
   created_at: string;
   updated_at: string;
 }
@@ -51,6 +69,9 @@ export interface ExportFilterParams {
   courierFilter: string;
   stageFilter: string;
   waStatusFilter: string;
+  dispatchCallFilter?: string;
+  escalationCallFilter?: string;
+  allowedStates?: string[];
   dateFrom: string | null;
   dateTo: string | null;
   search: string;
@@ -200,8 +221,11 @@ export class DatabasePool {
       day5_template_name: string;
       day3_wait_days?: number | null;
       day5_wait_days?: number | null;
+      escalation_call_days?: number | null;
       send_start_hour?: number | null;
       send_end_hour?: number | null;
+      call_start_hour?: number | null;
+      call_end_hour?: number | null;
       is_active?: boolean;
     }
   ): Promise<StateRuleRow | null> {
@@ -215,9 +239,10 @@ export class DatabasePool {
        )
        INSERT INTO cb_state_rules (
          tenant_id, state_name, language_code, day3_template_name, day5_template_name,
-         day3_wait_days, day5_wait_days, send_start_hour, send_end_hour, is_active
+         day3_wait_days, day5_wait_days, escalation_call_days,
+         send_start_hour, send_end_hour, call_start_hour, call_end_hour, is_active
        )
-       SELECT t.id, TRIM($2), TRIM($3), TRIM($4), TRIM($5), $6::int, $7::int, $8::int, $9::int, COALESCE($10::boolean, TRUE)
+       SELECT t.id, TRIM($2), TRIM($3), TRIM($4), TRIM($5), $6::int, $7::int, $8::int, $9::int, $10::int, $11::int, $12::int, COALESCE($13::boolean, TRUE)
        FROM t
        ON CONFLICT (tenant_id, state_name) DO UPDATE SET
          language_code = EXCLUDED.language_code,
@@ -225,8 +250,11 @@ export class DatabasePool {
          day5_template_name = EXCLUDED.day5_template_name,
          day3_wait_days = EXCLUDED.day3_wait_days,
          day5_wait_days = EXCLUDED.day5_wait_days,
+         escalation_call_days = EXCLUDED.escalation_call_days,
          send_start_hour = EXCLUDED.send_start_hour,
          send_end_hour = EXCLUDED.send_end_hour,
+         call_start_hour = EXCLUDED.call_start_hour,
+         call_end_hour = EXCLUDED.call_end_hour,
          is_active = EXCLUDED.is_active,
          updated_at = NOW()
        RETURNING *;`,
@@ -238,8 +266,11 @@ export class DatabasePool {
         input.day5_template_name || input.day3_template_name || 'cb_delivery_confirm_v1',
         normalizeOptInt(input.day3_wait_days, 0, 60),
         normalizeOptInt(input.day5_wait_days, 1, 90),
+        normalizeOptInt(input.escalation_call_days, 1, 120),
         normalizeOptInt(input.send_start_hour, 0, 23),
         normalizeOptInt(input.send_end_hour, 1, 24),
+        normalizeOptInt(input.call_start_hour, 0, 23),
+        normalizeOptInt(input.call_end_hour, 1, 24),
         input.is_active !== false,
       ]
     );
@@ -277,6 +308,12 @@ export class DatabasePool {
       throw new Error(`Tenant not found: ${params.tenantSlug}`);
     }
 
+    const allowedStatesArr = Array.isArray(params.allowedStates)
+      ? params.allowedStates.map(s => String(s).trim().toLowerCase()).filter(Boolean)
+      : [];
+    const dispatchCallFilter = (params.dispatchCallFilter || 'ALL').trim().toUpperCase();
+    const escalationCallFilter = (params.escalationCallFilter || 'ALL').trim().toUpperCase();
+
     const args = [
       tenantId,
       params.daysBack,
@@ -290,6 +327,9 @@ export class DatabasePool {
       params.dateFrom,
       params.dateTo,
       limit,
+      dispatchCallFilter,
+      escalationCallFilter,
+      allowedStatesArr,
     ];
 
     const [vendorsRes, itemsRes, ticketsRes, zeroOrdersRes, callLogsRes] = await Promise.all([
@@ -317,6 +357,12 @@ export class DatabasePool {
            g.followup2_text,
            g.support_reason,
            COALESCE(NULLIF(g.quoted_status_note, ''), g.last_reply_text, '') AS quoted_status_note,
+           COALESCE(g.dispatch_call_status, 'PENDING') AS dispatch_call_status,
+           g.dispatch_called_at,
+           g.dispatch_call_summary,
+           COALESCE(g.escalation_call_status, 'NONE') AS escalation_call_status,
+           g.escalation_called_at,
+           COALESCE(g.escalation_call_retries, 0) AS escalation_call_retries,
            g.last_call_status,
            g.last_call_disposition,
            g.last_call_summary,
@@ -335,6 +381,9 @@ export class DatabasePool {
            AND ($6::text = 'ALL' OR LOWER(COALESCE(g.courier_names, '')) LIKE '%' || LOWER($6::text) || '%')
            AND ($7::text = 'ALL' OR g.followup_stage = $7::text)
            AND ($8::text = 'ALL' OR COALESCE(g.wa_delivery_status, 'PENDING') = $8::text)
+           AND ($13::text = 'ALL' OR COALESCE(g.dispatch_call_status, 'PENDING') = $13::text)
+           AND ($14::text = 'ALL' OR COALESCE(g.escalation_call_status, 'NONE') = $14::text)
+           AND (COALESCE(ARRAY_LENGTH($15::text[], 1), 0) = 0 OR LOWER(COALESCE(g.state, '')) = ANY($15::text[]))
            AND (
              $9::text = ''
              OR g.enterprise_name ILIKE '%' || $9::text || '%'
@@ -354,6 +403,8 @@ export class DatabasePool {
         followup_stage: string | null;
         status: string | null;
         wa_delivery_status: string | null;
+        dispatch_call_status: string | null;
+        escalation_call_status: string | null;
         followup1_text: string | null;
         followup2_text: string | null;
         item_status: string | null;
@@ -367,6 +418,8 @@ export class DatabasePool {
            g.followup_stage,
            g.status,
            COALESCE(g.wa_delivery_status, 'PENDING') AS wa_delivery_status,
+           COALESCE(g.dispatch_call_status, 'PENDING') AS dispatch_call_status,
+           COALESCE(g.escalation_call_status, 'NONE') AS escalation_call_status,
            COALESCE(g.followup1_text, '') AS followup1_text,
            COALESCE(g.followup2_text, '') AS followup2_text,
            COALESCE(di.item_status, 'PENDING') AS item_status,
@@ -386,6 +439,9 @@ export class DatabasePool {
            AND ($6::text = 'ALL' OR LOWER(COALESCE(g.courier_names, '')) LIKE '%' || LOWER($6::text) || '%')
            AND ($7::text = 'ALL' OR g.followup_stage = $7::text)
            AND ($8::text = 'ALL' OR COALESCE(g.wa_delivery_status, 'PENDING') = $8::text)
+           AND ($13::text = 'ALL' OR COALESCE(g.dispatch_call_status, 'PENDING') = $13::text)
+           AND ($14::text = 'ALL' OR COALESCE(g.escalation_call_status, 'NONE') = $14::text)
+           AND (COALESCE(ARRAY_LENGTH($15::text[], 1), 0) = 0 OR LOWER(COALESCE(g.state, '')) = ANY($15::text[]))
            AND (
              $9::text = ''
              OR g.enterprise_name ILIKE '%' || $9::text || '%'
@@ -465,6 +521,8 @@ export class DatabasePool {
       'Location / City': r.city || '',
       Stage: r.followup_stage || 'UPLOADED',
       'WA Delivery': r.wa_delivery_status || 'PENDING',
+      'Dispatch Call': r.dispatch_call_status || 'PENDING',
+      'Escalation Call': r.escalation_call_status || 'NONE',
       'Item Exception': r.item_status || 'PENDING',
       'Issue Qty': Number(r.issue_qty || 0),
       'Issue Note': r.issue_note || '',
@@ -480,6 +538,268 @@ export class DatabasePool {
       zeroOrders: zeroOrdersRes.rows,
       callLogs: callLogsRes.rows,
     };
+  }
+
+  public async hasActiveDbUsers(): Promise<boolean> {
+    if (!this.isConfigured()) return false;
+    try {
+      const res = await this.getPool().query<{ exists: boolean }>(
+        'SELECT EXISTS(SELECT 1 FROM cb_users WHERE is_active = TRUE) AS exists;'
+      );
+      return Boolean(res.rows[0]?.exists);
+    } catch {
+      return false;
+    }
+  }
+
+  public async findUserByUsername(username: string): Promise<CbUserRow | null> {
+    const res = await this.getPool().query<CbUserRow>(
+      `SELECT u.*, t.tenant_slug
+       FROM cb_users u
+       JOIN cb_tenants t ON t.id = u.tenant_id
+       WHERE LOWER(u.username) = LOWER($1)
+         AND u.is_active = TRUE
+       LIMIT 1;`,
+      [username.trim()]
+    );
+    return res.rows[0] || null;
+  }
+
+  public async touchUserLogin(userId: string): Promise<void> {
+    await this.getPool().query('UPDATE cb_users SET last_login_at = NOW() WHERE id = $1::uuid;', [userId]);
+  }
+
+  public async ensureSeedUser(
+    tenantSlug: string,
+    username: string,
+    fullName: string,
+    passwordHash: string,
+    role: CbUserRow['role'] = 'CALLBACK_MANAGER'
+  ): Promise<void> {
+    await this.getPool().query(
+      `WITH t AS (SELECT id FROM cb_tenants WHERE tenant_slug = $1 LIMIT 1)
+       INSERT INTO cb_users (tenant_id, username, full_name, password_hash, role, allowed_states, is_active)
+       SELECT t.id, LOWER(TRIM($2)), $3, $4, $5, '{}', TRUE
+       FROM t
+       ON CONFLICT (username) DO NOTHING;`,
+      [tenantSlug, username, fullName, passwordHash, role]
+    );
+  }
+
+  public async listUsers(tenantSlug: string): Promise<Array<Omit<CbUserRow, 'password_hash'>>> {
+    const res = await this.getPool().query<Omit<CbUserRow, 'password_hash'>>(
+      `SELECT u.id, u.tenant_id, t.tenant_slug, u.username, u.full_name, u.role, u.allowed_states,
+              u.is_active, u.last_login_at, u.created_at, u.updated_at
+       FROM cb_users u
+       JOIN cb_tenants t ON t.id = u.tenant_id
+       WHERE t.tenant_slug = $1
+       ORDER BY u.created_at DESC;`,
+      [tenantSlug]
+    );
+    return res.rows;
+  }
+
+  public async upsertUser(
+    tenantSlug: string,
+    input: {
+      username: string;
+      full_name: string;
+      password_hash?: string;
+      role: CbUserRow['role'];
+      allowed_states?: string[];
+      is_active?: boolean;
+    }
+  ): Promise<Omit<CbUserRow, 'password_hash'> | null> {
+    const cleanStates = Array.isArray(input.allowed_states)
+      ? input.allowed_states.map(s => String(s).trim()).filter(Boolean)
+      : [];
+    const res = await this.getPool().query<Omit<CbUserRow, 'password_hash'>>(
+      `WITH t AS (SELECT id FROM cb_tenants WHERE tenant_slug = $1 LIMIT 1)
+       INSERT INTO cb_users (tenant_id, username, full_name, password_hash, role, allowed_states, is_active)
+       SELECT t.id, LOWER(TRIM($2)), TRIM($3), COALESCE($4, ''), $5, $6::text[], COALESCE($7::boolean, TRUE)
+       FROM t
+       ON CONFLICT (username) DO UPDATE SET
+         full_name = COALESCE(NULLIF(TRIM(EXCLUDED.full_name), ''), cb_users.full_name),
+         password_hash = CASE WHEN COALESCE($4, '') <> '' THEN $4 ELSE cb_users.password_hash END,
+         role = EXCLUDED.role,
+         allowed_states = EXCLUDED.allowed_states,
+         is_active = EXCLUDED.is_active,
+         updated_at = NOW()
+       RETURNING id, tenant_id, $1 AS tenant_slug, username, full_name, role, allowed_states, is_active, last_login_at, created_at, updated_at;`,
+      [
+        tenantSlug,
+        input.username,
+        input.full_name || input.username,
+        input.password_hash || '',
+        input.role,
+        cleanStates,
+        input.is_active !== false,
+      ]
+    );
+    return res.rows[0] || null;
+  }
+
+  public async deleteUser(tenantSlug: string, userId: string): Promise<boolean> {
+    const res = await this.getPool().query(
+      `DELETE FROM cb_users u
+       USING cb_tenants t
+       WHERE u.tenant_id = t.id
+         AND t.tenant_slug = $1
+         AND u.id = $2::uuid;`,
+      [tenantSlug, userId]
+    );
+    return (res.rowCount || 0) > 0;
+  }
+
+  public async updateVendorGroupPhone(
+    tenantSlug: string,
+    groupId: string,
+    whatsappNo: string,
+    allowedStates: string[] = []
+  ): Promise<Record<string, unknown> | null> {
+    const statesLower = allowedStates.map(s => s.toLowerCase()).filter(Boolean);
+    const res = await this.getPool().query<Record<string, unknown>>(
+      `WITH t AS (SELECT id FROM cb_tenants WHERE tenant_slug = $1 LIMIT 1),
+       upd_grp AS (
+         UPDATE cb_vendor_groups g
+         SET whatsapp_no = $3,
+             wa_delivery_error = NULL,
+             wa_delivery_status = CASE WHEN wa_delivery_status = 'FAILED' THEN 'PENDING' ELSE wa_delivery_status END,
+             updated_at = NOW()
+         FROM t
+         WHERE g.id = $2::uuid
+           AND g.tenant_id = t.id
+           AND (COALESCE(ARRAY_LENGTH($4::text[], 1), 0) = 0 OR LOWER(COALESCE(g.state, '')) = ANY($4::text[]))
+         RETURNING g.*
+       ),
+       sync_master AS (
+         UPDATE cb_franchisee_master fm
+         SET whatsapp_no = $3, updated_at = NOW()
+         FROM upd_grp ug
+         WHERE fm.tenant_id = ug.tenant_id AND fm.rmf_code = ug.rmf_code
+       )
+       SELECT * FROM upd_grp;`,
+      [tenantSlug, groupId, whatsappNo, statesLower]
+    );
+    return res.rows[0] || null;
+  }
+
+  public async updateVendorGroupStatus(
+    tenantSlug: string,
+    groupId: string,
+    status: string,
+    note: string,
+    actor: string,
+    allowedStates: string[] = []
+  ): Promise<Record<string, unknown> | null> {
+    const statesLower = allowedStates.map(s => s.toLowerCase()).filter(Boolean);
+    const res = await this.getPool().query<Record<string, unknown>>(
+      `WITH t AS (SELECT id FROM cb_tenants WHERE tenant_slug = $1 LIMIT 1),
+       upd_grp AS (
+         UPDATE cb_vendor_groups g
+         SET status = $3,
+             quoted_status_note = COALESCE(NULLIF($4, ''), g.quoted_status_note),
+             last_replied_at = NOW(),
+             updated_at = NOW()
+         FROM t
+         WHERE g.id = $2::uuid
+           AND g.tenant_id = t.id
+           AND (COALESCE(ARRAY_LENGTH($6::text[], 1), 0) = 0 OR LOWER(COALESCE(g.state, '')) = ANY($6::text[]))
+         RETURNING g.*
+       ),
+       ins_log AS (
+         INSERT INTO cb_message_logs (
+           tenant_id, group_id, direction, whatsapp_no, stage, message_body, parsed_intent, resolved_by
+         )
+         SELECT ug.tenant_id, ug.id, 'MANUAL', ug.whatsapp_no, ug.followup_stage, COALESCE(NULLIF($4, ''), 'Manual status: ' || $3), $3, $5
+         FROM upd_grp ug
+       )
+       SELECT * FROM upd_grp;`,
+      [tenantSlug, groupId, status, note, actor, statesLower]
+    );
+    return res.rows[0] || null;
+  }
+
+  public async getVendorGroupDetail(
+    tenantSlug: string,
+    groupId: string,
+    allowedStates: string[] = []
+  ): Promise<{
+    group: Record<string, unknown>;
+    items: Array<Record<string, unknown>>;
+    messages: Array<Record<string, unknown>>;
+    calls: Array<Record<string, unknown>>;
+    tickets: Array<Record<string, unknown>>;
+  } | null> {
+    const pool = this.getPool();
+    const statesLower = allowedStates.map(s => s.toLowerCase()).filter(Boolean);
+    const grpRes = await pool.query<Record<string, unknown>>(
+      `SELECT g.*, TO_CHAR(g.billing_date, 'DD-MM-YYYY') AS billing_date_fmt
+       FROM cb_vendor_groups g
+       JOIN cb_tenants t ON t.id = g.tenant_id
+       WHERE t.tenant_slug = $1
+         AND g.id = $2::uuid
+         AND (COALESCE(ARRAY_LENGTH($3::text[], 1), 0) = 0 OR LOWER(COALESCE(g.state, '')) = ANY($3::text[]))
+       LIMIT 1;`,
+      [tenantSlug, groupId, statesLower]
+    );
+    const group = grpRes.rows[0];
+    if (!group) return null;
+
+    const [itemsRes, msgsRes, callsRes, tktRes] = await Promise.all([
+      pool.query<Record<string, unknown>>(
+        `SELECT id, excel_row_no, sr_no, invoice_no, product_name, qty, total_amount, dispatch_doc_no,
+                courier_name, item_status, issue_qty, issue_note, admin_remark
+         FROM cb_dispatch_items
+         WHERE group_id = $1::uuid
+         ORDER BY excel_row_no ASC;`,
+        [groupId]
+      ),
+      pool.query<Record<string, unknown>>(
+        `SELECT id, direction, wa_message_id, whatsapp_no, stage, message_body, parsed_intent, resolved_by,
+                delivery_status, delivery_error, created_at
+         FROM cb_message_logs
+         WHERE group_id = $1::uuid
+         ORDER BY created_at DESC
+         LIMIT 50;`,
+        [groupId]
+      ),
+      pool.query<Record<string, unknown>>(
+        `SELECT id, trigger_reason, language_code, language_label, provider, workflow_run_id, workflow_run_name,
+                call_status, call_disposition, duration_sec, recording_url, transcript_text, ai_summary,
+                department_routed, error_message, created_at, completed_at
+         FROM cb_call_logs
+         WHERE group_id = $1::uuid
+         ORDER BY created_at DESC
+         LIMIT 30;`,
+        [groupId]
+      ).catch(() => ({ rows: [] as Array<Record<string, unknown>> })),
+      pool.query<Record<string, unknown>>(
+        `SELECT id, ticket_number, issue_category, department, priority, status, resolution_code,
+                ai_summary, suggested_reply, created_at, resolved_at
+         FROM cb_support_tickets
+         WHERE group_id = $1::uuid
+         ORDER BY created_at DESC
+         LIMIT 20;`,
+        [groupId]
+      ).catch(() => ({ rows: [] as Array<Record<string, unknown>> })),
+    ]);
+
+    return {
+      group,
+      items: itemsRes.rows,
+      messages: msgsRes.rows,
+      calls: callsRes.rows,
+      tickets: tktRes.rows,
+    };
+  }
+
+  public async processNoReplyEscalations(tenantSlug: string): Promise<{ escalated_count: number; escalated_group_ids: string[] }> {
+    const res = await this.getPool().query<{ escalated_count: number; escalated_group_ids: string[] }>(
+      'SELECT * FROM cb_process_no_reply_escalations($1);',
+      [tenantSlug]
+    );
+    return res.rows[0] || { escalated_count: 0, escalated_group_ids: [] };
   }
 
   public async close(): Promise<void> {

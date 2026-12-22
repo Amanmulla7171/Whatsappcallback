@@ -38,6 +38,11 @@ ALTER TABLE cb_tenants
   ADD COLUMN IF NOT EXISTS dograh_endpoint_mode TEXT NOT NULL DEFAULT 'test',
   ADD COLUMN IF NOT EXISTS auto_call_no_reply BOOLEAN NOT NULL DEFAULT FALSE,
   ADD COLUMN IF NOT EXISTS auto_call_zero_order BOOLEAN NOT NULL DEFAULT FALSE,
+  ADD COLUMN IF NOT EXISTS auto_call_on_dispatch BOOLEAN NOT NULL DEFAULT FALSE,
+  ADD COLUMN IF NOT EXISTS escalation_call_days INT NOT NULL DEFAULT 7,
+  ADD COLUMN IF NOT EXISTS call_start_hour INT NOT NULL DEFAULT 10,
+  ADD COLUMN IF NOT EXISTS call_end_hour INT NOT NULL DEFAULT 19,
+  ADD COLUMN IF NOT EXISTS max_call_retries INT NOT NULL DEFAULT 1,
   ADD COLUMN IF NOT EXISTS updated_at TIMESTAMPTZ NOT NULL DEFAULT NOW();
 
 INSERT INTO cb_tenants (tenant_slug, tenant_name, exclude_by_hand)
@@ -88,8 +93,11 @@ CREATE TABLE IF NOT EXISTS cb_state_rules (
 ALTER TABLE cb_state_rules
   ADD COLUMN IF NOT EXISTS day3_wait_days INT,
   ADD COLUMN IF NOT EXISTS day5_wait_days INT,
+  ADD COLUMN IF NOT EXISTS escalation_call_days INT,
   ADD COLUMN IF NOT EXISTS send_start_hour INT,
-  ADD COLUMN IF NOT EXISTS send_end_hour INT;
+  ADD COLUMN IF NOT EXISTS send_end_hour INT,
+  ADD COLUMN IF NOT EXISTS call_start_hour INT,
+  ADD COLUMN IF NOT EXISTS call_end_hour INT;
 
 -- 3. Excel Uploads Audit Table
 CREATE TABLE IF NOT EXISTS cb_uploads (
@@ -340,7 +348,13 @@ ALTER TABLE cb_vendor_groups
   ADD COLUMN IF NOT EXISTS last_call_disposition TEXT,
   ADD COLUMN IF NOT EXISTS last_call_summary TEXT,
   ADD COLUMN IF NOT EXISTS last_call_recording_url TEXT,
-  ADD COLUMN IF NOT EXISTS last_called_at TIMESTAMPTZ;
+  ADD COLUMN IF NOT EXISTS last_called_at TIMESTAMPTZ,
+  ADD COLUMN IF NOT EXISTS dispatch_call_status TEXT NOT NULL DEFAULT 'PENDING',
+  ADD COLUMN IF NOT EXISTS dispatch_called_at TIMESTAMPTZ,
+  ADD COLUMN IF NOT EXISTS dispatch_call_summary TEXT,
+  ADD COLUMN IF NOT EXISTS escalation_call_status TEXT NOT NULL DEFAULT 'NONE',
+  ADD COLUMN IF NOT EXISTS escalation_called_at TIMESTAMPTZ,
+  ADD COLUMN IF NOT EXISTS escalation_call_retries INT NOT NULL DEFAULT 0;
 
 CREATE TABLE IF NOT EXISTS cb_call_logs (
   id UUID PRIMARY KEY DEFAULT gen_random_uuid(),
@@ -395,6 +409,112 @@ ON CONFLICT (version) DO NOTHING;
 INSERT INTO cb_schema_migrations (version, description)
 VALUES ('v3_module1b_dograh_calling', 'Dograh voice calling logs, last-call dispatch columns, and Zero-Order calling config')
 ON CONFLICT (version) DO NOTHING;
+
+-- 6e. Callback Department RBAC Users & FAQ Knowledge Base
+CREATE TABLE IF NOT EXISTS cb_users (
+  id UUID PRIMARY KEY DEFAULT gen_random_uuid(),
+  tenant_id UUID NOT NULL REFERENCES cb_tenants(id) ON DELETE CASCADE,
+  username TEXT UNIQUE NOT NULL,
+  full_name TEXT NOT NULL DEFAULT 'Team Member',
+  password_hash TEXT NOT NULL,
+  role TEXT NOT NULL DEFAULT 'CALLBACK_OPERATOR',
+  allowed_states TEXT[] NOT NULL DEFAULT '{}',
+  is_active BOOLEAN NOT NULL DEFAULT TRUE,
+  last_login_at TIMESTAMPTZ,
+  created_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+  updated_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
+);
+
+CREATE INDEX IF NOT EXISTS idx_cb_users_tenant_role
+  ON cb_users (tenant_id, role, is_active);
+
+CREATE TABLE IF NOT EXISTS cb_faqs (
+  id UUID PRIMARY KEY DEFAULT gen_random_uuid(),
+  tenant_id UUID NOT NULL REFERENCES cb_tenants(id) ON DELETE CASCADE,
+  category TEXT NOT NULL DEFAULT 'GENERAL',
+  language_code TEXT NOT NULL DEFAULT 'en',
+  question TEXT NOT NULL,
+  keywords TEXT[] NOT NULL DEFAULT '{}',
+  answer_text TEXT NOT NULL,
+  is_active BOOLEAN NOT NULL DEFAULT TRUE,
+  hit_count INT NOT NULL DEFAULT 0,
+  created_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+  updated_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
+);
+
+CREATE INDEX IF NOT EXISTS idx_cb_faqs_tenant_active
+  ON cb_faqs (tenant_id, is_active, language_code);
+
+INSERT INTO cb_schema_migrations (version, description)
+VALUES ('v4_callback_users_and_lifecycle', 'Department RBAC users, Day 0 dispatch call tracking, Day 7/9 escalation config, and WhatsApp FAQ chatbot')
+ON CONFLICT (version) DO NOTHING;
+
+-- 6f. Dedicated State-Aware NO_REPLY Escalation Transition (decoupled from CB-04 reporting)
+DROP FUNCTION IF EXISTS cb_process_no_reply_escalations(TEXT);
+
+CREATE OR REPLACE FUNCTION cb_process_no_reply_escalations(p_tenant_slug TEXT DEFAULT 'default-client')
+RETURNS TABLE (
+  escalated_count INT,
+  escalated_group_ids UUID[]
+)
+LANGUAGE plpgsql
+AS $$
+DECLARE
+  v_tenant_id UUID;
+  v_default_esc_days INT := 7;
+  v_today DATE := (NOW() AT TIME ZONE 'Asia/Kolkata')::date;
+BEGIN
+  SELECT t.id, GREATEST(1, COALESCE(t.escalation_call_days, 7))
+  INTO v_tenant_id, v_default_esc_days
+  FROM cb_tenants t
+  WHERE t.tenant_slug = p_tenant_slug
+  LIMIT 1;
+
+  IF v_tenant_id IS NULL THEN
+    RETURN QUERY SELECT 0, ARRAY[]::UUID[];
+    RETURN;
+  END IF;
+
+  RETURN QUERY
+  WITH fallback_rule AS (
+    SELECT sr.escalation_call_days
+    FROM cb_state_rules sr
+    WHERE sr.tenant_id = v_tenant_id
+      AND sr.is_active = TRUE
+      AND LOWER(TRIM(sr.state_name)) IN ('other', 'other states', 'default', '*')
+    ORDER BY CASE LOWER(TRIM(sr.state_name)) WHEN 'other' THEN 1 WHEN 'other states' THEN 2 WHEN 'default' THEN 3 ELSE 4 END
+    LIMIT 1
+  ),
+  due_ids AS (
+    SELECT g.id,
+           GREATEST(1, COALESCE(sr.escalation_call_days, fr.escalation_call_days, v_default_esc_days)) AS esc_days
+    FROM cb_vendor_groups g
+    LEFT JOIN cb_state_rules sr
+      ON sr.tenant_id = g.tenant_id
+      AND sr.is_active = TRUE
+      AND LOWER(TRIM(sr.state_name)) = LOWER(TRIM(COALESCE(g.state, '')))
+    LEFT JOIN fallback_rule fr ON TRUE
+    WHERE g.tenant_id = v_tenant_id
+      AND g.status = 'PENDING'
+      AND g.followup_stage = 'DAY_5_SENT'
+      AND (g.day5_sent_at IS NULL OR g.day5_sent_at < NOW() - INTERVAL '24 hours')
+      AND g.billing_date <= v_today - GREATEST(1, COALESCE(sr.escalation_call_days, fr.escalation_call_days, v_default_esc_days))
+  ),
+  upd AS (
+    UPDATE cb_vendor_groups g
+    SET
+      status = 'NO_REPLY',
+      support_notified_at = COALESCE(g.support_notified_at, NOW()),
+      support_reason = COALESCE(NULLIF(g.support_reason, ''), 'NO_REPLY_AFTER_DAY_' || d.esc_days::text),
+      followup2_text = COALESCE(g.followup2_text, 'No Reply After Day +' || d.esc_days::text || ' (Escalated)'),
+      updated_at = NOW()
+    FROM due_ids d
+    WHERE g.id = d.id
+    RETURNING g.id
+  )
+  SELECT COUNT(*)::int, COALESCE(ARRAY_AGG(id), ARRAY[]::UUID[]) FROM upd;
+END;
+$$;
 
 -- 7. Atomic Claim Function for CB-02 (honors per-state wait days, send hours & 'other' fallback)
 DROP FUNCTION IF EXISTS cb_claim_due_followups(TEXT, UUID, INT);

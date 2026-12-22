@@ -40,6 +40,15 @@
     return s;
   }
 
+  function safeExcelString(val) {
+    const str = String(val ?? '');
+    // Prevent CSV/Excel formula injection when opening untrusted vendor text
+    if (/^[=+\-@\t\r]/.test(str)) {
+      return `'${str}`;
+    }
+    return str;
+  }
+
   function buildWorksheetXml(headers, rows) {
     const allRows = [headers, ...rows];
     const rowXml = allRows.map((row, rIdx) => {
@@ -51,7 +60,7 @@
           return `<c r="${ref}"><v>${val}</v></c>`;
         }
         const styleAttr = isHeader ? ' s="1"' : '';
-        return `<c r="${ref}" t="inlineStr"${styleAttr}><is><t xml:space="preserve">${escXml(val)}</t></is></c>`;
+        return `<c r="${ref}" t="inlineStr"${styleAttr}><is><t xml:space="preserve">${escXml(safeExcelString(val))}</t></is></c>`;
       }).join('');
       return `<row r="${rNum}">${cells}</row>`;
     }).join('');

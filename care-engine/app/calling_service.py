@@ -218,6 +218,8 @@ async def fetch_dograh_run_details(
 
 def normalize_call_disposition(raw_disposition: str | None, transcript_text: str = "") -> str:
     val = (raw_disposition or "").strip().upper()
+    if val in ("DISPATCH_NOTIFIED", "DISPATCH_CONFIRMED", "NOTIFIED", "INFORMED"):
+        return "DISPATCH_NOTIFIED"
     if val in ("YES_ARRIVED", "YES", "CONFIRMED", "DELIVERED", "RECEIVED"):
         return "YES_ARRIVED"
     if val in ("COURIER_DELAY", "DELAYED", "IN_TRANSIT", "NOT_ARRIVED", "NO"):
@@ -241,6 +243,19 @@ def normalize_call_disposition(raw_disposition: str | None, transcript_text: str
     return "CALLBACK_REQUESTED" if transcript_text else "NO_ANSWER"
 
 
+def is_within_ist_hours(start_hour: int = 10, end_hour: int = 19, now_utc: datetime | None = None) -> bool:
+    """Checks whether current IST hour falls within [start_hour, end_hour)."""
+    from datetime import timedelta
+
+    utc_dt = now_utc or datetime.now(timezone.utc)
+    ist_hour = (utc_dt + timedelta(hours=5, minutes=30)).hour
+    s = max(0, min(int(start_hour), 23))
+    e = max(1, min(int(end_hour), 24))
+    if s >= e:
+        return True
+    return s <= ist_hour < e
+
+
 def build_simulated_outcome_payload(
     *,
     enterprise_name: str,
@@ -254,8 +269,15 @@ def build_simulated_outcome_payload(
     docs = dispatch_nos or "recent dispatch"
     if trigger_reason == "ZERO_ORDER_15D" and disp == "YES_ARRIVED":
         disp = "ZERO_ORDER_REENGAGED"
+    elif trigger_reason == "DISPATCH_ALERT" and disp == "YES_ARRIVED":
+        disp = "DISPATCH_NOTIFIED"
 
     templates = {
+        "DISPATCH_NOTIFIED": (
+            f"Agent ({language_code}): Dispatch update for {docs} sent to {enterprise_name}. Please receive the parcel upon courier arrival.\nVendor ({enterprise_name}): Thank you, noted. We will receive {docs}.",
+            f"Day 0 dispatch alert delivered for {docs} ({enterprise_name}).",
+            28,
+        ),
         "YES_ARRIVED": (
             f"Agent ({language_code}): Dispatch confirmation for {docs}.\nVendor ({enterprise_name}): Yes, material arrived completely and checked.",
             f"Voice call confirmed arrival of {docs} for {enterprise_name}. Status can be updated to YES.",

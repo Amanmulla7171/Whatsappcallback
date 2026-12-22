@@ -4,6 +4,7 @@ import * as http from 'node:http';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
+import { fileURLToPath } from 'node:url';
 
 import {
   extractBaileysMessageText,
@@ -28,6 +29,13 @@ import {
 } from '../src/cloud-api.ts';
 import { forwardStatusToN8n, replayPendingJournal } from '../src/forwarder.ts';
 import { JobManager } from '../src/jobs.ts';
+import {
+  createUserAuthCookieHeader,
+  enforceStateFilter,
+  hashPassword,
+  verifyPasswordHash,
+  verifySignedSessionToken,
+} from '../src/auth.ts';
 import type { DatabasePool, DueFollowupRow, StateRuleRow } from '../src/db.ts';
 import type { WhatsAppSender } from '../src/baileys-client.ts';
 import type { ActivityItem, GatewayMetrics } from '../src/types.ts';
@@ -1254,4 +1262,126 @@ test('Care Engine proxy & Zero-Order routes: /api/system/care/*, /api/system/ana
   });
   assert.equal(zRes.status, 200);
   assert.equal(seenCareCalls.length, 3);
+});
+
+test('Callback RBAC login, /callback isolation, state scoping, and Meta context.id reply extraction', async t => {
+  const tempDir = fs.mkdtempSync(path.join(os.tmpdir(), 'cb-gw-rbac-'));
+  const pwHash = hashPassword('SecretPass123');
+  assert.equal(verifyPasswordHash('SecretPass123', pwHash), true);
+  assert.equal(verifyPasswordHash('WrongPass', pwHash), false);
+
+  const mockDb = {
+    isConfigured: () => true,
+    ping: async () => true,
+    hasActiveDbUsers: async () => true,
+    findUserByUsername: async (u: string) =>
+      u === 'cb_mh'
+        ? {
+            id: '11111111-1111-4111-8111-111111111111',
+            tenant_id: '22222222-2222-4222-8222-222222222222',
+            tenant_slug: 'default-client',
+            username: 'cb_mh',
+            full_name: 'Maharashtra Operator',
+            password_hash: pwHash,
+            role: 'CALLBACK_OPERATOR' as const,
+            allowed_states: ['Maharashtra'],
+            is_active: true,
+            last_login_at: null,
+            created_at: new Date().toISOString(),
+            updated_at: new Date().toISOString(),
+          }
+        : null,
+    touchUserLogin: async () => undefined,
+    ensureSeedUser: async () => undefined,
+    getVendorGroupDetail: async (_tenant: string, _gid: string, allowedStates: string[]) =>
+      allowedStates.includes('Maharashtra')
+        ? { group: { id: 'g1', state: 'Maharashtra' }, items: [], messages: [], calls: [], tickets: [] }
+        : null,
+  } as unknown as DatabasePool;
+
+  const clientUiDir = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '../../client-ui');
+  const config = loadConfig({
+    PORT: '0',
+    PROVIDER_MODE: 'simulator',
+    JOURNAL_DIR: tempDir,
+    DASHBOARD_PASSWORD: 'SuperAdminPassword!',
+    SESSION_SIGNING_SECRET: 'test_signing_secret_xyz',
+    CLIENT_UI_DIR: clientUiDir,
+    CARE_ENGINE_URL: 'http://127.0.0.1:9',
+  });
+
+  const { sender } = createMockSender(true);
+  const metrics = createMetrics();
+  const journal = new RecoveryJournal(tempDir);
+  const settingsStore = new SettingsStore(tempDir, config);
+  const server = createHttpServer(config, sender, journal, metrics, settingsStore, mockDb);
+  const baseUrl = await startServer(server);
+
+  t.after(() => {
+    server.close();
+    fs.rmSync(tempDir, { recursive: true, force: true });
+  });
+
+  // 1. Login as CALLBACK_OPERATOR redirects cleanly to /callback
+  const loginRes = await fetch(`${baseUrl}/login`, {
+    method: 'POST',
+    redirect: 'manual',
+    headers: { 'Content-Type': 'application/x-www-form-urlencoded' },
+    body: new URLSearchParams({ username: 'cb_mh', password: 'SecretPass123' }).toString(),
+  });
+  assert.equal(loginRes.status, 302);
+  assert.equal(loginRes.headers.get('location'), '/callback');
+  const setCookie = loginRes.headers.get('set-cookie') || '';
+  const cookiePair = setCookie.split(';')[0] || '';
+  assert.ok(cookiePair.includes('v2.'));
+
+  const tokenVal = decodeURIComponent(cookiePair.split('=').slice(1).join('='));
+  const parsedToken = verifySignedSessionToken(tokenVal, 'test_signing_secret_xyz');
+  assert.equal(parsedToken?.role, 'CALLBACK_OPERATOR');
+  assert.deepEqual(parsedToken?.allowedStates, ['Maharashtra']);
+  assert.equal(enforceStateFilter('Gujarat', parsedToken), 'Maharashtra');
+
+  // 2. Callback user can access /callback and /api/auth/me, but is blocked from admin routes
+  const cbPageRes = await fetch(`${baseUrl}/callback`, { headers: { Cookie: cookiePair } });
+  assert.equal(cbPageRes.status, 200);
+  const cbHtml = await cbPageRes.text();
+  assert.match(cbHtml, /Callback Service Department/);
+
+  const cpRedirect = await fetch(`${baseUrl}/control-plane`, { redirect: 'manual', headers: { Cookie: cookiePair } });
+  assert.equal(cpRedirect.status, 302);
+  assert.equal(cpRedirect.headers.get('location'), '/callback');
+
+  const keysForbidden = await fetch(`${baseUrl}/api/keys`, { headers: { Cookie: cookiePair } });
+  assert.equal(keysForbidden.status, 403);
+
+  const usersForbidden = await fetch(`${baseUrl}/api/system/users`, { headers: { Cookie: cookiePair } });
+  assert.equal(usersForbidden.status, 403);
+
+  const zoForbidden = await fetch(`${baseUrl}/api/system/analytics/zero-orders`, { headers: { Cookie: cookiePair } });
+  assert.equal(zoForbidden.status, 403);
+
+  const detRes = await fetch(`${baseUrl}/api/system/groups/g1/detail`, { headers: { Cookie: cookiePair } });
+  assert.equal(detRes.status, 200);
+
+  // 3. Meta context.id quoted reply extraction
+  const evt = extractCloudApiReplyEvent({
+    entry: [{
+      changes: [{
+        value: {
+          messages: [{
+            id: 'wamid.in.1',
+            from: '919822001122',
+            timestamp: '1765000000',
+            context: { id: 'wamid.out.original.99' },
+            text: { body: '1' },
+          }],
+        },
+      }],
+    }],
+  });
+  assert.equal(evt?.replyToMessageId, 'wamid.out.original.99');
+
+  // Suppress unused import warning check
+  const sampleCookie = createUserAuthCookieHeader(parsedToken!, 'test_signing_secret_xyz');
+  assert.ok(sampleCookie.includes('cb_wa_auth_session='));
 });

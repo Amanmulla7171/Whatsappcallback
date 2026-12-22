@@ -23,6 +23,9 @@ export interface GatewayConfig {
   CONCURRENT_SEND_RATE_PER_SEC: number;
   DEFAULT_COUNTRY_CODE: string;
   DASHBOARD_PASSWORD: string;
+  CALLBACK_ADMIN_USERNAME: string;
+  CALLBACK_ADMIN_PASSWORD: string;
+  SESSION_SIGNING_SECRET: string;
   GATEWAY_API_KEY: string;
   INTERNAL_SERVICE_SECRET: string;
   AUTH_DIR: string;
@@ -53,6 +56,18 @@ export interface InteractiveButtonInput {
   title: string;
 }
 
+export type UserRole = 'SUPER_ADMIN' | 'CALLBACK_MANAGER' | 'CALLBACK_OPERATOR' | 'CARE_AGENT';
+
+export interface AuthenticatedUserSession {
+  userId: string;
+  username: string;
+  fullName: string;
+  role: UserRole;
+  tenantSlug: string;
+  allowedStates: string[];
+  isLegacySuperAdmin?: boolean;
+}
+
 export interface CbReplyEvent {
   fromMe: boolean;
   messageId: string;
@@ -60,6 +75,7 @@ export interface CbReplyEvent {
   phone: string;
   text: string;
   buttonPayload?: string | null;
+  replyToMessageId?: string | null;
   timestamp: string;
   provider: ProviderMode | 'simulator';
   senderName?: string | null;

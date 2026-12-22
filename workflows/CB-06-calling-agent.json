@@ -40,7 +40,7 @@
     },
     {
       "parameters": {
-        "jsCode": "const body = $json.body || {};\nconst headers = $json.headers || null;\nreturn [{\n  json: {\n    is_webhook: Boolean(headers),\n    tenant_slug: String(body.tenant_slug || 'default-client').trim() || 'default-client',\n    mode: String(body.mode || 'BOTH').trim().toUpperCase(),\n    days_back: Math.min(Math.max(Number(body.days_back) || 15, 1), 180),\n    state_filter: String(body.state_filter || 'ALL').trim() || 'ALL',\n    limit: Math.min(Math.max(Number(body.limit) || 20, 1), 100),\n    simulate_outcome: body.simulate_outcome ? String(body.simulate_outcome).trim() : null\n  }\n}];"
+        "jsCode": "const body = $json.body || {};\nconst headers = $json.headers || null;\nreturn [{\n  json: {\n    is_webhook: Boolean(headers),\n    tenant_slug: String(body.tenant_slug || 'default-client').trim() || 'default-client',\n    mode: String(body.mode || 'NO_REPLY_CALLBACK').trim().toUpperCase(),\n    days_back: Math.min(Math.max(Number(body.days_back) || 15, 1), 180),\n    state_filter: String(body.state_filter || 'ALL').trim() || 'ALL',\n    limit: Math.min(Math.max(Number(body.limit) || 20, 1), 100),\n    respect_auto_flag: headers ? Boolean(body.respect_auto_flag === true) : true,\n    respect_calling_hours: headers ? Boolean(body.respect_calling_hours === true) : true,\n    simulate_outcome: body.simulate_outcome ? String(body.simulate_outcome).trim() : null\n  }\n}];"
       },
       "id": "cb06-code-norm",
       "name": "Code: Normalize Calling Params",
@@ -54,10 +54,53 @@
     {
       "parameters": {
         "method": "POST",
-        "url": "http://care-engine:8000/api/calling/enqueue",
+        "url": "http://whatsapp-gateway:3000/api/system/escalations/run",
+        "sendHeaders": true,
+        "headerParameters": {
+          "parameters": [
+            {
+              "name": "X-API-Key",
+              "value": "={{ $env.GATEWAY_API_KEY || '' }}"
+            },
+            {
+              "name": "X-Internal-Token",
+              "value": "={{ $env.INTERNAL_SERVICE_SECRET || '' }}"
+            }
+          ]
+        },
         "sendBody": true,
         "specifyBody": "json",
-        "jsonBody": "={{ JSON.stringify({ tenant_slug: $json.tenant_slug, mode: $json.mode === 'ZERO_ORDER_15D' ? 'ZERO_ORDER_15D' : 'NO_REPLY_CALLBACK', days_back: $json.days_back, state_filter: $json.state_filter, limit: $json.limit, ...( $json.simulate_outcome ? { simulate_outcome: $json.simulate_outcome } : {} ) }) }}",
+        "jsonBody": "={{ JSON.stringify({ tenant_slug: $json.tenant_slug }) }}",
+        "options": {
+          "timeout": 10000
+        }
+      },
+      "id": "cb06-http-run-escalations",
+      "name": "HTTP: Mark State NO_REPLY Escalations",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [
+        -800,
+        260
+      ],
+      "onError": "continueRegularOutput"
+    },
+    {
+      "parameters": {
+        "method": "POST",
+        "url": "http://care-engine:8000/api/calling/enqueue",
+        "sendHeaders": true,
+        "headerParameters": {
+          "parameters": [
+            {
+              "name": "X-Internal-Token",
+              "value": "={{ $env.INTERNAL_SERVICE_SECRET || '' }}"
+            }
+          ]
+        },
+        "sendBody": true,
+        "specifyBody": "json",
+        "jsonBody": "={{ JSON.stringify({ tenant_slug: $('Code: Normalize Calling Params').first().json.tenant_slug, mode: $('Code: Normalize Calling Params').first().json.mode === 'ZERO_ORDER_15D' ? 'ZERO_ORDER_15D' : ($('Code: Normalize Calling Params').first().json.mode === 'DISPATCH_ALERT' ? 'DISPATCH_ALERT' : 'NO_REPLY_CALLBACK'), days_back: $('Code: Normalize Calling Params').first().json.days_back, state_filter: $('Code: Normalize Calling Params').first().json.state_filter, limit: $('Code: Normalize Calling Params').first().json.limit, respect_auto_flag: $('Code: Normalize Calling Params').first().json.respect_auto_flag, respect_calling_hours: $('Code: Normalize Calling Params').first().json.respect_calling_hours, ...( $('Code: Normalize Calling Params').first().json.simulate_outcome ? { simulate_outcome: $('Code: Normalize Calling Params').first().json.simulate_outcome } : {} ) }) }}",
         "options": {
           "timeout": 20000
         }
@@ -112,9 +155,18 @@
       "parameters": {
         "method": "POST",
         "url": "http://care-engine:8000/api/calling/enqueue",
+        "sendHeaders": true,
+        "headerParameters": {
+          "parameters": [
+            {
+              "name": "X-Internal-Token",
+              "value": "={{ $env.INTERNAL_SERVICE_SECRET || '' }}"
+            }
+          ]
+        },
         "sendBody": true,
         "specifyBody": "json",
-        "jsonBody": "={{ JSON.stringify({ tenant_slug: $('Code: Normalize Calling Params').first().json.tenant_slug, mode: 'ZERO_ORDER_15D', days_back: $('Code: Normalize Calling Params').first().json.days_back, state_filter: $('Code: Normalize Calling Params').first().json.state_filter, limit: $('Code: Normalize Calling Params').first().json.limit, ...( $('Code: Normalize Calling Params').first().json.simulate_outcome ? { simulate_outcome: $('Code: Normalize Calling Params').first().json.simulate_outcome } : {} ) }) }}",
+        "jsonBody": "={{ JSON.stringify({ tenant_slug: $('Code: Normalize Calling Params').first().json.tenant_slug, mode: 'ZERO_ORDER_15D', days_back: $('Code: Normalize Calling Params').first().json.days_back, state_filter: $('Code: Normalize Calling Params').first().json.state_filter, limit: $('Code: Normalize Calling Params').first().json.limit, respect_auto_flag: $('Code: Normalize Calling Params').first().json.respect_auto_flag, respect_calling_hours: $('Code: Normalize Calling Params').first().json.respect_calling_hours, ...( $('Code: Normalize Calling Params').first().json.simulate_outcome ? { simulate_outcome: $('Code: Normalize Calling Params').first().json.simulate_outcome } : {} ) }) }}",
         "options": {
           "timeout": 20000
         }
@@ -204,6 +256,15 @@
       "parameters": {
         "method": "POST",
         "url": "http://care-engine:8000/api/calling/webhook",
+        "sendHeaders": true,
+        "headerParameters": {
+          "parameters": [
+            {
+              "name": "X-Internal-Token",
+              "value": "={{ $env.INTERNAL_SERVICE_SECRET || '' }}"
+            }
+          ]
+        },
         "sendBody": true,
         "specifyBody": "json",
         "jsonBody": "={{ JSON.stringify({ tenant_slug: String(($json.body || $json).tenant_slug || 'default-client'), call_log_id: ($json.body || $json).call_log_id || null, workflow_run_id: ($json.body || $json).workflow_run_id ? Number(($json.body || $json).workflow_run_id) : null, call_id: ($json.body || $json).call_id || null, customer_name: ($json.body || $json).customer_name || null, phone_number: ($json.body || $json).phone_number || null, call_disposition: ($json.body || $json).call_disposition || ($json.body || $json).outcome || null, call_status: ($json.body || $json).call_status || 'COMPLETED', recording_url: ($json.body || $json).recording_url || null, transcript_url: ($json.body || $json).transcript_url || null, transcript_text: ($json.body || $json).transcript_text || null, ai_summary: ($json.body || $json).ai_summary || null, raw_payload: $json.body || $json }) }}",
@@ -283,6 +344,17 @@
       ]
     },
     "Code: Normalize Calling Params": {
+      "main": [
+        [
+          {
+            "node": "HTTP: Mark State NO_REPLY Escalations",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "HTTP: Mark State NO_REPLY Escalations": {
       "main": [
         [
           {

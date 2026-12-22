@@ -87,6 +87,16 @@
           <span class="nav-label">15-Day Zero Orders</span>
         </button>
 
+        <button class="tab nav-item" data-tab="faq" type="button" role="tab" aria-selected="false">
+          <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"
+            stroke-linecap="round" stroke-linejoin="round">
+            <circle cx="12" cy="12" r="10" />
+            <path d="M9.09 9a3 3 0 0 1 5.83 1c0 2-3 3-3 3" />
+            <path d="M12 17h.01" />
+          </svg>
+          <span class="nav-label">FAQ Chatbot</span>
+        </button>
+
         <div class="nav-group-label">Automation &amp; Reports</div>
 
         <button class="tab nav-item" data-tab="upload" type="button" role="tab" aria-selected="false">
@@ -146,6 +156,13 @@
 
       <div class="sidebar-footer">
         <div class="sidebar-links">
+          <a href="/callback" class="sidebar-util-link" title="Dedicated Callback Dept View">
+            <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
+              <path d="M16 21v-2a4 4 0 0 0-4-4H6a4 4 0 0 0-4 4v2" />
+              <circle cx="9" cy="7" r="4" />
+            </svg>
+            <span class="nav-label">Callback Portal</span>
+          </a>
           <a href="/gateway" class="sidebar-util-link" title="Gateway QR & Direct Test">
             <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
               <path d="M5 12h14" />
@@ -222,6 +239,11 @@
         </div>
 
         <div class="status-bar">
+          <span id="userIdentityBar" class="role-chip hidden">
+            <span id="userDisplayName">Admin</span>
+            <span class="muted" id="userRoleBadge">SUPER_ADMIN</span>
+            <span class="muted" id="userStateScopeBadge"></span>
+          </span>
           <button id="waStatusBtn" class="pill pill-warn" type="button"
             title="Click to inspect WhatsApp connection or QR">
             <span class="dot"></span>
@@ -433,6 +455,22 @@
                 <option value="FAILED">Failed</option>
                 <option value="PENDING">Not Sent</option>
               </select>
+              <select id="filterDispatchCall" class="compact-select" title="Day 0 Dispatch Call">
+                <option value="ALL">All Day-0 Calls</option>
+                <option value="PENDING">Day-0 Pending</option>
+                <option value="INITIATED">Day-0 Initiated</option>
+                <option value="COMPLETED">Day-0 Completed</option>
+                <option value="NO_ANSWER">Day-0 No Answer</option>
+                <option value="FAILED">Day-0 Failed</option>
+              </select>
+              <select id="filterEscalationCall" class="compact-select" title="Day 7/9 Escalation Call">
+                <option value="ALL">All Escalation Calls</option>
+                <option value="NONE">Not Escalated</option>
+                <option value="INITIATED">Esc. Initiated</option>
+                <option value="COMPLETED">Esc. Completed</option>
+                <option value="NO_ANSWER">Esc. No Answer</option>
+                <option value="FAILED">Esc. Failed</option>
+              </select>
               <input id="filterDateFrom" class="compact-date" type="date" title="Billing Date From" />
               <input id="filterDateTo" class="compact-date" type="date" title="Billing Date To" />
               <select id="dashPageSize" class="compact-select" title="Rows per page">
@@ -511,13 +549,16 @@
             <div class="card-head">
               <div>
                 <h2>Dograh Self-Hosted Voice Server Setup</h2>
-                <p class="muted">Connected via server-side <code>DOGRAH_API_KEY</code> (kept strictly in Docker environment, never exposed to browser). <span id="callApiKeyBadge" class="badge badge-pending">Checking API Key...</span></p>
+                <p class="muted">Connected via server-side <code>DOGRAH_API_KEY</code> (kept strictly in Docker
+                  environment, never exposed to browser). <span id="callApiKeyBadge"
+                    class="badge badge-pending">Checking API Key...</span></p>
               </div>
             </div>
             <div class="form-grid-3">
               <div>
                 <label for="callDograhWebhookUrl">Dograh Server Base URL</label>
-                <input id="callDograhWebhookUrl" type="url" value="https://191-215-48-107.sslip.io" placeholder="https://191-215-48-107.sslip.io" />
+                <input id="callDograhWebhookUrl" type="url" value="https://191-215-48-107.sslip.io"
+                  placeholder="https://191-215-48-107.sslip.io" />
               </div>
               <div>
                 <label for="callDograhTriggerUuid">Agent Trigger UUID</label>
@@ -559,17 +600,20 @@
           <!-- Calling KPI Strip -->
           <div class="kpi-grid">
             <div class="kpi-card kpi-amber">
-              <div class="kpi-top"><span class="kpi-label">Eligible Queue</span><span class="kpi-dot dot-amber"></span></div>
+              <div class="kpi-top"><span class="kpi-label">Eligible Queue</span><span class="kpi-dot dot-amber"></span>
+              </div>
               <strong class="kpi-value tabular" id="callKpiQueued">-</strong>
               <span class="kpi-sub">NO_REPLY / NO / Partial batches</span>
             </div>
             <div class="kpi-card kpi-blue">
-              <div class="kpi-top"><span class="kpi-label">Calls Initiated</span><span class="kpi-dot dot-blue"></span></div>
+              <div class="kpi-top"><span class="kpi-label">Calls Initiated</span><span class="kpi-dot dot-blue"></span>
+              </div>
               <strong class="kpi-value tabular" id="callKpiPending">-</strong>
               <span class="kpi-sub">Total Dograh / Sim call logs</span>
             </div>
             <div class="kpi-card kpi-green">
-              <div class="kpi-top"><span class="kpi-label">Completed / Verified</span><span class="kpi-dot dot-green"></span></div>
+              <div class="kpi-top"><span class="kpi-label">Completed / Verified</span><span
+                  class="kpi-dot dot-green"></span></div>
               <strong class="kpi-value tabular" id="callKpiCompleted">-</strong>
               <span class="kpi-sub">Completed calls w/ disposition</span>
             </div>
@@ -580,7 +624,8 @@
               <span class="kpi-sub">Auto-routed Dept Tickets</span>
             </div>
             <div class="kpi-card kpi-slate">
-              <div class="kpi-top"><span class="kpi-label">Recordings Ready</span><span class="kpi-dot dot-slate"></span></div>
+              <div class="kpi-top"><span class="kpi-label">Recordings Ready</span><span
+                  class="kpi-dot dot-slate"></span></div>
               <strong class="kpi-value tabular" id="callKpiLanguages">0</strong>
               <span class="kpi-sub">Audio recordings captured</span>
             </div>
@@ -603,14 +648,17 @@
                 </div>
                 <div class="actions-row">
                   <button id="callRefreshBtn" class="btn btn-ghost btn-sm" type="button">Refresh</button>
+                  <button id="callRunDispatchBatchBtn" class="btn btn-primary btn-sm" type="button">Call Day-0 Dispatch</button>
                   <button id="callRunQueueBtn" class="btn btn-green btn-sm" type="button">Call No-Reply Batch</button>
-                  <button id="callRunZeroOrderBtn" class="btn btn-primary btn-sm" type="button">Call Zero-Order Batch</button>
+                  <button id="callRunZeroOrderBtn" class="btn btn-primary btn-sm" type="button">Call Zero-Order
+                    Batch</button>
                 </div>
               </div>
 
               <div class="multi-filter-bar">
                 <select id="callFilterStatus" class="compact-select">
                   <option value="ALL_LOGS">Call History Logs (cb_call_logs)</option>
+                  <option value="DISPATCH_ALERT">Day 0 Dispatch Intro Calls Only</option>
                   <option value="ELIGIBLE">Pending Callback Queue (Uncalled)</option>
                   <option value="COMPLETED">Completed Calls Only</option>
                   <option value="INITIATED">Initiated / In Progress</option>
@@ -626,7 +674,8 @@
                   <option value="gu">Gujarati (gu)</option>
                   <option value="en">English (en)</option>
                 </select>
-                <input id="callSearchInput" class="compact-date" type="search" placeholder="Search vendor, RMF, WR-..." style="min-width:150px;" />
+                <input id="callSearchInput" class="compact-date" type="search" placeholder="Search vendor, RMF, WR-..."
+                  style="min-width:150px;" />
               </div>
 
               <div class="table-wrap">
@@ -640,7 +689,9 @@
                     </tr>
                   </thead>
                   <tbody id="callTableBody">
-                    <tr><td colspan="4" class="empty-cell">Loading Calling Agent records...</td></tr>
+                    <tr>
+                      <td colspan="4" class="empty-cell">Loading Calling Agent records...</td>
+                    </tr>
                   </tbody>
                 </table>
               </div>
@@ -651,7 +702,8 @@
               <div class="card-head">
                 <div>
                   <h2 id="callDetailTitle">Select a Call or Queue Vendor</h2>
-                  <p class="muted" id="callDetailMeta">Click any call log or pending vendor on the left to trigger Dograh, listen to recordings, sync transcripts, or inspect routed department tickets.</p>
+                  <p class="muted" id="callDetailMeta">Click any call log or pending vendor on the left to trigger
+                    Dograh, listen to recordings, sync transcripts, or inspect routed department tickets.</p>
                 </div>
                 <span id="callProviderBadge" class="badge badge-pending">Dograh Ready</span>
               </div>
@@ -662,7 +714,8 @@
                     d="M22 16.92v3a2 2 0 0 1-2.18 2 19.79 19.79 0 0 1-8.63-3.07 19.5 19.5 0 0 1-6-6 19.79 19.79 0 0 1-3.07-8.67A2 2 0 0 1 4.11 2h3a2 2 0 0 1 2 1.72 12.84 12.84 0 0 0 .7 2.81 2 2 0 0 1-.45 2.11L8.09 9.91a16 16 0 0 0 6 6l1.27-1.27a2 2 0 0 1 2.11-.45 12.84 12.84 0 0 0 2.81.7A2 2 0 0 1 22 16.92z" />
                 </svg>
                 <div class="empty-title">No Call Selected</div>
-                <p class="muted">Select a call record on the left to play Dograh recordings, sync run transcripts, or trigger a live test call.</p>
+                <p class="muted">Select a call record on the left to play Dograh recordings, sync run transcripts, or
+                  trigger a live test call.</p>
               </div>
 
               <div id="callDetailPanel" class="hidden">
@@ -672,10 +725,12 @@
                     <strong>Call Recording &amp; Voice Stream</strong>
                     <span class="muted tabular" id="callDurationChip">00:00</span>
                   </div>
-                  <div id="callAudioStatus" class="muted" style="font-size:12px;">No recording synced yet. Click "Sync from Dograh" after call completes.</div>
+                  <div id="callAudioStatus" class="muted" style="font-size:12px;">No recording synced yet. Click "Sync
+                    from Dograh" after call completes.</div>
                   <audio id="callAudioPlayer" controls class="hidden" style="width:100%;margin-top:8px;"></audio>
                   <div class="actions-row" style="margin-top:8px;">
-                    <button type="button" class="btn btn-primary btn-sm" id="callSyncRunBtn">Sync Status &amp; Recording from Dograh</button>
+                    <button type="button" class="btn btn-primary btn-sm" id="callSyncRunBtn">Sync Status &amp; Recording
+                      from Dograh</button>
                     <button type="button" class="btn btn-ghost btn-sm" id="callPlayPreviewBtn">Preview Summary</button>
                   </div>
                 </div>
@@ -963,7 +1018,8 @@
                 <input id="zoSearchInput" class="compact-date" type="search"
                   placeholder="Search franchisee, RMF, state..." style="min-width:200px;" />
                 <button id="zoRefreshBtn" class="btn btn-ghost btn-sm" type="button">Analyze</button>
-                <button id="zoTriggerCallsBtn" class="btn btn-green btn-sm" type="button">Auto-Call All (Dograh)</button>
+                <button id="zoTriggerCallsBtn" class="btn btn-green btn-sm" type="button">Auto-Call All
+                  (Dograh)</button>
                 <button id="zoExportBtn" class="btn btn-primary btn-sm" type="button">Download Zero-Orders
                   (.xlsx)</button>
               </div>
@@ -986,7 +1042,9 @@
                   </tr>
                 </thead>
                 <tbody id="zoTableBody">
-                  <tr><td colspan="10" class="empty-cell">Open this view to run 15-day zero-order analysis.</td></tr>
+                  <tr>
+                    <td colspan="10" class="empty-cell">Open this view to run 15-day zero-order analysis.</td>
+                  </tr>
                 </tbody>
               </table>
             </div>
@@ -1020,6 +1078,11 @@
                 <label for="uploadTenantInput">Client / Tenant Slug</label>
                 <input id="uploadTenantInput" type="text" value="default-client" />
               </div>
+
+              <label class="checkbox-row" style="margin-bottom:14px;">
+                <input id="uploadAutoDispatchCall" type="checkbox" />
+                <span><strong>Immediately run Day 0 Dispatch Intro Calls (Dograh)</strong> after Excel commit</span>
+              </label>
 
               <button id="uploadSubmitBtn" class="btn btn-primary btn-full" type="button">Upload &amp; Process
                 Sheet</button>
@@ -1115,6 +1178,22 @@
                     <option value="FAILED">Failed</option>
                     <option value="PENDING">Not Sent</option>
                   </select>
+                  <select id="repDispatchCallFilter" class="compact-select" title="Day 0 Dispatch Call">
+                    <option value="ALL">All Day-0 Calls</option>
+                    <option value="PENDING">Day-0 Pending</option>
+                    <option value="INITIATED">Day-0 Initiated</option>
+                    <option value="COMPLETED">Day-0 Completed</option>
+                    <option value="NO_ANSWER">Day-0 No Answer</option>
+                    <option value="FAILED">Day-0 Failed</option>
+                  </select>
+                  <select id="repEscalationCallFilter" class="compact-select" title="Escalation Call">
+                    <option value="ALL">All Escalation Calls</option>
+                    <option value="NONE">Not Escalated</option>
+                    <option value="INITIATED">Esc. Initiated</option>
+                    <option value="COMPLETED">Esc. Completed</option>
+                    <option value="NO_ANSWER">Esc. No Answer</option>
+                    <option value="FAILED">Esc. Failed</option>
+                  </select>
                   <input id="repDateFrom" class="compact-date" type="date" title="Billing Date From" />
                   <input id="repDateTo" class="compact-date" type="date" title="Billing Date To" />
                   <input id="repSearch" class="compact-date" type="search" placeholder="Search vendor/doc..."
@@ -1190,9 +1269,36 @@
                   <input id="custDay5Days" type="number" min="1" max="90" value="5" />
                 </div>
                 <div>
+                  <label for="custEscCallDays">Escalation Call (Day 7/9)</label>
+                  <input id="custEscCallDays" type="number" min="1" max="120" value="7" />
+                </div>
+                <div>
+                  <label for="custCallStartHour">Call Start Hr (IST)</label>
+                  <input id="custCallStartHour" type="number" min="0" max="23" value="10" />
+                </div>
+                <div>
+                  <label for="custCallEndHour">Call End Hr (IST)</label>
+                  <input id="custCallEndHour" type="number" min="1" max="24" value="19" />
+                </div>
+                <div>
+                  <label for="custMaxCallRetries">Max Call Retries</label>
+                  <input id="custMaxCallRetries" type="number" min="0" max="5" value="1" />
+                </div>
+                <div>
                   <label for="custZeroOrderDays">Zero-Order Lookback</label>
                   <input id="custZeroOrderDays" type="number" min="1" max="180" value="15" />
                 </div>
+              </div>
+
+              <div class="checkbox-grid" style="margin-bottom:12px;">
+                <label class="checkbox-row">
+                  <input id="custAutoCallDispatch" type="checkbox" />
+                  <span>Auto-Call on Excel Upload (Day 0)</span>
+                </label>
+                <label class="checkbox-row">
+                  <input id="custAutoCallNoReply" type="checkbox" />
+                  <span>Auto-Call No-Reply Escalations</span>
+                </label>
               </div>
 
               <label style="margin-top:4px;">Department WhatsApp Routing Directory (Customer Care)</label>
@@ -1308,12 +1414,24 @@
                   <input id="srDay5Days" type="number" min="1" max="90" placeholder="e.g. 5 or 8" />
                 </div>
                 <div>
-                  <label for="srStartHour">Send Window Start Hr IST (0&ndash;23)</label>
+                  <label for="srEscDays">Escalation Call Day (7/9)</label>
+                  <input id="srEscDays" type="number" min="1" max="120" placeholder="e.g. 7 or 9" />
+                </div>
+                <div>
+                  <label for="srStartHour">WA Start Hr IST (0&ndash;23)</label>
                   <input id="srStartHour" type="number" min="0" max="23" placeholder="9 (optional)" />
                 </div>
                 <div>
-                  <label for="srEndHour">Send Window End Hr IST (1&ndash;24)</label>
+                  <label for="srEndHour">WA End Hr IST (1&ndash;24)</label>
                   <input id="srEndHour" type="number" min="1" max="24" placeholder="20 (optional)" />
+                </div>
+                <div>
+                  <label for="srCallStartHour">Call Start Hr IST</label>
+                  <input id="srCallStartHour" type="number" min="0" max="23" placeholder="10" />
+                </div>
+                <div>
+                  <label for="srCallEndHour">Call End Hr IST</label>
+                  <input id="srCallEndHour" type="number" min="1" max="24" placeholder="19" />
                 </div>
               </div>
               <button id="srSaveBtn" class="btn btn-green btn-sm" type="button">Save State Rule</button>
@@ -1361,6 +1479,140 @@
                   Now</button>
               </div>
               <pre id="journalOut" class="code-out hidden" style="margin-top:12px;"></pre>
+            </div>
+          </div>
+
+          <div id="teamUsersCard" class="card" style="margin-top:18px;">
+            <div class="card-head">
+              <div>
+                <h2>Department Logins &amp; Role Access (Callback Dashboard)</h2>
+                <p class="muted">Issue username + password credentials for your Callback Department team (<code>/callback</code>) and optionally restrict them to specific states.</p>
+              </div>
+              <button id="usersRefreshBtn" class="btn btn-ghost btn-sm" type="button">Refresh Logins</button>
+            </div>
+            <div class="form-grid-3">
+              <div>
+                <label for="usrUsername">Login Username</label>
+                <input id="usrUsername" type="text" placeholder="e.g. callback_mh" />
+              </div>
+              <div>
+                <label for="usrFullName">Full Name</label>
+                <input id="usrFullName" type="text" placeholder="e.g. Priya Deshmukh" />
+              </div>
+              <div>
+                <label for="usrPassword">Password (min 6 chars)</label>
+                <input id="usrPassword" type="password" placeholder="Leave blank on edit to keep existing" />
+              </div>
+              <div>
+                <label for="usrRole">Role</label>
+                <select id="usrRole">
+                  <option value="CALLBACK_OPERATOR">CALLBACK_OPERATOR (/callback Workspace)</option>
+                  <option value="CALLBACK_MANAGER">CALLBACK_MANAGER (/callback + Rules)</option>
+                  <option value="CARE_AGENT">CARE_AGENT (Customer Care Inbox)</option>
+                  <option value="SUPER_ADMIN">SUPER_ADMIN (Full Access)</option>
+                </select>
+              </div>
+              <div>
+                <label for="usrAllowedStates">Allowed States (comma-separated, blank = ALL)</label>
+                <input id="usrAllowedStates" type="text" placeholder="Maharashtra, Gujarat" />
+              </div>
+              <div style="display:flex;align-items:flex-end;padding-bottom:12px;">
+                <button id="usrSaveBtn" class="btn btn-green btn-sm" type="button">Save / Update Login</button>
+              </div>
+            </div>
+            <div class="table-wrap" style="margin-top:8px;">
+              <table class="data-table">
+                <thead>
+                  <tr>
+                    <th>Username</th>
+                    <th>Full Name</th>
+                    <th>Role</th>
+                    <th>State Scope</th>
+                    <th>Last Login</th>
+                    <th>Action</th>
+                  </tr>
+                </thead>
+                <tbody id="usrTableBody">
+                  <tr><td colspan="6" class="empty-cell">Loading team accounts...</td></tr>
+                </tbody>
+              </table>
+            </div>
+          </div>
+        </section>
+
+        <!-- =========================================================
+             TAB 7B: WHATSAPP FAQ CHATBOT KNOWLEDGE BASE
+             ========================================================= -->
+        <section id="tab-faq" class="tab-panel">
+          <div class="two-col">
+            <div class="card">
+              <h2>WhatsApp FAQ Knowledge Base</h2>
+              <p class="muted" style="margin-bottom:12px;">Vendors texting custom questions on WhatsApp are answered automatically from these FAQs and live dispatch tracking before Customer Care ticket escalation.</p>
+              <input id="faqEditId" type="hidden" />
+              <div class="form-grid-2">
+                <div>
+                  <label for="faqCategory">Category</label>
+                  <select id="faqCategory">
+                    <option value="GENERAL">GENERAL</option>
+                    <option value="TRACKING">TRACKING / COURIER</option>
+                    <option value="RETURNS">RETURNS / DAMAGE</option>
+                    <option value="BILLING">INVOICE / GST</option>
+                  </select>
+                </div>
+                <div>
+                  <label for="faqLang">Language</label>
+                  <select id="faqLang">
+                    <option value="en">English (en)</option>
+                    <option value="hi">Hindi (hi)</option>
+                    <option value="mr">Marathi (mr)</option>
+                    <option value="gu">Gujarati (gu)</option>
+                  </select>
+                </div>
+              </div>
+              <label for="faqQuestion">Question / Topic Title</label>
+              <input id="faqQuestion" type="text" placeholder="e.g. How do I get courier contact or LR copy?" />
+              <label for="faqKeywords">Trigger Keywords (comma-separated)</label>
+              <input id="faqKeywords" type="text" placeholder="e.g. courier number, lr copy, contact, transporter" />
+              <label for="faqAnswer">Automated WhatsApp Answer</label>
+              <textarea id="faqAnswer" rows="4" placeholder="Write the exact helpful WhatsApp answer..."></textarea>
+              <div class="actions-row">
+                <button id="faqSaveBtn" class="btn btn-green btn-sm" type="button">Save FAQ Entry</button>
+                <button id="faqResetFormBtn" class="btn btn-ghost btn-sm" type="button">Clear Form</button>
+              </div>
+            </div>
+
+            <div class="card">
+              <h2>Test WhatsApp Chatbot (Live Lookup + FAQ + Care Fallback)</h2>
+              <p class="muted" style="margin-bottom:12px;">Simulate a vendor message to verify whether the bot replies with order tracking, an FAQ answer, or escalates to a Customer Care ticket.</p>
+              <label for="faqTestPhone">Vendor WhatsApp Number (optional for live dispatch lookup)</label>
+              <input id="faqTestPhone" type="text" placeholder="9198XXXXXXXX" />
+              <label for="faqTestInput">Vendor Message</label>
+              <textarea id="faqTestInput" rows="3" placeholder="Where is my dispatch LR number? OR 2 boxes damaged"></textarea>
+              <button id="faqTestBtn" class="btn btn-primary btn-sm" type="button">Run Chatbot Test</button>
+              <pre id="faqTestOut" class="code-out hidden" style="margin-top:12px;"></pre>
+            </div>
+          </div>
+
+          <div class="card" style="margin-top:18px;">
+            <div class="card-head">
+              <h2>Configured FAQs</h2>
+              <button id="faqRefreshBtn" class="btn btn-ghost btn-sm" type="button">Refresh FAQs</button>
+            </div>
+            <div class="table-wrap">
+              <table class="data-table">
+                <thead>
+                  <tr>
+                    <th>Category / Lang</th>
+                    <th>Question &amp; Keywords</th>
+                    <th>Answer</th>
+                    <th>Bot Hits</th>
+                    <th>Action</th>
+                  </tr>
+                </thead>
+                <tbody id="faqTableBody">
+                  <tr><td colspan="5" class="empty-cell">Open FAQ Chatbot tab to load entries.</td></tr>
+                </tbody>
+              </table>
             </div>
           </div>
         </section>
@@ -1505,6 +1757,75 @@
         <button id="refreshQrModalBtn" class="btn btn-primary btn-sm" type="button">Refresh QR</button>
         <a id="openGatewayLink" href="http://localhost:3002" target="_blank" rel="noopener"
           class="btn btn-ghost btn-sm">Open Gateway Panel</a>
+      </div>
+    </div>
+  </div>
+
+  <!-- Vendor Detail Slide-Over Drawer Modal -->
+  <div id="vendorDrawerModal" class="drawer-backdrop hidden">
+    <div class="drawer-card">
+      <div class="modal-head">
+        <div>
+          <h2 id="vdTitle">Vendor Dispatch Details</h2>
+          <p class="muted" id="vdMeta">Loading batch...</p>
+        </div>
+        <button id="vdCloseBtn" class="btn btn-ghost btn-sm" type="button">&times;</button>
+      </div>
+
+      <div class="drawer-section" style="border-top:none;margin-top:4px;padding-top:4px;">
+        <h3>Fix Phone / Trigger Actions</h3>
+        <div class="form-grid-2">
+          <div>
+            <label for="vdPhoneInput">Vendor WhatsApp Number</label>
+            <input id="vdPhoneInput" type="text" placeholder="9198XXXXXXXX" />
+          </div>
+          <div style="display:flex;align-items:flex-end;gap:8px;padding-bottom:12px;">
+            <button id="vdSavePhoneBtn" class="btn btn-primary btn-sm" type="button">Save Phone</button>
+            <button id="vdSendFollowupBtn" class="btn btn-green btn-sm" type="button">Send Follow-Up</button>
+            <button id="vdCallNowBtn" class="btn btn-ghost btn-sm" type="button">Call Now (Dograh)</button>
+          </div>
+        </div>
+        <div class="form-grid-3">
+          <div>
+            <label for="vdStatusSelect">Manual Status Override</label>
+            <select id="vdStatusSelect">
+              <option value="PENDING">PENDING</option>
+              <option value="YES">YES (Arrived)</option>
+              <option value="NO">NO (Not Arrived)</option>
+              <option value="PARTIAL_ISSUE">PARTIAL_ISSUE</option>
+              <option value="NO_REPLY">NO_REPLY</option>
+            </select>
+          </div>
+          <div>
+            <label for="vdStatusNoteInput">Operator Note</label>
+            <input id="vdStatusNoteInput" type="text" placeholder="Reason / courier ref" />
+          </div>
+          <div style="display:flex;align-items:flex-end;padding-bottom:12px;">
+            <button id="vdSaveStatusBtn" class="btn btn-ghost btn-sm" type="button">Update Status</button>
+          </div>
+        </div>
+      </div>
+
+      <div class="drawer-section">
+        <h3>Dispatch Line Items</h3>
+        <div class="table-wrap">
+          <table class="data-table">
+            <thead>
+              <tr><th>Invoice</th><th>Product</th><th>Qty</th><th>Amount</th><th>Item Status</th></tr>
+            </thead>
+            <tbody id="vdItemsBody"></tbody>
+          </table>
+        </div>
+      </div>
+
+      <div class="drawer-section">
+        <h3>Voice Call Recordings &amp; Summaries (Day 0 &amp; Escalation)</h3>
+        <div id="vdCallsBody" class="ticket-timeline"></div>
+      </div>
+
+      <div class="drawer-section">
+        <h3>WhatsApp Audit Log &amp; Linked Tickets</h3>
+        <div id="vdMessagesBody" class="ticket-timeline"></div>
       </div>
     </div>
   </div>
