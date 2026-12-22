@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import asyncio
 import logging
 import random
 import re
@@ -27,7 +28,9 @@ from .config import CareSettings, load_settings
 from .db import CareDatabase
 from .triage_graph import build_triage_graph
 from .utils import care_window_status as _care_window_status
+from .utils import compute_available_call_slots as _compute_available_call_slots
 from .utils import compute_sla_due as _compute_sla_due
+from .utils import is_small_talk_greeting as _is_small_talk_greeting
 from .utils import match_best_faq as _match_best_faq
 from .zero_orders import fetch_zero_order_franchisees
 
@@ -37,6 +40,7 @@ logger = logging.getLogger("cb_care.api")
 settings: CareSettings = load_settings()
 db = CareDatabase(settings)
 triage_graph = build_triage_graph(settings)
+_background_tasks: set[asyncio.Task[Any]] = set()
 
 
 async def _send_via_gateway(
@@ -123,6 +127,7 @@ class TriageRequest(BaseModel):
     total_amount: float = 0.0
     source_channel: str = "WHATSAPP_CUSTOM"
     message_text: str = Field(..., min_length=1)
+    conversation_history: list[str] = Field(default_factory=list)
     notify_department: bool = True
 
 
@@ -166,8 +171,7 @@ def health() -> dict[str, Any]:
     }
 
 
-@app.post("/api/care/triage")
-async def triage_issue(req: TriageRequest) -> dict[str, Any]:
+def _db_load_triage_context(req: TriageRequest) -> tuple[dict[str, Any], dict[str, Any] | None]:
     with db.connection() as conn:
         tenant = conn.execute(
             "SELECT id, support_whatsapp_no, department_contacts_json FROM cb_tenants WHERE tenant_slug = %s LIMIT 1",
@@ -201,45 +205,35 @@ async def triage_issue(req: TriageRequest) -> dict[str, Any]:
                     """,
                     (tenant["id"], digits),
                 ).fetchone()
+        return tenant, group_row
 
-    enterprise_name = (group_row or {}).get("enterprise_name") or req.enterprise_name or "Unknown Vendor"
-    rmf_code = (group_row or {}).get("rmf_code") or req.rmf_code or ""
-    state_name = (group_row or {}).get("state") or req.state or ""
-    city_name = (group_row or {}).get("city") or req.city or ""
-    distributor_name = (group_row or {}).get("distributor_name") or req.distributor_name or ""
-    courier_names = (group_row or {}).get("courier_names") or req.courier_names or ""
-    whatsapp_no = (group_row or {}).get("whatsapp_no") or req.whatsapp_no or ""
-    total_amount = float((group_row or {}).get("total_amount") or req.total_amount or 0)
-    resolved_group_id = (group_row or {}).get("id")
 
-    graph_out = await triage_graph.ainvoke(
-        {
-            "message_text": req.message_text,
-            "enterprise_name": enterprise_name,
-            "rmf_code": rmf_code,
-            "state_name": state_name,
-            "courier_names": courier_names,
-            "total_amount": total_amount,
-            "source_channel": req.source_channel,
-        }
-    )
-
-    category = graph_out["issue_category"]
-    department = graph_out["department"]
-    priority = graph_out["priority"]
-    lang = graph_out["language_code"]
-    is_partial = bool(graph_out.get("is_partial_delivery"))
-    ai_summary = graph_out["ai_summary"]
-    suggested_reply = graph_out["suggested_reply"]
-    triage_mode = graph_out["triage_mode"]
-    llm_model = graph_out["llm_model"]
-    tokens_used = int(graph_out.get("tokens_used") or 0)
-    latency_ms = int(graph_out.get("latency_ms") or 1)
-    quoted_excerpt = f'"{req.message_text.strip()[:160]}"'
-    sla_due = _compute_sla_due(priority)
-
+def _db_persist_triage_ticket(
+    *,
+    req: TriageRequest,
+    tenant_id: Any,
+    resolved_group_id: Any,
+    rmf_code: str,
+    enterprise_name: str,
+    whatsapp_no: str,
+    state_name: str,
+    city_name: str,
+    distributor_name: str,
+    category: str,
+    department: str,
+    priority: str,
+    lang: str,
+    is_partial: bool,
+    ai_summary: str,
+    suggested_reply: str,
+    triage_mode: str,
+    llm_model: str,
+    tokens_used: int,
+    latency_ms: int,
+    quoted_excerpt: str,
+    sla_due: datetime,
+) -> tuple[dict[str, Any], bool]:
     with db.connection() as conn:
-        # 24h anti-spam deduplication against an open ticket for the same vendor batch
         existing = None
         if resolved_group_id:
             existing = conn.execute(
@@ -252,7 +246,7 @@ async def triage_issue(req: TriageRequest) -> dict[str, Any]:
                 ORDER BY created_at DESC
                 LIMIT 1
                 """,
-                (tenant["id"], resolved_group_id),
+                (tenant_id, resolved_group_id),
             ).fetchone()
 
         deduplicated = False
@@ -290,7 +284,7 @@ async def triage_issue(req: TriageRequest) -> dict[str, Any]:
                 RETURNING *
                 """,
                 (
-                    tenant["id"],
+                    tenant_id,
                     ticket_num,
                     resolved_group_id,
                     req.call_log_id,
@@ -323,7 +317,7 @@ async def triage_issue(req: TriageRequest) -> dict[str, Any]:
             """,
             (
                 ticket["id"],
-                tenant["id"],
+                tenant_id,
                 ai_summary,
                 llm_model,
                 tokens_used,
@@ -336,6 +330,7 @@ async def triage_issue(req: TriageRequest) -> dict[str, Any]:
                         "is_partial": is_partial,
                         "triage_mode": triage_mode,
                         "deduplicated": deduplicated,
+                        "recent_conversation": (req.conversation_history or [])[-5:],
                     }
                 ),
             ),
@@ -355,6 +350,84 @@ async def triage_issue(req: TriageRequest) -> dict[str, Any]:
                 (quoted_excerpt, is_partial, f"{department}:{category}", resolved_group_id),
             )
         conn.commit()
+        return ticket, deduplicated
+
+
+def _db_mark_ticket_dept_notified(ticket_id: Any) -> None:
+    with db.connection() as conn:
+        conn.execute(
+            "UPDATE cb_support_tickets SET department_notified_at = NOW() WHERE id = %s::uuid",
+            (ticket_id,),
+        )
+        conn.commit()
+
+
+@app.post("/api/care/triage")
+async def triage_issue(req: TriageRequest) -> dict[str, Any]:
+    tenant, group_row = await asyncio.to_thread(_db_load_triage_context, req)
+
+    enterprise_name = (group_row or {}).get("enterprise_name") or req.enterprise_name or "Unknown Vendor"
+    rmf_code = (group_row or {}).get("rmf_code") or req.rmf_code or ""
+    state_name = (group_row or {}).get("state") or req.state or ""
+    city_name = (group_row or {}).get("city") or req.city or ""
+    distributor_name = (group_row or {}).get("distributor_name") or req.distributor_name or ""
+    courier_names = (group_row or {}).get("courier_names") or req.courier_names or ""
+    whatsapp_no = (group_row or {}).get("whatsapp_no") or req.whatsapp_no or ""
+    total_amount = float((group_row or {}).get("total_amount") or req.total_amount or 0)
+    resolved_group_id = (group_row or {}).get("id")
+
+    graph_out = await triage_graph.ainvoke(
+        {
+            "message_text": req.message_text,
+            "enterprise_name": enterprise_name,
+            "rmf_code": rmf_code,
+            "state_name": state_name,
+            "courier_names": courier_names,
+            "total_amount": total_amount,
+            "source_channel": req.source_channel,
+            "conversation_history": req.conversation_history,
+        }
+    )
+
+    category = graph_out["issue_category"]
+    department = graph_out["department"]
+    priority = graph_out["priority"]
+    lang = graph_out["language_code"]
+    is_partial = bool(graph_out.get("is_partial_delivery"))
+    ai_summary = graph_out["ai_summary"]
+    suggested_reply = graph_out["suggested_reply"]
+    triage_mode = graph_out["triage_mode"]
+    llm_model = graph_out["llm_model"]
+    tokens_used = int(graph_out.get("tokens_used") or 0)
+    latency_ms = int(graph_out.get("latency_ms") or 1)
+    quoted_excerpt = f'"{req.message_text.strip()[:160]}"'
+    sla_due = _compute_sla_due(priority)
+
+    ticket, deduplicated = await asyncio.to_thread(
+        _db_persist_triage_ticket,
+        req=req,
+        tenant_id=tenant["id"],
+        resolved_group_id=resolved_group_id,
+        rmf_code=rmf_code,
+        enterprise_name=enterprise_name,
+        whatsapp_no=whatsapp_no,
+        state_name=state_name,
+        city_name=city_name,
+        distributor_name=distributor_name,
+        category=category,
+        department=department,
+        priority=priority,
+        lang=lang,
+        is_partial=is_partial,
+        ai_summary=ai_summary,
+        suggested_reply=suggested_reply,
+        triage_mode=triage_mode,
+        llm_model=llm_model,
+        tokens_used=tokens_used,
+        latency_ms=latency_ms,
+        quoted_excerpt=quoted_excerpt,
+        sla_due=sla_due,
+    )
 
     alert_sent = False
     if req.notify_department and not deduplicated:
@@ -379,12 +452,7 @@ async def triage_issue(req: TriageRequest) -> dict[str, Any]:
             )
             alert_sent = bool(send_res.get("ok"))
             if alert_sent:
-                with db.connection() as conn:
-                    conn.execute(
-                        "UPDATE cb_support_tickets SET department_notified_at = NOW() WHERE id = %s::uuid",
-                        (ticket["id"],),
-                    )
-                    conn.commit()
+                await asyncio.to_thread(_db_mark_ticket_dept_notified, ticket["id"])
 
     return {
         "ok": True,
@@ -547,8 +615,7 @@ def get_ticket_detail(ticket_id: str, tenant_slug: str = "default-client") -> di
     return {"ok": True, "ticket": row, "events": events, "items": items}
 
 
-@app.post("/api/care/tickets/{ticket_id}/reply")
-async def reply_to_ticket(ticket_id: str, req: TicketReplyRequest) -> dict[str, Any]:
+def _db_load_ticket_for_reply(tenant_slug: str, ticket_id: str) -> dict[str, Any]:
     with db.connection() as conn:
         ticket = conn.execute(
             """
@@ -560,10 +627,70 @@ async def reply_to_ticket(ticket_id: str, req: TicketReplyRequest) -> dict[str, 
             WHERE t.id = %s::uuid
             LIMIT 1
             """,
-            (req.tenant_slug, ticket_id),
+            (tenant_slug, ticket_id),
         ).fetchone()
         if not ticket:
             raise HTTPException(status_code=404, detail="Ticket not found")
+        return ticket
+
+
+def _db_commit_ticket_reply(
+    *,
+    ticket_id: str,
+    ticket: dict[str, Any],
+    new_status: str,
+    actor: str,
+    message_text: str,
+    used_template: bool,
+    wa_msg_id: str,
+    window_active: bool,
+    digits: str,
+    full_text: str,
+) -> dict[str, Any]:
+    with db.connection() as conn:
+        updated = conn.execute(
+            """
+            UPDATE cb_support_tickets
+            SET
+              status = %s,
+              first_response_at = COALESCE(first_response_at, NOW()),
+              resolved_at = CASE WHEN %s IN ('RESOLVED', 'CLOSED') THEN COALESCE(resolved_at, NOW()) ELSE resolved_at END,
+              updated_at = NOW()
+            WHERE id = %s::uuid
+            RETURNING *
+            """,
+            (new_status, new_status, ticket_id),
+        ).fetchone()
+        conn.execute(
+            """
+            INSERT INTO cb_ticket_events (ticket_id, tenant_id, event_type, actor, body, metadata_json)
+            VALUES (%s::uuid, %s::uuid, 'AGENT_REPLY', %s, %s, %s)
+            """,
+            (
+                ticket_id,
+                ticket["tenant_id"],
+                actor,
+                message_text,
+                Jsonb({"usedTemplate": used_template, "waMessageId": wa_msg_id, "careWindowActive": window_active}),
+            ),
+        )
+        conn.execute(
+            """
+            INSERT INTO cb_message_logs (
+              tenant_id, group_id, direction, wa_message_id, whatsapp_no, stage, message_body, resolved_by, delivery_status, status_updated_at
+            )
+            VALUES (%s::uuid, %s::uuid, 'OUTBOUND', NULLIF(%s, ''), %s, 'CARE_REPLY', %s, %s, 'SENT', NOW())
+            """,
+            (ticket["tenant_id"], ticket.get("group_id"), wa_msg_id, digits, full_text, actor),
+        )
+        conn.commit()
+        assert updated is not None
+        return updated
+
+
+@app.post("/api/care/tickets/{ticket_id}/reply")
+async def reply_to_ticket(ticket_id: str, req: TicketReplyRequest) -> dict[str, Any]:
+    ticket = await asyncio.to_thread(_db_load_ticket_for_reply, req.tenant_slug, ticket_id)
 
     digits = "".join(ch for ch in str(ticket.get("whatsapp_no") or "") if ch.isdigit())
     if len(digits) == 10:
@@ -590,43 +717,19 @@ async def reply_to_ticket(ticket_id: str, req: TicketReplyRequest) -> dict[str, 
     wa_msg_id = str((send_res.get("data") or {}).get("messageId") or "")
     new_status = req.next_status if req.next_status in ("OPEN", "IN_PROGRESS", "WAITING_VENDOR", "RESOLVED", "CLOSED") else "WAITING_VENDOR"
 
-    with db.connection() as conn:
-        updated = conn.execute(
-            """
-            UPDATE cb_support_tickets
-            SET
-              status = %s,
-              first_response_at = COALESCE(first_response_at, NOW()),
-              resolved_at = CASE WHEN %s IN ('RESOLVED', 'CLOSED') THEN COALESCE(resolved_at, NOW()) ELSE resolved_at END,
-              updated_at = NOW()
-            WHERE id = %s::uuid
-            RETURNING *
-            """,
-            (new_status, new_status, ticket_id),
-        ).fetchone()
-        conn.execute(
-            """
-            INSERT INTO cb_ticket_events (ticket_id, tenant_id, event_type, actor, body, metadata_json)
-            VALUES (%s::uuid, %s::uuid, 'AGENT_REPLY', %s, %s, %s)
-            """,
-            (
-                ticket_id,
-                ticket["tenant_id"],
-                req.actor,
-                req.message.strip(),
-                Jsonb({"usedTemplate": used_template, "waMessageId": wa_msg_id, "careWindowActive": window_active}),
-            ),
-        )
-        conn.execute(
-            """
-            INSERT INTO cb_message_logs (
-              tenant_id, group_id, direction, wa_message_id, whatsapp_no, stage, message_body, resolved_by, delivery_status, status_updated_at
-            )
-            VALUES (%s::uuid, %s::uuid, 'OUTBOUND', NULLIF(%s, ''), %s, 'CARE_REPLY', %s, %s, 'SENT', NOW())
-            """,
-            (ticket["tenant_id"], ticket.get("group_id"), wa_msg_id, digits, full_text, req.actor),
-        )
-        conn.commit()
+    updated = await asyncio.to_thread(
+        _db_commit_ticket_reply,
+        ticket_id=ticket_id,
+        ticket=ticket,
+        new_status=new_status,
+        actor=req.actor,
+        message_text=req.message.strip(),
+        used_template=used_template,
+        wa_msg_id=wa_msg_id,
+        window_active=window_active,
+        digits=digits,
+        full_text=full_text,
+    )
 
     return {"ok": True, "usedTemplateFallback": used_template, "careWindowActive": window_active, "ticket": updated}
 
@@ -749,8 +852,7 @@ def update_dispatch_item_exception(item_id: str, req: ItemPatchRequest) -> dict[
     return {"ok": True, "item": item}
 
 
-@app.post("/api/care/check-sla")
-async def check_sla_breaches(tenant_slug: str = "default-client") -> dict[str, Any]:
+def _db_check_sla_breaches(tenant_slug: str) -> tuple[dict[str, Any], list[dict[str, Any]]]:
     with db.connection() as conn:
         tenant = conn.execute(
             "SELECT id, support_whatsapp_no, department_contacts_json FROM cb_tenants WHERE tenant_slug = %s LIMIT 1",
@@ -773,6 +875,12 @@ async def check_sla_breaches(tenant_slug: str = "default-client") -> dict[str, A
             (tenant["id"],),
         ).fetchall()
         conn.commit()
+        return tenant, breached
+
+
+@app.post("/api/care/check-sla")
+async def check_sla_breaches(tenant_slug: str = "default-client") -> dict[str, Any]:
+    tenant, breached = await asyncio.to_thread(_db_check_sla_breaches, tenant_slug)
 
     alert_sent = False
     if breached:
@@ -910,25 +1018,14 @@ def delete_faq(faq_id: str, tenant_slug: str = "default-client") -> dict[str, An
     return {"ok": True, "id": faq_id}
 
 
-@app.post("/api/care/chatbot")
-async def resolve_whatsapp_chatbot(req: ChatbotQueryRequest) -> dict[str, Any]:
-    """2-Tier WhatsApp Bot: (1) Live order/dispatch status or FAQ answer, (2) Care Ticket Escalation."""
+def _db_chatbot_lookup_and_faq(
+    req: ChatbotQueryRequest,
+    *,
+    is_complaint: bool,
+    wants_status: bool,
+) -> dict[str, Any]:
     msg = req.message_text.strip()
-    low = msg.lower()
-    is_complaint = bool(
-        re.search(
-            r"\b(damag|broken|short|missing|wrong item|defective|leak|crush|not arrived|not received|delay|late|complain|issue|problem|agent|human|helpdesk|support)\b"
-            r"|(tut|toot|kharab|kam hai|nahi mila|nahi aaya|galat|milala nahi|नुकसान|खराब|कमी|मिळाले नाही)",
-            low,
-        )
-    )
-    wants_status = bool(
-        re.search(
-            r"\b(status|track|tracking|docket|lr number|lr no|awb|courier|dispatch|dispatched|invoice|bill copy|when will|kab aayega|kahan hai|kuthe)\b",
-            low,
-        )
-    )
-
+    digits = "".join(ch for ch in str(req.whatsapp_no or "") if ch.isdigit())
     with db.connection() as conn:
         tenant = conn.execute("SELECT id FROM cb_tenants WHERE tenant_slug = %s LIMIT 1", (req.tenant_slug,)).fetchone()
         if not tenant:
@@ -940,19 +1037,56 @@ async def resolve_whatsapp_chatbot(req: ChatbotQueryRequest) -> dict[str, Any]:
                 "SELECT * FROM cb_vendor_groups WHERE id = %s::uuid AND tenant_id = %s::uuid LIMIT 1",
                 (req.group_id, tenant["id"]),
             ).fetchone()
-        elif req.whatsapp_no:
-            digits = "".join(ch for ch in req.whatsapp_no if ch.isdigit())
-            if digits:
-                group_row = conn.execute(
-                    """
-                    SELECT * FROM cb_vendor_groups
-                    WHERE tenant_id = %s::uuid
-                      AND REGEXP_REPLACE(COALESCE(whatsapp_no, ''), '\\D', '', 'g') LIKE '%%' || %s
-                    ORDER BY billing_date DESC, created_at DESC
-                    LIMIT 1
-                    """,
-                    (tenant["id"], digits[-10:]),
-                ).fetchone()
+        elif digits:
+            group_row = conn.execute(
+                """
+                SELECT * FROM cb_vendor_groups
+                WHERE tenant_id = %s::uuid
+                  AND REGEXP_REPLACE(COALESCE(whatsapp_no, ''), '\\D', '', 'g') LIKE '%%' || %s
+                ORDER BY billing_date DESC, created_at DESC
+                LIMIT 1
+                """,
+                (tenant["id"], digits[-10:]),
+            ).fetchone()
+
+        # Load last 5 turns for this phone so chatbot & Customer Care triage see conversation context
+        recent_history: list[str] = []
+        if digits:
+            hist_rows = conn.execute(
+                """
+                SELECT direction, message_body
+                FROM cb_message_logs
+                WHERE tenant_id = %s::uuid
+                  AND REGEXP_REPLACE(COALESCE(whatsapp_no, ''), '\\D', '', 'g') LIKE '%%' || %s
+                  AND COALESCE(message_body, '') <> ''
+                ORDER BY created_at DESC
+                LIMIT 5
+                """,
+                (tenant["id"], digits[-10:]),
+            ).fetchall()
+            for hr in reversed(hist_rows):
+                role_label = "Vendor" if str(hr.get("direction") or "").upper() == "INBOUND" else "Bot"
+                recent_history.append(f"{role_label}: {str(hr.get('message_body') or '')[:140]}")
+
+        if not is_complaint and not wants_status and _is_small_talk_greeting(msg):
+            vendor_name = (group_row or {}).get("enterprise_name") or "Partner"
+            reply = (
+                f"🙏 Namaste *{vendor_name}*!\n"
+                f"You can ask here anytime:\n"
+                f"• Reply *1* if your material has arrived\n"
+                f"• Reply *2* if delivery is delayed\n"
+                f"• Send *status* to check your latest dispatch & courier\n"
+                f"• Or describe any shortage / damage / billing issue to open a support ticket."
+            )
+            conn.execute(
+                """
+                INSERT INTO cb_message_logs (tenant_id, group_id, direction, whatsapp_no, stage, message_body, parsed_intent, resolved_by)
+                VALUES (%s::uuid, %s::uuid, 'OUTBOUND', %s, 'GREETING_BOT', %s, 'GREETING', 'RESOLVED_BY_BOT')
+                """,
+                (tenant["id"], (group_row or {}).get("id"), digits or req.whatsapp_no or "", reply),
+            )
+            conn.commit()
+            return {"handled": True, "response": {"ok": True, "mode": "GREETING_BOT", "escalated": False, "replyText": reply, "alertSent": False}}
 
         if wants_status and not is_complaint and group_row:
             bdate = group_row["billing_date"].strftime("%d-%m-%Y") if hasattr(group_row["billing_date"], "strftime") else str(group_row["billing_date"])
@@ -973,7 +1107,7 @@ async def resolve_whatsapp_chatbot(req: ChatbotQueryRequest) -> dict[str, Any]:
                 (tenant["id"], group_row["id"], group_row.get("whatsapp_no") or req.whatsapp_no or "", reply),
             )
             conn.commit()
-            return {"ok": True, "mode": "ORDER_STATUS_BOT", "escalated": False, "replyText": reply, "alertSent": False}
+            return {"handled": True, "response": {"ok": True, "mode": "ORDER_STATUS_BOT", "escalated": False, "replyText": reply, "alertSent": False}}
 
         if not is_complaint:
             faqs = conn.execute(
@@ -993,21 +1127,60 @@ async def resolve_whatsapp_chatbot(req: ChatbotQueryRequest) -> dict[str, Any]:
                 )
                 conn.commit()
                 return {
-                    "ok": True,
-                    "mode": "FAQ_BOT",
-                    "escalated": False,
-                    "faqId": str(matched_faq["id"]),
-                    "replyText": reply,
-                    "alertSent": False,
+                    "handled": True,
+                    "response": {
+                        "ok": True,
+                        "mode": "FAQ_BOT",
+                        "escalated": False,
+                        "faqId": str(matched_faq["id"]),
+                        "replyText": reply,
+                        "alertSent": False,
+                    },
                 }
+
+        return {
+            "handled": False,
+            "resolvedGroupId": str(group_row["id"]) if group_row else req.group_id,
+            "conversationHistory": recent_history,
+        }
+
+
+@app.post("/api/care/chatbot")
+async def resolve_whatsapp_chatbot(req: ChatbotQueryRequest) -> dict[str, Any]:
+    """3-Tier WhatsApp Bot: (1) Greeting Guard / Order Status / FAQ, (2) Multi-turn Context, (3) Care Ticket Escalation."""
+    msg = req.message_text.strip()
+    low = msg.lower()
+    is_complaint = bool(
+        re.search(
+            r"\b(damag|broken|short|missing|wrong item|defective|leak|crush|not arrived|not received|delay|late|complain|issue|problem|agent|human|helpdesk|support)\b"
+            r"|(tut|toot|kharab|kam hai|nahi mila|nahi aaya|galat|milala nahi|नुकसान|खराब|कमी|मिळाले नाही)",
+            low,
+        )
+    )
+    wants_status = bool(
+        re.search(
+            r"\b(status|track|tracking|docket|lr number|lr no|awb|courier|dispatch|dispatched|invoice|bill copy|when will|kab aayega|kahan hai|kuthe)\b",
+            low,
+        )
+    )
+
+    bot_outcome = await asyncio.to_thread(
+        _db_chatbot_lookup_and_faq,
+        req,
+        is_complaint=is_complaint,
+        wants_status=wants_status,
+    )
+    if bot_outcome.get("handled"):
+        return bot_outcome["response"]
 
     # Tier 2: Escalate real delivery complaints or unknown questions to Customer Care LangGraph Triage
     triage_out = await triage_issue(
         TriageRequest(
             tenant_slug=req.tenant_slug,
-            group_id=req.group_id,
+            group_id=bot_outcome.get("resolvedGroupId") or req.group_id,
             whatsapp_no=req.whatsapp_no,
             message_text=msg,
+            conversation_history=bot_outcome.get("conversationHistory") or [],
             source_channel="WHATSAPP_CUSTOM",
             notify_department=req.notify_department,
         )
@@ -1041,6 +1214,7 @@ class CallingConfigPatchRequest(BaseModel):
     call_start_hour: int | None = Field(default=None, ge=0, le=23)
     call_end_hour: int | None = Field(default=None, ge=1, le=24)
     max_call_retries: int | None = Field(default=None, ge=0, le=5)
+    max_concurrent_calls: int | None = Field(default=None, ge=1, le=20)
 
 
 class CallingEnqueueRequest(BaseModel):
@@ -1096,7 +1270,8 @@ def _load_dograh_runtime(conn, tenant_slug: str) -> tuple[dict[str, Any], dict[s
                GREATEST(1, COALESCE(escalation_call_days, 7)) AS escalation_call_days,
                COALESCE(call_start_hour, 10) AS call_start_hour,
                COALESCE(call_end_hour, 19) AS call_end_hour,
-               COALESCE(max_call_retries, 1) AS max_call_retries
+               COALESCE(max_call_retries, 1) AS max_call_retries,
+               GREATEST(1, COALESCE(max_concurrent_calls, 3)) AS max_concurrent_calls
         FROM cb_tenants
         WHERE tenant_slug = %s
         LIMIT 1
@@ -1119,36 +1294,24 @@ def _load_dograh_runtime(conn, tenant_slug: str) -> tuple[dict[str, Any], dict[s
     return tenant, rules_map
 
 
-async def _apply_call_completion(
+def _db_apply_call_completion_updates(
     *,
-    tenant_slug: str,
+    is_dispatch_alert: bool,
     call_row: dict[str, Any],
-    call_status: str,
-    raw_disposition: str | None,
+    final_status: str,
+    disp: str,
+    summary_text: str,
     recording_url: str,
     transcript_url: str,
     transcript_text: str,
-    ai_summary: str | None,
+    routed_dept: str | None,
     duration_sec: int,
     cost_info: dict[str, Any],
     raw_payload: dict[str, Any],
-) -> dict[str, Any]:
-    """Finalizes cb_call_logs, updates cb_vendor_groups, and auto-triages issues to Customer Care."""
-    disp = normalize_call_disposition(raw_disposition, transcript_text)
-    final_status = (call_status or ("NO_ANSWER" if disp == "NO_ANSWER" else "COMPLETED")).upper()
-    summary_text = (ai_summary or "").strip() or (
-        f"Dograh call ({disp}): {(transcript_text or '').strip()[:240]}"
-        if transcript_text
-        else f"Dograh call finished with disposition {disp}"
-    )
-
-    routed_dept: str | None = None
-    created_ticket: dict[str, Any] | None = None
-    is_dispatch_alert = str(call_row.get("trigger_reason") or "").upper() == "DISPATCH_ALERT"
-
-    if is_dispatch_alert:
+) -> dict[str, Any] | None:
+    with db.connection() as conn:
         if call_row.get("group_id"):
-            with db.connection() as conn:
+            if is_dispatch_alert:
                 conn.execute(
                     """
                     UPDATE cb_vendor_groups
@@ -1163,70 +1326,29 @@ async def _apply_call_completion(
                         updated_at = NOW()
                     WHERE id = %s::uuid
                     """,
-                    (
-                        final_status,
-                        summary_text,
-                        final_status,
-                        disp,
-                        summary_text,
-                        recording_url,
-                        call_row["group_id"],
-                    ),
+                    (final_status, summary_text, final_status, disp, summary_text, recording_url, call_row["group_id"]),
                 )
-                conn.commit()
-    # Confirm YES on delivery batch when vendor verified receipt over escalation/callback phone
-    elif call_row.get("group_id") and disp == "YES_ARRIVED":
-        with db.connection() as conn:
-            conn.execute(
-                """
-                UPDATE cb_vendor_groups
-                SET status = 'YES',
-                    quoted_status_note = %s,
-                    escalation_call_status = %s,
-                    escalation_called_at = COALESCE(escalation_called_at, NOW()),
-                    last_call_status = %s,
-                    last_call_disposition = %s,
-                    last_call_summary = %s,
-                    last_call_recording_url = COALESCE(NULLIF(%s, ''), last_call_recording_url),
-                    last_called_at = NOW(),
-                    last_replied_at = NOW(),
-                    updated_at = NOW()
-                WHERE id = %s::uuid
-                """,
-                (
-                    f"[Voice Call Confirmed] {summary_text[:180]}",
-                    final_status,
-                    final_status,
-                    disp,
-                    summary_text,
-                    recording_url,
-                    call_row["group_id"],
-                ),
-            )
-            conn.commit()
-    elif disp in ("COURIER_DELAY", "SHORTAGE_OR_DAMAGE", "CALLBACK_REQUESTED", "ZERO_ORDER_REENGAGED"):
-        triage_msg = transcript_text.strip() or summary_text
-        triage_out = await triage_issue(
-            TriageRequest(
-                tenant_slug=tenant_slug,
-                group_id=str(call_row["group_id"]) if call_row.get("group_id") else None,
-                call_log_id=str(call_row["id"]),
-                rmf_code=call_row.get("rmf_code"),
-                enterprise_name=call_row.get("enterprise_name"),
-                whatsapp_no=call_row.get("whatsapp_no"),
-                state=call_row.get("state"),
-                city=call_row.get("city"),
-                source_channel="CALLING_SUMMARY",
-                message_text=triage_msg,
-                notify_department=(disp in ("COURIER_DELAY", "SHORTAGE_OR_DAMAGE", "CALLBACK_REQUESTED")),
-            )
-        )
-        created_ticket = triage_out.get("ticket")
-        if created_ticket:
-            routed_dept = created_ticket.get("department")
-        if call_row.get("group_id"):
-            next_group_status = "PARTIAL_ISSUE" if disp == "SHORTAGE_OR_DAMAGE" else ("NO" if disp == "COURIER_DELAY" else None)
-            with db.connection() as conn:
+            elif disp == "YES_ARRIVED":
+                conn.execute(
+                    """
+                    UPDATE cb_vendor_groups
+                    SET status = 'YES',
+                        quoted_status_note = %s,
+                        escalation_call_status = %s,
+                        escalation_called_at = COALESCE(escalation_called_at, NOW()),
+                        last_call_status = %s,
+                        last_call_disposition = %s,
+                        last_call_summary = %s,
+                        last_call_recording_url = COALESCE(NULLIF(%s, ''), last_call_recording_url),
+                        last_called_at = NOW(),
+                        last_replied_at = NOW(),
+                        updated_at = NOW()
+                    WHERE id = %s::uuid
+                    """,
+                    (f"[Voice Call Confirmed] {summary_text[:180]}", final_status, final_status, disp, summary_text, recording_url, call_row["group_id"]),
+                )
+            elif disp in ("COURIER_DELAY", "SHORTAGE_OR_DAMAGE", "CALLBACK_REQUESTED", "ZERO_ORDER_REENGAGED"):
+                next_group_status = "PARTIAL_ISSUE" if disp == "SHORTAGE_OR_DAMAGE" else ("NO" if disp == "COURIER_DELAY" else None)
                 conn.execute(
                     """
                     UPDATE cb_vendor_groups
@@ -1242,38 +1364,25 @@ async def _apply_call_completion(
                         updated_at = NOW()
                     WHERE id = %s::uuid
                     """,
-                    (
-                        next_group_status,
-                        f"[Voice Call -> {routed_dept or 'CARE'}] {summary_text[:180]}",
-                        final_status,
-                        final_status,
-                        disp,
-                        summary_text,
-                        recording_url,
-                        call_row["group_id"],
-                    ),
+                    (next_group_status, f"[Voice Call -> {routed_dept or 'CARE'}] {summary_text[:180]}", final_status, final_status, disp, summary_text, recording_url, call_row["group_id"]),
                 )
-                conn.commit()
-    elif call_row.get("group_id"):
-        with db.connection() as conn:
-            conn.execute(
-                """
-                UPDATE cb_vendor_groups
-                SET escalation_call_status = %s,
-                    escalation_called_at = COALESCE(escalation_called_at, NOW()),
-                    last_call_status = %s,
-                    last_call_disposition = %s,
-                    last_call_summary = %s,
-                    last_call_recording_url = COALESCE(NULLIF(%s, ''), last_call_recording_url),
-                    last_called_at = NOW(),
-                    updated_at = NOW()
-                WHERE id = %s::uuid
-                """,
-                (final_status, final_status, disp, summary_text, recording_url, call_row["group_id"]),
-            )
-            conn.commit()
+            else:
+                conn.execute(
+                    """
+                    UPDATE cb_vendor_groups
+                    SET escalation_call_status = %s,
+                        escalation_called_at = COALESCE(escalation_called_at, NOW()),
+                        last_call_status = %s,
+                        last_call_disposition = %s,
+                        last_call_summary = %s,
+                        last_call_recording_url = COALESCE(NULLIF(%s, ''), last_call_recording_url),
+                        last_called_at = NOW(),
+                        updated_at = NOW()
+                    WHERE id = %s::uuid
+                    """,
+                    (final_status, final_status, disp, summary_text, recording_url, call_row["group_id"]),
+                )
 
-    with db.connection() as conn:
         updated_call = conn.execute(
             """
             UPDATE cb_call_logs
@@ -1310,6 +1419,75 @@ async def _apply_call_completion(
             ),
         ).fetchone()
         conn.commit()
+        return updated_call
+
+
+async def _apply_call_completion(
+    *,
+    tenant_slug: str,
+    call_row: dict[str, Any],
+    call_status: str,
+    raw_disposition: str | None,
+    recording_url: str,
+    transcript_url: str,
+    transcript_text: str,
+    ai_summary: str | None,
+    duration_sec: int,
+    cost_info: dict[str, Any],
+    raw_payload: dict[str, Any],
+    trigger_drain: bool = True,
+) -> dict[str, Any]:
+    """Finalizes cb_call_logs, updates cb_vendor_groups, auto-triages issues, and drains next queued calls."""
+    disp = normalize_call_disposition(raw_disposition, transcript_text)
+    final_status = (call_status or ("NO_ANSWER" if disp == "NO_ANSWER" else "COMPLETED")).upper()
+    summary_text = (ai_summary or "").strip() or (
+        f"Dograh call ({disp}): {(transcript_text or '').strip()[:240]}"
+        if transcript_text
+        else f"Dograh call finished with disposition {disp}"
+    )
+
+    routed_dept: str | None = None
+    created_ticket: dict[str, Any] | None = None
+    is_dispatch_alert = str(call_row.get("trigger_reason") or "").upper() == "DISPATCH_ALERT"
+
+    if not is_dispatch_alert and disp in ("COURIER_DELAY", "SHORTAGE_OR_DAMAGE", "CALLBACK_REQUESTED", "ZERO_ORDER_REENGAGED"):
+        triage_msg = transcript_text.strip() or summary_text
+        triage_out = await triage_issue(
+            TriageRequest(
+                tenant_slug=tenant_slug,
+                group_id=str(call_row["group_id"]) if call_row.get("group_id") else None,
+                call_log_id=str(call_row["id"]),
+                rmf_code=call_row.get("rmf_code"),
+                enterprise_name=call_row.get("enterprise_name"),
+                whatsapp_no=call_row.get("whatsapp_no"),
+                state=call_row.get("state"),
+                city=call_row.get("city"),
+                source_channel="CALLING_SUMMARY",
+                message_text=triage_msg,
+                notify_department=(disp in ("COURIER_DELAY", "SHORTAGE_OR_DAMAGE", "CALLBACK_REQUESTED")),
+            )
+        )
+        created_ticket = triage_out.get("ticket")
+        if created_ticket:
+            routed_dept = created_ticket.get("department")
+
+    updated_call = await asyncio.to_thread(
+        _db_apply_call_completion_updates,
+        is_dispatch_alert=is_dispatch_alert,
+        call_row=call_row,
+        final_status=final_status,
+        disp=disp,
+        summary_text=summary_text,
+        recording_url=recording_url,
+        transcript_url=transcript_url,
+        transcript_text=transcript_text,
+        routed_dept=routed_dept,
+        duration_sec=duration_sec,
+        cost_info=cost_info,
+        raw_payload=raw_payload,
+    )
+    if trigger_drain:
+        _schedule_calling_drain(tenant_slug)
 
     return {"callLog": updated_call, "ticket": created_ticket, "departmentRouted": routed_dept}
 
@@ -1333,6 +1511,7 @@ def get_calling_config(tenant_slug: str = "default-client") -> dict[str, Any]:
             "callStartHour": int(tenant["call_start_hour"] if tenant.get("call_start_hour") is not None else 10),
             "callEndHour": int(tenant["call_end_hour"] if tenant.get("call_end_hour") is not None else 19),
             "maxCallRetries": int(tenant["max_call_retries"] if tenant.get("max_call_retries") is not None else 1),
+            "maxConcurrentCalls": int(tenant.get("max_concurrent_calls") or 3),
             "hasApiKey": bool(settings.dograh_api_key),
         },
     }
@@ -1356,6 +1535,7 @@ def patch_calling_config(req: CallingConfigPatchRequest) -> dict[str, Any]:
                 call_start_hour = COALESCE(%s, call_start_hour),
                 call_end_hour = COALESCE(%s, call_end_hour),
                 max_call_retries = COALESCE(%s, max_call_retries),
+                max_concurrent_calls = COALESCE(%s, max_concurrent_calls),
                 updated_at = NOW()
             WHERE id = %s::uuid
             """,
@@ -1371,6 +1551,7 @@ def patch_calling_config(req: CallingConfigPatchRequest) -> dict[str, Any]:
                 req.call_start_hour,
                 req.call_end_hour,
                 req.max_call_retries,
+                req.max_concurrent_calls,
                 tenant["id"],
             ),
         )
@@ -1453,30 +1634,66 @@ def list_calling_logs(
     return {"ok": True, "calls": rows, "stats": stats or {}}
 
 
-@app.post("/api/calling/enqueue")
-async def enqueue_calling_batch(req: CallingEnqueueRequest, request: Request) -> dict[str, Any]:
-    allowed_states = _allowed_states_from_request(request)
+def _db_reap_stale_calls(conn, tenant_id: Any, stale_minutes: int = 15) -> int:
+    rows = conn.execute(
+        """
+        UPDATE cb_call_logs
+        SET call_status = 'NO_ANSWER',
+            call_disposition = COALESCE(call_disposition, 'NO_ANSWER'),
+            error_message = COALESCE(NULLIF(error_message, ''), 'Timed out waiting for post-call webhook'),
+            completed_at = COALESCE(completed_at, NOW()),
+            updated_at = NOW()
+        WHERE tenant_id = %s::uuid
+          AND call_status = 'INITIATED'
+          AND completed_at IS NULL
+          AND created_at < NOW() - (%s * INTERVAL '1 minute')
+        RETURNING id, group_id, trigger_reason
+        """,
+        (tenant_id, max(5, int(stale_minutes))),
+    ).fetchall()
+    for r in rows:
+        if r.get("group_id"):
+            if str(r.get("trigger_reason") or "").upper() == "DISPATCH_ALERT":
+                conn.execute(
+                    "UPDATE cb_vendor_groups SET dispatch_call_status = 'NO_ANSWER', last_call_status = 'NO_ANSWER', updated_at = NOW() WHERE id = %s::uuid AND dispatch_call_status = 'INITIATED'",
+                    (r["group_id"],),
+                )
+            else:
+                conn.execute(
+                    "UPDATE cb_vendor_groups SET escalation_call_status = 'NO_ANSWER', last_call_status = 'NO_ANSWER', updated_at = NOW() WHERE id = %s::uuid AND escalation_call_status = 'INITIATED'",
+                    (r["group_id"],),
+                )
+    return len(rows)
+
+
+def _db_prepare_and_enqueue_calling_batch(
+    req: CallingEnqueueRequest,
+    allowed_states: list[str],
+) -> dict[str, Any]:
     with db.connection() as conn:
         tenant, rules_map = _load_dograh_runtime(conn, req.tenant_slug)
 
         if req.respect_auto_flag:
             if req.mode == "DISPATCH_ALERT" and not tenant["auto_call_on_dispatch"]:
-                return {"ok": True, "mode": req.mode, "skipped": True, "reason": "auto_call_on_dispatch disabled", "candidateCount": 0, "initiatedCount": 0, "failedCount": 0, "calls": []}
+                return {"skip": {"ok": True, "mode": req.mode, "skipped": True, "reason": "auto_call_on_dispatch disabled", "candidateCount": 0, "initiatedCount": 0, "queuedCount": 0, "failedCount": 0, "calls": []}}
             if req.mode == "NO_REPLY_CALLBACK" and not tenant["auto_call_no_reply"]:
-                return {"ok": True, "mode": req.mode, "skipped": True, "reason": "auto_call_no_reply disabled", "candidateCount": 0, "initiatedCount": 0, "failedCount": 0, "calls": []}
+                return {"skip": {"ok": True, "mode": req.mode, "skipped": True, "reason": "auto_call_no_reply disabled", "candidateCount": 0, "initiatedCount": 0, "queuedCount": 0, "failedCount": 0, "calls": []}}
             if req.mode == "ZERO_ORDER_15D" and not tenant["auto_call_zero_order"]:
-                return {"ok": True, "mode": req.mode, "skipped": True, "reason": "auto_call_zero_order disabled", "candidateCount": 0, "initiatedCount": 0, "failedCount": 0, "calls": []}
+                return {"skip": {"ok": True, "mode": req.mode, "skipped": True, "reason": "auto_call_zero_order disabled", "candidateCount": 0, "initiatedCount": 0, "queuedCount": 0, "failedCount": 0, "calls": []}}
 
         if req.respect_calling_hours and not is_within_ist_hours(int(tenant["call_start_hour"] or 10), int(tenant["call_end_hour"] or 19)):
             return {
-                "ok": True,
-                "mode": req.mode,
-                "skipped": True,
-                "reason": "outside_ist_calling_hours",
-                "candidateCount": 0,
-                "initiatedCount": 0,
-                "failedCount": 0,
-                "calls": [],
+                "skip": {
+                    "ok": True,
+                    "mode": req.mode,
+                    "skipped": True,
+                    "reason": "outside_ist_calling_hours",
+                    "candidateCount": 0,
+                    "initiatedCount": 0,
+                    "queuedCount": 0,
+                    "failedCount": 0,
+                    "calls": [],
+                }
             }
 
         candidates: list[dict[str, Any]] = []
@@ -1636,55 +1853,27 @@ async def enqueue_calling_batch(req: CallingEnqueueRequest, request: Request) ->
                     }
                 )
 
-    results: list[dict[str, Any]] = []
-    initiated_count = 0
-    failed_count = 0
+        conn.execute("SELECT pg_advisory_xact_lock(hashtext(%s::text))", (str(tenant["id"]),))
+        _db_reap_stale_calls(conn, tenant["id"], stale_minutes=15)
 
-    for item in candidates:
-        lang_code, lang_label = resolve_voice_language(
-            item.get("state"),
-            rules_map,
-            req.language_code or "en",
-        )
-        if req.language_code and req.mode == "SINGLE_VENDOR":
-            lang_code, lang_label = resolve_voice_language("", {}, req.language_code)
-
-        session_id = f"cb-call-{item.get('rmf_code') or 'vendor'}-{int(datetime.now(timezone.utc).timestamp())}"
-        e164_phone = format_e164_phone(item.get("whatsapp_no"))
-
-        trig = await initiate_dograh_call(
-            base_url=tenant["dograh_base_url"],
-            trigger_uuid=tenant["dograh_trigger_uuid"],
-            workflow_id=int(tenant["dograh_workflow_id"] or 1),
-            endpoint_mode=tenant["dograh_endpoint_mode"],
-            api_key=settings.dograh_api_key,
-            phone_number=e164_phone,
-            customer_name=str(item.get("enterprise_name") or "Vendor"),
-            call_topic=str(item.get("call_topic") or "Dispatch confirmation"),
-            language_label=lang_label,
-            session_id=session_id,
-        )
-
-        call_status = "INITIATED" if trig.get("ok") else "FAILED"
-        if trig.get("ok"):
-            initiated_count += 1
-        else:
-            failed_count += 1
-
-        with db.connection() as conn:
-            inserted = conn.execute(
+        inserted_rows: list[dict[str, Any]] = []
+        base_ts = int(datetime.now(timezone.utc).timestamp())
+        for idx, item in enumerate(candidates):
+            lang_code, lang_label = resolve_voice_language(item.get("state"), rules_map, req.language_code or "en")
+            if req.language_code and req.mode == "SINGLE_VENDOR":
+                lang_code, lang_label = resolve_voice_language("", {}, req.language_code)
+            session_id = f"cb-call-{item.get('rmf_code') or 'vendor'}-{base_ts}-{idx}"
+            row = conn.execute(
                 """
                 INSERT INTO cb_call_logs (
                   tenant_id, group_id, rmf_code, enterprise_name, whatsapp_no, state, city,
                   trigger_reason, language_code, language_label, provider, endpoint_mode,
-                  workflow_id, workflow_run_id, workflow_run_name, session_id, call_topic,
-                  call_status, error_message, raw_payload_json
+                  workflow_id, session_id, call_topic, call_status
                 )
                 VALUES (
                   %s::uuid, %s::uuid, %s, %s, %s, %s, %s,
-                  %s, %s, %s, %s, %s,
-                  %s, %s, %s, %s, %s,
-                  %s, %s, %s::jsonb
+                  %s, %s, %s, 'DOGRAH', %s,
+                  %s, %s, %s, 'QUEUED'
                 )
                 RETURNING *
                 """,
@@ -1699,60 +1888,248 @@ async def enqueue_calling_batch(req: CallingEnqueueRequest, request: Request) ->
                     item.get("trigger_reason") or "MANUAL",
                     lang_code,
                     lang_label,
-                    trig.get("provider") or "DOGRAH",
-                    trig.get("endpoint_mode") or tenant["dograh_endpoint_mode"],
+                    tenant["dograh_endpoint_mode"],
                     int(tenant["dograh_workflow_id"] or 1),
-                    trig.get("workflow_run_id"),
-                    trig.get("workflow_run_name"),
                     session_id,
                     item.get("call_topic") or "",
-                    call_status,
-                    trig.get("error"),
-                    Jsonb(trig.get("raw") or {}),
                 ),
             ).fetchone()
+            assert row is not None
+            row["_dispatch_nos"] = str(item.get("dispatch_nos") or "")
+            inserted_rows.append(row)
+
             if item.get("group_id"):
                 if (item.get("trigger_reason") or "").upper() == "DISPATCH_ALERT":
                     conn.execute(
-                        """
-                        UPDATE cb_vendor_groups
-                        SET dispatch_call_status = %s,
-                            dispatch_called_at = NOW(),
-                            last_call_status = %s,
-                            last_called_at = NOW(),
-                            updated_at = NOW()
-                        WHERE id = %s::uuid
-                        """,
-                        (call_status, call_status, item["group_id"]),
+                        "UPDATE cb_vendor_groups SET dispatch_call_status = 'QUEUED', last_call_status = 'QUEUED', updated_at = NOW() WHERE id = %s::uuid",
+                        (item["group_id"],),
                     )
                 else:
                     conn.execute(
                         """
                         UPDATE cb_vendor_groups
-                        SET escalation_call_status = %s,
-                            escalation_called_at = NOW(),
+                        SET escalation_call_status = 'QUEUED',
                             escalation_call_retries = COALESCE(escalation_call_retries, 0) + 1,
-                            last_call_status = %s,
-                            last_called_at = NOW(),
+                            last_call_status = 'QUEUED',
                             updated_at = NOW()
                         WHERE id = %s::uuid
                         """,
-                        (call_status, call_status, item["group_id"]),
+                        (item["group_id"],),
                     )
-            conn.commit()
+        conn.commit()
+        return {"tenant": tenant, "insertedRows": inserted_rows}
 
-        assert inserted is not None
-        if req.simulate_outcome and trig.get("ok"):
+
+def _db_claim_queued_calls_for_dispatch(
+    tenant_slug: str,
+    *,
+    only_call_ids: list[str] | None = None,
+    ignore_slot_cap: bool = False,
+) -> tuple[dict[str, Any], list[dict[str, Any]]]:
+    with db.connection() as conn:
+        tenant, _ = _load_dograh_runtime(conn, tenant_slug)
+        conn.execute("SELECT pg_advisory_xact_lock(hashtext(%s::text))", (str(tenant["id"]),))
+        _db_reap_stale_calls(conn, tenant["id"], stale_minutes=15)
+
+        active_row = conn.execute(
+            "SELECT COUNT(*)::int AS active_cnt FROM cb_call_logs WHERE tenant_id = %s::uuid AND call_status = 'INITIATED'",
+            (tenant["id"],),
+        ).fetchone()
+        active_cnt = int((active_row or {}).get("active_cnt") or 0)
+        max_conc = int(tenant.get("max_concurrent_calls") or 3)
+        slots = 50 if ignore_slot_cap else _compute_available_call_slots(max_conc, active_cnt)
+        if slots <= 0:
+            conn.commit()
+            return tenant, []
+
+        if only_call_ids:
+            due = conn.execute(
+                """
+                SELECT * FROM cb_call_logs
+                WHERE tenant_id = %s::uuid AND call_status = 'QUEUED' AND id = ANY(%s::uuid[])
+                ORDER BY created_at ASC
+                LIMIT %s::int
+                FOR UPDATE SKIP LOCKED
+                """,
+                (tenant["id"], only_call_ids, slots),
+            ).fetchall()
+        else:
+            due = conn.execute(
+                """
+                SELECT * FROM cb_call_logs
+                WHERE tenant_id = %s::uuid AND call_status = 'QUEUED'
+                ORDER BY created_at ASC
+                LIMIT %s::int
+                FOR UPDATE SKIP LOCKED
+                """,
+                (tenant["id"], slots),
+            ).fetchall()
+
+        claimed: list[dict[str, Any]] = []
+        for row in due:
+            upd = conn.execute(
+                "UPDATE cb_call_logs SET call_status = 'INITIATED', updated_at = NOW() WHERE id = %s::uuid RETURNING *",
+                (row["id"],),
+            ).fetchone()
+            if upd:
+                claimed.append(upd)
+        conn.commit()
+        return tenant, claimed
+
+
+def _db_finalize_dispatch_attempt(call_row: dict[str, Any], trig: dict[str, Any]) -> dict[str, Any]:
+    call_status = "INITIATED" if trig.get("ok") else "FAILED"
+    with db.connection() as conn:
+        updated = conn.execute(
+            """
+            UPDATE cb_call_logs
+            SET call_status = %s,
+                provider = %s,
+                endpoint_mode = %s,
+                workflow_run_id = COALESCE(%s, workflow_run_id),
+                workflow_run_name = COALESCE(%s, workflow_run_name),
+                error_message = %s,
+                raw_payload_json = %s::jsonb,
+                completed_at = CASE WHEN %s = 'FAILED' THEN NOW() ELSE completed_at END,
+                updated_at = NOW()
+            WHERE id = %s::uuid
+            RETURNING *
+            """,
+            (
+                call_status,
+                trig.get("provider") or "DOGRAH",
+                trig.get("endpoint_mode") or call_row.get("endpoint_mode"),
+                trig.get("workflow_run_id"),
+                trig.get("workflow_run_name"),
+                trig.get("error"),
+                Jsonb(trig.get("raw") or {}),
+                call_status,
+                call_row["id"],
+            ),
+        ).fetchone()
+        if call_row.get("group_id"):
+            if str(call_row.get("trigger_reason") or "").upper() == "DISPATCH_ALERT":
+                conn.execute(
+                    "UPDATE cb_vendor_groups SET dispatch_call_status = %s, dispatch_called_at = NOW(), last_call_status = %s, last_called_at = NOW(), updated_at = NOW() WHERE id = %s::uuid",
+                    (call_status, call_status, call_row["group_id"]),
+                )
+            else:
+                conn.execute(
+                    "UPDATE cb_vendor_groups SET escalation_call_status = %s, escalation_called_at = NOW(), last_call_status = %s, last_called_at = NOW(), updated_at = NOW() WHERE id = %s::uuid",
+                    (call_status, call_status, call_row["group_id"]),
+                )
+        conn.commit()
+        assert updated is not None
+        return updated
+
+
+async def _dispatch_single_claimed_call(tenant: dict[str, Any], call_row: dict[str, Any]) -> dict[str, Any]:
+    e164_phone = format_e164_phone(call_row.get("whatsapp_no"))
+    trig = await initiate_dograh_call(
+        base_url=tenant["dograh_base_url"],
+        trigger_uuid=tenant["dograh_trigger_uuid"],
+        workflow_id=int(call_row.get("workflow_id") or tenant["dograh_workflow_id"] or 1),
+        endpoint_mode=tenant["dograh_endpoint_mode"],
+        api_key=settings.dograh_api_key,
+        phone_number=e164_phone,
+        customer_name=str(call_row.get("enterprise_name") or "Vendor"),
+        call_topic=str(call_row.get("call_topic") or "Dispatch confirmation"),
+        language_label=str(call_row.get("language_label") or "English"),
+        session_id=str(call_row.get("session_id") or f"cb-call-{call_row['id']}"),
+    )
+    updated = await asyncio.to_thread(_db_finalize_dispatch_attempt, call_row, trig)
+    return {"ok": bool(trig.get("ok")), "callLog": updated}
+
+
+async def _drain_calling_queue(
+    tenant_slug: str,
+    *,
+    only_call_ids: list[str] | None = None,
+    ignore_slot_cap: bool = False,
+) -> dict[str, Any]:
+    dispatched: list[dict[str, Any]] = []
+    initiated_count = 0
+    failed_count = 0
+
+    for _ in range(5):
+        tenant, claimed = await asyncio.to_thread(
+            _db_claim_queued_calls_for_dispatch,
+            tenant_slug,
+            only_call_ids=only_call_ids,
+            ignore_slot_cap=ignore_slot_cap,
+        )
+        if not claimed:
+            break
+        outcomes = await asyncio.gather(*[_dispatch_single_claimed_call(tenant, row) for row in claimed])
+        any_failed = False
+        for out in outcomes:
+            dispatched.append(out["callLog"])
+            if out["ok"]:
+                initiated_count += 1
+            else:
+                failed_count += 1
+                any_failed = True
+        if not any_failed:
+            break
+
+    return {"dispatched": dispatched, "initiatedCount": initiated_count, "failedCount": failed_count}
+
+
+def _schedule_calling_drain(tenant_slug: str) -> None:
+    try:
+        task = asyncio.create_task(_drain_calling_queue(tenant_slug))
+    except RuntimeError:
+        return
+    _background_tasks.add(task)
+    task.add_done_callback(lambda t: _background_tasks.discard(t))
+
+
+@app.post("/api/calling/drain")
+async def drain_calling_queue(tenant_slug: str = "default-client") -> dict[str, Any]:
+    """Reaps stale INITIATED calls (>15m) and dispatches any QUEUED calls up to free slots."""
+    out = await _drain_calling_queue(tenant_slug)
+    return {
+        "ok": True,
+        "initiatedCount": out["initiatedCount"],
+        "failedCount": out["failedCount"],
+        "dispatchedCount": len(out["dispatched"]),
+    }
+
+
+@app.post("/api/calling/enqueue")
+async def enqueue_calling_batch(req: CallingEnqueueRequest, request: Request) -> dict[str, Any]:
+    allowed_states = _allowed_states_from_request(request)
+    prep = await asyncio.to_thread(_db_prepare_and_enqueue_calling_batch, req, allowed_states)
+    if prep.get("skip"):
+        return prep["skip"]
+
+    tenant = prep["tenant"]
+    inserted_rows: list[dict[str, Any]] = prep["insertedRows"]
+    dispatch_nos_map = {str(r["id"]): str(r.get("_dispatch_nos") or "") for r in inserted_rows}
+    batch_ids = [str(r["id"]) for r in inserted_rows]
+
+    drain_res = await _drain_calling_queue(
+        req.tenant_slug,
+        only_call_ids=batch_ids,
+        ignore_slot_cap=bool(req.simulate_outcome),
+    )
+    dispatched_by_id = {str(r["id"]): r for r in drain_res["dispatched"]}
+
+    results: list[dict[str, Any]] = []
+    for row in inserted_rows:
+        rid = str(row["id"])
+        cur = dispatched_by_id.get(rid) or row
+        if req.simulate_outcome and cur.get("call_status") == "INITIATED":
             sim = build_simulated_outcome_payload(
-                enterprise_name=str(item.get("enterprise_name") or "Vendor"),
-                language_code=lang_code,
-                trigger_reason=str(item.get("trigger_reason") or "MANUAL"),
+                enterprise_name=str(cur.get("enterprise_name") or "Vendor"),
+                language_code=str(cur.get("language_code") or "en"),
+                trigger_reason=str(cur.get("trigger_reason") or "MANUAL"),
                 disposition=req.simulate_outcome,
-                dispatch_nos=str(item.get("dispatch_nos") or ""),
+                dispatch_nos=dispatch_nos_map.get(rid, ""),
             )
             completed = await _apply_call_completion(
                 tenant_slug=req.tenant_slug,
-                call_row=inserted,
+                call_row=cur,
                 call_status=sim["call_status"],
                 raw_disposition=sim["call_disposition"],
                 recording_url=sim["recording_url"],
@@ -1762,27 +2139,27 @@ async def enqueue_calling_batch(req: CallingEnqueueRequest, request: Request) ->
                 duration_sec=sim["duration_sec"],
                 cost_info={},
                 raw_payload={"simulated": True, **sim},
+                trigger_drain=False,
             )
             results.append(completed["callLog"])
         else:
-            results.append(inserted)
+            row.pop("_dispatch_nos", None)
+            results.append(cur)
 
+    queued_count = sum(1 for r in results if r.get("call_status") == "QUEUED")
     return {
         "ok": True,
         "mode": req.mode,
-        "candidateCount": len(candidates),
-        "initiatedCount": initiated_count,
-        "failedCount": failed_count,
+        "candidateCount": len(inserted_rows),
+        "initiatedCount": drain_res["initiatedCount"],
+        "queuedCount": queued_count,
+        "failedCount": drain_res["failedCount"],
+        "maxConcurrentCalls": int(tenant.get("max_concurrent_calls") or 3),
         "calls": results,
     }
 
 
-@app.post("/api/calling/runs/{call_log_id}/sync")
-async def sync_dograh_call_run(
-    call_log_id: str,
-    tenant_slug: str = "default-client",
-    simulate_outcome: str | None = None,
-) -> dict[str, Any]:
+def _db_load_call_for_sync(tenant_slug: str, call_log_id: str) -> tuple[dict[str, Any], dict[str, Any]]:
     with db.connection() as conn:
         tenant, _ = _load_dograh_runtime(conn, tenant_slug)
         call_row = conn.execute(
@@ -1791,6 +2168,16 @@ async def sync_dograh_call_run(
         ).fetchone()
         if not call_row:
             raise HTTPException(status_code=404, detail="Call log not found")
+        return tenant, call_row
+
+
+@app.post("/api/calling/runs/{call_log_id}/sync")
+async def sync_dograh_call_run(
+    call_log_id: str,
+    tenant_slug: str = "default-client",
+    simulate_outcome: str | None = None,
+) -> dict[str, Any]:
+    tenant, call_row = await asyncio.to_thread(_db_load_call_for_sync, tenant_slug, call_log_id)
 
     if simulate_outcome or call_row.get("provider") == "SIMULATOR" or not settings.dograh_api_key:
         sim = build_simulated_outcome_payload(
@@ -1842,16 +2229,7 @@ async def sync_dograh_call_run(
     )
 
 
-@app.post("/api/calling/webhook")
-async def ingest_calling_webhook(req: CallingWebhookRequest) -> dict[str, Any]:
-    """Post-call webhook receiver (Dograh direct or forwarded via n8n dograh-lecture-call-result)."""
-    run_id_num: int | None = req.workflow_run_id
-    if run_id_num is None and req.call_id is not None:
-        try:
-            run_id_num = int(str(req.call_id).strip())
-        except ValueError:
-            run_id_num = None
-
+def _db_resolve_or_create_webhook_call(req: CallingWebhookRequest, run_id_num: int | None) -> tuple[dict[str, Any], dict[str, Any]]:
     with db.connection() as conn:
         tenant, rules_map = _load_dograh_runtime(conn, req.tenant_slug)
         call_row = None
@@ -1867,7 +2245,6 @@ async def ingest_calling_webhook(req: CallingWebhookRequest) -> dict[str, Any]:
             ).fetchone()
 
         if not call_row:
-            # Match latest vendor group by phone if call was launched externally (e.g. Dograh/n8n Form)
             digits = "".join(ch for ch in str(req.phone_number or "") if ch.isdigit())
             group_row = None
             if len(digits) >= 10:
@@ -1913,8 +2290,22 @@ async def ingest_calling_webhook(req: CallingWebhookRequest) -> dict[str, Any]:
                 ),
             ).fetchone()
             conn.commit()
+        assert call_row is not None
+        return tenant, call_row
 
-    assert call_row is not None
+
+@app.post("/api/calling/webhook")
+async def ingest_calling_webhook(req: CallingWebhookRequest) -> dict[str, Any]:
+    """Post-call webhook receiver (Dograh direct or forwarded via n8n dograh-lecture-call-result)."""
+    run_id_num: int | None = req.workflow_run_id
+    if run_id_num is None and req.call_id is not None:
+        try:
+            run_id_num = int(str(req.call_id).strip())
+        except ValueError:
+            run_id_num = None
+
+    _, call_row = await asyncio.to_thread(_db_resolve_or_create_webhook_call, req, run_id_num)
+
     transcript_txt = (req.transcript_text or "").strip()
     if not transcript_txt and req.transcript_url and settings.dograh_api_key:
         try:
@@ -1941,19 +2332,22 @@ async def ingest_calling_webhook(req: CallingWebhookRequest) -> dict[str, Any]:
     return {"ok": True, **completed}
 
 
-@app.get("/api/calling/recording/{call_log_id}")
-async def proxy_call_recording(call_log_id: str, tenant_slug: str = "default-client") -> Response:
-    """Streams Dograh audio recording (following 302 redirects) without exposing X-API-Key to browsers."""
+def _db_get_recording_url(tenant_slug: str, call_log_id: str) -> str | None:
     with db.connection() as conn:
         tenant, _ = _load_dograh_runtime(conn, tenant_slug)
         row = conn.execute(
             "SELECT recording_url FROM cb_call_logs WHERE id = %s::uuid AND tenant_id = %s::uuid LIMIT 1",
             (call_log_id, tenant["id"]),
         ).fetchone()
-    if not row or not row.get("recording_url"):
-        raise HTTPException(status_code=404, detail="Call recording URL not available yet")
+        return str(row["recording_url"]) if row and row.get("recording_url") else None
 
-    rec_url = str(row["recording_url"])
+
+@app.get("/api/calling/recording/{call_log_id}")
+async def proxy_call_recording(call_log_id: str, tenant_slug: str = "default-client") -> Response:
+    """Streams Dograh audio recording (following 302 redirects) without exposing X-API-Key to browsers."""
+    rec_url = await asyncio.to_thread(_db_get_recording_url, tenant_slug, call_log_id)
+    if not rec_url:
+        raise HTTPException(status_code=404, detail="Call recording URL not available yet")
     headers = {"X-API-Key": settings.dograh_api_key} if settings.dograh_api_key else {}
     try:
         async with httpx.AsyncClient(timeout=30.0, follow_redirects=True) as client:

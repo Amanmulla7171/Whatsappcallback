@@ -20,7 +20,12 @@ import {
   verifyMetaSignature,
   type TemplateFallbackOption,
 } from './cloud-api.ts';
-import { forwardReplyToN8n, forwardStatusToN8n, pipelineHealth } from './forwarder.ts';
+import {
+  enqueueInboundReplyForward,
+  forwardReplyToN8n,
+  forwardStatusToN8n,
+  pipelineHealth,
+} from './forwarder.ts';
 import {
   normalizePhone,
   renderTemplateFallbackText,
@@ -555,7 +560,7 @@ export function createHttpServer(
         const events = extractCloudApiReplyEvents(payload, config.DEFAULT_COUNTRY_CODE);
         for (const event of events) {
           metrics.inboundReceived++;
-          forwardReplyToN8n(event, config, journal)
+          enqueueInboundReplyForward(event, config, journal)
             .then(result => {
               if (result.success) metrics.inboundForwarded++;
               else metrics.inboundFailedJournaled++;

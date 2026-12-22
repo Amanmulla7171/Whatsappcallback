@@ -142,6 +142,37 @@ export async function forwardReplyToN8n(
   };
 }
 
+class BoundedAsyncQueue {
+  private active = 0;
+  private waiters: Array<() => void> = [];
+
+  async run<T>(maxConcurrency: number, fn: () => Promise<T>): Promise<T> {
+    const cap = Math.max(1, maxConcurrency);
+    if (this.active >= cap) {
+      await new Promise<void>(resolve => this.waiters.push(resolve));
+    }
+    this.active++;
+    try {
+      return await fn();
+    } finally {
+      this.active--;
+      const next = this.waiters.shift();
+      if (next) next();
+    }
+  }
+}
+
+const inboundQueue = new BoundedAsyncQueue();
+
+export function enqueueInboundReplyForward(
+  event: CbReplyEvent,
+  config: GatewayConfig,
+  journal: RecoveryJournal,
+  maxConcurrency = 20
+): Promise<ForwardResult> {
+  return inboundQueue.run(maxConcurrency, () => forwardReplyToN8n(event, config, journal));
+}
+
 let replayInFlight: Promise<{ replayed: number; remaining: number }> | null = null;
 
 export async function replayPendingJournal(

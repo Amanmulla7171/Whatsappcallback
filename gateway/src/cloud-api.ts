@@ -63,6 +63,83 @@ export function verifyMetaSignature(
   return crypto.timingSafeEqual(bufA, bufB);
 }
 
+export interface MetaSchedulerOptions {
+  ratePerSec?: number;
+  perRecipientGapMs?: number;
+}
+
+class MetaOutboundScheduler {
+  private nextGlobalAt = 0;
+  private globalChain: Promise<void> = Promise.resolve();
+  private recipientChains = new Map<string, Promise<void>>();
+  private lastSentByRecipient = new Map<string, number>();
+  private defaultGapMs = 1200;
+  private overrideRatePerSec: number | null = null;
+
+  configure(opts: MetaSchedulerOptions): void {
+    if (typeof opts.perRecipientGapMs === 'number' && Number.isFinite(opts.perRecipientGapMs)) {
+      this.defaultGapMs = Math.max(0, Math.trunc(opts.perRecipientGapMs));
+    }
+    if (typeof opts.ratePerSec === 'number' && Number.isFinite(opts.ratePerSec)) {
+      this.overrideRatePerSec = Math.max(1, opts.ratePerSec);
+    } else if (opts.ratePerSec === undefined) {
+      this.overrideRatePerSec = null;
+    }
+  }
+
+  private async waitGlobalSlot(ratePerSec: number): Promise<void> {
+    const effRate = this.overrideRatePerSec ?? Math.max(1, ratePerSec || 25);
+    const intervalMs = Math.max(5, Math.floor(1000 / effRate));
+    const turn = this.globalChain.then(async () => {
+      const now = Date.now();
+      const target = Math.max(now, this.nextGlobalAt);
+      const waitMs = target - now;
+      this.nextGlobalAt = target + intervalMs;
+      if (waitMs > 0) {
+        await new Promise(resolve => setTimeout(resolve, waitMs));
+      }
+    });
+    this.globalChain = turn.catch(() => undefined);
+    return turn;
+  }
+
+  schedule<T>(recipient: string, ratePerSec: number, task: () => Promise<T>): Promise<T> {
+    const key = String(recipient || 'global');
+    const prev = this.recipientChains.get(key) || Promise.resolve();
+    const resultPromise = prev.then(async () => {
+      const lastAt = this.lastSentByRecipient.get(key) || 0;
+      const elapsed = Date.now() - lastAt;
+      if (lastAt > 0 && elapsed < this.defaultGapMs) {
+        await new Promise(resolve => setTimeout(resolve, this.defaultGapMs - elapsed));
+      }
+      await this.waitGlobalSlot(ratePerSec);
+      try {
+        return await task();
+      } finally {
+        this.lastSentByRecipient.set(key, Date.now());
+      }
+    });
+
+    const settled = resultPromise.then(
+      () => undefined,
+      () => undefined
+    );
+    this.recipientChains.set(key, settled);
+    settled.then(() => {
+      if (this.recipientChains.get(key) === settled) {
+        this.recipientChains.delete(key);
+        if (this.lastSentByRecipient.size > 5000) {
+          this.lastSentByRecipient.clear();
+        }
+      }
+    });
+
+    return resultPromise;
+  }
+}
+
+export const metaOutboundScheduler = new MetaOutboundScheduler();
+
 async function postToMetaMessages(
   config: GatewayConfig,
   payload: Record<string, unknown>,
@@ -75,60 +152,66 @@ async function postToMetaMessages(
   const url = `https://graph.facebook.com/${config.WA_GRAPH_VERSION}/${config.WA_PHONE_NUMBER_ID}/messages`;
   const maxAttempts = 3;
 
-  for (let attempt = 1; attempt <= maxAttempts; attempt++) {
-    let response: Response;
-    try {
-      response = await fetch(url, {
-        method: 'POST',
-        headers: {
-          Authorization: `Bearer ${config.WA_ACCESS_TOKEN}`,
-          'Content-Type': 'application/json',
-        },
-        body: JSON.stringify(payload),
-        signal: AbortSignal.timeout(15000),
-      });
-    } catch (netErr) {
-      if (attempt < maxAttempts) {
-        await new Promise(resolve => setTimeout(resolve, 1000 * Math.pow(2, attempt - 1)));
+  return metaOutboundScheduler.schedule(to, config.CONCURRENT_SEND_RATE_PER_SEC, async () => {
+    for (let attempt = 1; attempt <= maxAttempts; attempt++) {
+      let response: Response;
+      try {
+        response = await fetch(url, {
+          method: 'POST',
+          headers: {
+            Authorization: `Bearer ${config.WA_ACCESS_TOKEN}`,
+            'Content-Type': 'application/json',
+          },
+          body: JSON.stringify(payload),
+          signal: AbortSignal.timeout(15000),
+        });
+      } catch (netErr) {
+        if (attempt < maxAttempts) {
+          await new Promise(resolve => setTimeout(resolve, 1000 * Math.pow(2, attempt - 1)));
+          continue;
+        }
+        throw netErr;
+      }
+
+      const data = (await response.json().catch(() => ({}))) as {
+        messages?: Array<{ id?: string }>;
+        error?: { message?: string; code?: number };
+      };
+
+      if (response.ok) {
+        return {
+          sent: true,
+          messageId: data?.messages?.[0]?.id || `wamid_${Date.now()}`,
+          to,
+          chatId: toCanonicalChatId(to, config.DEFAULT_COUNTRY_CODE),
+          raw: data,
+        };
+      }
+
+      const errCode = data?.error?.code;
+      const isPairRateLimit = errCode === 131056;
+      const retryable = response.status === 429 || response.status >= 500 || isPairRateLimit;
+      if (retryable && attempt < maxAttempts) {
+        const delayMs = isPairRateLimit
+          ? Math.max(1500, parseRetryAfterMs(response.headers.get('retry-after'), attempt))
+          : parseRetryAfterMs(response.headers.get('retry-after'), attempt);
+        await new Promise(resolve => setTimeout(resolve, delayMs));
         continue;
       }
-      throw netErr;
-    }
 
-    const data = (await response.json().catch(() => ({}))) as {
-      messages?: Array<{ id?: string }>;
-      error?: { message?: string; code?: number };
-    };
-
-    if (response.ok) {
-      return {
-        sent: true,
-        messageId: data?.messages?.[0]?.id || `wamid_${Date.now()}`,
-        to,
-        chatId: toCanonicalChatId(to, config.DEFAULT_COUNTRY_CODE),
-        raw: data,
+      const err = new Error(data?.error?.message || `Meta Cloud API HTTP ${response.status}`) as Error & {
+        statusCode?: number;
+        metaErrorCode?: number;
+        providerResponse?: unknown;
       };
+      err.statusCode = response.status;
+      if (errCode !== undefined) err.metaErrorCode = errCode;
+      err.providerResponse = data;
+      throw err;
     }
 
-    const retryable = response.status === 429 || response.status >= 500;
-    if (retryable && attempt < maxAttempts) {
-      const delayMs = parseRetryAfterMs(response.headers.get('retry-after'), attempt);
-      await new Promise(resolve => setTimeout(resolve, delayMs));
-      continue;
-    }
-
-    const err = new Error(data?.error?.message || `Meta Cloud API HTTP ${response.status}`) as Error & {
-      statusCode?: number;
-      metaErrorCode?: number;
-      providerResponse?: unknown;
-    };
-    err.statusCode = response.status;
-    if (data?.error?.code !== undefined) err.metaErrorCode = data.error.code;
-    err.providerResponse = data;
-    throw err;
-  }
-
-  throw new Error('Meta Cloud API exhausted retry attempts.');
+    throw new Error('Meta Cloud API exhausted retry attempts.');
+  });
 }
 
 export async function sendTextViaCloudApi(

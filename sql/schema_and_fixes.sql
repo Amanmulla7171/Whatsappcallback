@@ -43,6 +43,7 @@ ALTER TABLE cb_tenants
   ADD COLUMN IF NOT EXISTS call_start_hour INT NOT NULL DEFAULT 10,
   ADD COLUMN IF NOT EXISTS call_end_hour INT NOT NULL DEFAULT 19,
   ADD COLUMN IF NOT EXISTS max_call_retries INT NOT NULL DEFAULT 1,
+  ADD COLUMN IF NOT EXISTS max_concurrent_calls INT NOT NULL DEFAULT 3,
   ADD COLUMN IF NOT EXISTS updated_at TIMESTAMPTZ NOT NULL DEFAULT NOW();
 
 INSERT INTO cb_tenants (tenant_slug, tenant_name, exclude_by_hand)
@@ -447,6 +448,39 @@ CREATE INDEX IF NOT EXISTS idx_cb_faqs_tenant_active
 
 INSERT INTO cb_schema_migrations (version, description)
 VALUES ('v4_callback_users_and_lifecycle', 'Department RBAC users, Day 0 dispatch call tracking, Day 7/9 escalation config, and WhatsApp FAQ chatbot')
+ON CONFLICT (version) DO NOTHING;
+
+-- 6g. Concurrency Hardening: Inbound WAMID Idempotency, Bot Memory Index & Calling Slot Queue
+DO $$
+BEGIN
+  IF NOT EXISTS (
+    SELECT 1 FROM pg_indexes WHERE schemaname = 'public' AND indexname = 'idx_cb_message_logs_inbound_wamid'
+  ) THEN
+    DELETE FROM cb_message_logs a
+    USING cb_message_logs b
+    WHERE a.id > b.id
+      AND a.direction = 'INBOUND'
+      AND b.direction = 'INBOUND'
+      AND a.tenant_id = b.tenant_id
+      AND a.wa_message_id IS NOT NULL
+      AND a.wa_message_id = b.wa_message_id;
+
+    CREATE UNIQUE INDEX idx_cb_message_logs_inbound_wamid
+      ON cb_message_logs (tenant_id, wa_message_id)
+      WHERE direction = 'INBOUND' AND wa_message_id IS NOT NULL;
+  END IF;
+END $$;
+
+CREATE INDEX IF NOT EXISTS idx_cb_message_logs_phone_history
+  ON cb_message_logs (tenant_id, whatsapp_no, created_at DESC)
+  WHERE COALESCE(whatsapp_no, '') <> '';
+
+CREATE INDEX IF NOT EXISTS idx_cb_call_logs_slot_queue
+  ON cb_call_logs (tenant_id, call_status, created_at ASC)
+  WHERE call_status IN ('QUEUED', 'INITIATED');
+
+INSERT INTO cb_schema_migrations (version, description)
+VALUES ('v5_concurrency_bot_and_call_queue', 'Inbound WAMID unique dedup index, bot phone history index, and slot-paced calling queue')
 ON CONFLICT (version) DO NOTHING;
 
 -- 6f. Dedicated State-Aware NO_REPLY Escalation Transition (decoupled from CB-04 reporting)

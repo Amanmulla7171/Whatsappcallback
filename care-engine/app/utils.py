@@ -60,3 +60,101 @@ def match_best_faq(message_text: str, faqs: list[dict[str, Any]]) -> dict[str, A
             best_score = score
             best_faq = faq
     return best_faq if best_score >= 4 else None
+
+
+_GREETING_ONLY_TOKENS = {
+    "hi",
+    "hii",
+    "hiii",
+    "hello",
+    "helo",
+    "hey",
+    "namaste",
+    "namaskar",
+    "good",
+    "morning",
+    "afternoon",
+    "evening",
+    "sir",
+    "madam",
+    "maam",
+    "team",
+    "thanks",
+    "thank",
+    "you",
+    "thx",
+    "ok",
+    "okay",
+    "k",
+    "kk",
+    "menu",
+    "help",
+    "start",
+    "info",
+    "नमस्ते",
+    "नमस्कार",
+    "धन्यवाद",
+    "शुभ",
+    "प्रभात",
+    "નમસ્તે",
+    "આભાર",
+}
+
+_NON_GREETING_KEYWORDS = {
+    "order",
+    "dispatch",
+    "status",
+    "track",
+    "tracking",
+    "docket",
+    "courier",
+    "invoice",
+    "bill",
+    "damage",
+    "damaged",
+    "broken",
+    "short",
+    "missing",
+    "wrong",
+    "delay",
+    "late",
+    "issue",
+    "problem",
+    "complain",
+    "complaint",
+    "not",
+    "nahi",
+    "nathi",
+    "naahi",
+    "helpdesk",
+    "support",
+    "agent",
+    "human",
+    "payment",
+    "paid",
+    "refund",
+    "1",
+    "2",
+    "stop",
+}
+
+
+def is_small_talk_greeting(message_text: str) -> bool:
+    """Return True only for short greetings/thanks/menu prompts with no issue or order lookup intent."""
+    cleaned = re.sub(r"[^\w\s\u0900-\u097f\u0a80-\u0aff]", " ", (message_text or "").lower()).strip()
+    if not cleaned:
+        return False
+    words = [w for w in cleaned.split() if w]
+    if not words or len(words) > 6:
+        return False
+    word_set = set(words)
+    if word_set & _NON_GREETING_KEYWORDS:
+        return False
+    return all(w in _GREETING_ONLY_TOKENS for w in words)
+
+
+def compute_available_call_slots(max_concurrent: int, active_count: int) -> int:
+    """Compute remaining concurrent Dograh call slots bounded cleanly at zero."""
+    safe_max = max(1, int(max_concurrent or 1))
+    safe_active = max(0, int(active_count or 0))
+    return max(0, safe_max - safe_active)

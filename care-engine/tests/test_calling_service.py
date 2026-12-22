@@ -18,7 +18,11 @@ from app.calling_service import (  # noqa: E402
     normalize_call_disposition,
     resolve_voice_language,
 )
-from app.utils import match_best_faq as _match_best_faq  # noqa: E402
+from app.utils import (  # noqa: E402
+    compute_available_call_slots,
+    is_small_talk_greeting,
+    match_best_faq as _match_best_faq,
+)
 
 
 def test_dograh_url_builder_and_phone_normalization():
@@ -181,3 +185,23 @@ def test_dispatch_alert_quiet_hours_and_faq_matching():
     assert matched is not None
     assert matched["id"] == "faq-1"
     assert _match_best_faq("random unrelated greeting", faqs) is None
+
+
+def test_greeting_guard_and_call_slots():
+    assert is_small_talk_greeting("Hi") is True
+    assert is_small_talk_greeting("Namaste team!") is True
+    assert is_small_talk_greeting("thanks") is True
+    assert is_small_talk_greeting("menu") is True
+    assert is_small_talk_greeting("नमस्ते") is True
+
+    # Real lookups / complaints / 1-2 intents must NOT be treated as small talk
+    assert is_small_talk_greeting("1") is False
+    assert is_small_talk_greeting("2") is False
+    assert is_small_talk_greeting("order status") is False
+    assert is_small_talk_greeting("hi 2 items broken in carton") is False
+    assert is_small_talk_greeting("payment issue") is False
+
+    assert compute_available_call_slots(3, 0) == 3
+    assert compute_available_call_slots(3, 2) == 1
+    assert compute_available_call_slots(3, 5) == 0
+    assert compute_available_call_slots(0, 0) == 1

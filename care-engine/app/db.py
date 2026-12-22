@@ -32,8 +32,8 @@ class CareDatabase:
         if self._pool is None:
             self._pool = ConnectionPool(
                 conninfo=self.settings.dsn,
-                min_size=1,
-                max_size=10,
+                min_size=2,
+                max_size=25,
                 kwargs={"row_factory": dict_row},
                 open=True,
             )

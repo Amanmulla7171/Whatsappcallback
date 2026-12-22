@@ -31,6 +31,7 @@ class TriageState(TypedDict, total=False):
     courier_names: str
     total_amount: float
     source_channel: str
+    conversation_history: list[str]
     language_code: str
     issue_category: str
     department: str
@@ -163,6 +164,7 @@ async def _llm_classify(state: TriageState, settings: CareSettings) -> dict[str,
             "amount_inr": state.get("total_amount"),
             "channel": state.get("source_channel"),
             "language_hint": state.get("language_code"),
+            "recent_conversation": (state.get("conversation_history") or [])[-5:],
             "message": (state.get("message_text") or "")[:600],
         }
     )

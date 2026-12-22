@@ -22,12 +22,18 @@ import {
   buildTemplateComponents,
   extractCloudApiReplyEvent,
   extractCloudApiStatusEvents,
+  metaOutboundScheduler,
   sanitizeTemplateParam,
   sendTemplateViaCloudApi,
+  sendTextViaCloudApi,
   sendTextWithTemplateFallback,
   verifyMetaSignature,
 } from '../src/cloud-api.ts';
-import { forwardStatusToN8n, replayPendingJournal } from '../src/forwarder.ts';
+import {
+  enqueueInboundReplyForward,
+  forwardStatusToN8n,
+  replayPendingJournal,
+} from '../src/forwarder.ts';
 import { JobManager } from '../src/jobs.ts';
 import {
   createUserAuthCookieHeader,
@@ -1384,4 +1390,112 @@ test('Callback RBAC login, /callback isolation, state scoping, and Meta context.
   // Suppress unused import warning check
   const sampleCookie = createUserAuthCookieHeader(parsedToken!, 'test_signing_secret_xyz');
   assert.ok(sampleCookie.includes('cb_wa_auth_session='));
+});
+
+test('MetaOutboundScheduler paces same-recipient sends and retries 131056 pair rate limit', async (t) => {
+  const originalFetch = globalThis.fetch;
+  const callTimestamps: number[] = [];
+  let retryAttempt = 0;
+
+  metaOutboundScheduler.configure({ ratePerSec: 100, perRecipientGapMs: 80 });
+  t.after(() => {
+    globalThis.fetch = originalFetch;
+    metaOutboundScheduler.configure({ perRecipientGapMs: 1200 });
+  });
+
+  globalThis.fetch = (async (input: string | URL | Request, init?: RequestInit) => {
+    const urlStr = typeof input === 'string' ? input : input instanceof URL ? input.toString() : input.url;
+    if (!urlStr.includes('graph.facebook.com')) {
+      return originalFetch(input, init);
+    }
+    callTimestamps.push(Date.now());
+    if (callTimestamps.length === 3) {
+      retryAttempt++;
+      return new Response(
+        JSON.stringify({ error: { code: 131056, message: 'Pair rate limit hit' } }),
+        { status: 400, headers: { 'Content-Type': 'application/json' } }
+      );
+    }
+    return new Response(
+      JSON.stringify({ messages: [{ id: `wamid.ok.${callTimestamps.length}` }] }),
+      { status: 200, headers: { 'Content-Type': 'application/json' } }
+    );
+  }) as typeof fetch;
+
+  const cfg = loadConfig({
+    PORT: '0',
+    PROVIDER_MODE: 'cloud_api',
+    WA_PHONE_NUMBER_ID: '1234567890',
+    WA_ACCESS_TOKEN: 'meta-token',
+    CONCURRENT_SEND_RATE_PER_SEC: '100',
+  });
+
+  const [r1, r2] = await Promise.all([
+    sendTextViaCloudApi(cfg, '919822001122', 'Msg 1'),
+    sendTextViaCloudApi(cfg, '919822001122', 'Msg 2'),
+  ]);
+  assert.equal(r1.sent, true);
+  assert.equal(r2.sent, true);
+  assert.ok(callTimestamps[1] - callTimestamps[0] >= 60, `Expected >=60ms gap, got ${callTimestamps[1] - callTimestamps[0]}ms`);
+
+  // Third send hits 131056 pair rate limit once, then succeeds on automatic retry
+  const r3 = await sendTextViaCloudApi(cfg, '919822009999', 'Msg 3');
+  assert.equal(r3.sent, true);
+  assert.equal(retryAttempt, 1);
+  assert.equal(r3.messageId, 'wamid.ok.4');
+});
+
+test('enqueueInboundReplyForward caps concurrent forwards to n8n at maxConcurrency', async (t) => {
+  const tempDir = fs.mkdtempSync(path.join(os.tmpdir(), 'cb-fwd-cap-'));
+  let inFlight = 0;
+  let maxInFlight = 0;
+  let totalHandled = 0;
+
+  const mockN8n = http.createServer((_req, res) => {
+    inFlight++;
+    if (inFlight > maxInFlight) maxInFlight = inFlight;
+    totalHandled++;
+    setTimeout(() => {
+      inFlight--;
+      res.writeHead(200, { 'Content-Type': 'application/json' });
+      res.end(JSON.stringify({ ok: true }));
+    }, 35);
+  });
+
+  const origin = await startServer(mockN8n);
+  const config = loadConfig({
+    PORT: '0',
+    PROVIDER_MODE: 'simulator',
+    JOURNAL_DIR: tempDir,
+    N8N_REPLY_WEBHOOK_URL: `${origin}/webhook/cb-whatsapp-reply`,
+  });
+  const journal = new RecoveryJournal(tempDir);
+
+  t.after(() => {
+    mockN8n.close();
+    fs.rmSync(tempDir, { recursive: true, force: true });
+  });
+
+  const burst = Array.from({ length: 10 }, (_, idx) =>
+    enqueueInboundReplyForward(
+      {
+        fromMe: false,
+        messageId: `wamid.burst.${idx}`,
+        from: `91980000000${idx}@c.us`,
+        phone: `91980000000${idx}`,
+        text: '1',
+        timestamp: String(Math.floor(Date.now() / 1000)),
+        provider: 'cloud_api',
+      },
+      config,
+      journal,
+      3
+    )
+  );
+
+  const results = await Promise.all(burst);
+  assert.equal(totalHandled, 10);
+  assert.ok(results.every(r => r.success === true));
+  assert.ok(maxInFlight <= 3, `Expected maxInFlight <= 3, got ${maxInFlight}`);
+  assert.ok(maxInFlight >= 2, `Expected concurrent execution (>=2), got ${maxInFlight}`);
 });
