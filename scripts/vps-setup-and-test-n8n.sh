@@ -3,9 +3,17 @@
 # CB Dispatch Platform - VPS n8n Credentials, Workflows Import & E2E Smoke Test
 # Usage on VPS (inside /opt/cb-whatsapp-gateway):
 #   chmod +x scripts/vps-setup-and-test-n8n.sh
-#   ./scripts/vps-setup-and-test-n8n.sh
+#   ./scripts/vps-setup-and-test-n8n.sh                 (safe: keeps all existing data, zero dummy rows)
+#   ./scripts/vps-setup-and-test-n8n.sh --with-write-test (optional: also fires synthetic webhook write test)
 # ==============================================================================
 set -euo pipefail
+
+WITH_WRITE_TEST=0
+for arg in "$@"; do
+  case "$arg" in
+    --with-write-test) WITH_WRITE_TEST=1 ;;
+  esac
+done
 
 ROOT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 cd "$ROOT_DIR"
@@ -175,7 +183,7 @@ fi
 sleep 3
 
 echo "========================================================"
-echo "  5. Running Live End-to-End Verification Tests"
+echo "  5. Running Non-Destructive Verification Checks"
 echo "========================================================"
 PASS=0
 FAIL=0
@@ -192,69 +200,79 @@ assert_ok() {
   fi
 }
 
-# Test 1: Gateway & Care Engine Health
+# Test 1: Gateway & Care Engine Health (read-only)
 GW_STATUS=$(curl -sS "http://127.0.0.1:${GATEWAY_PORT}/api/status" || true)
-if echo "$GW_STATUS" | grep -q '"ok":true'; then assert_ok "Gateway /api/status ready" 1; else assert_ok "Gateway /api/status ready ($GW_STATUS)" 0; fi
+if echo "$GW_STATUS" | grep -q '"ok":true'; then assert_ok "Gateway /api/status ready (read-only)" 1; else assert_ok "Gateway /api/status ready ($GW_STATUS)" 0; fi
 
 CARE_HEALTH=$(docker exec -T -e SEC="$INTERNAL_SERVICE_SECRET" "$GW_CONTAINER" node -e '
   fetch("http://care-engine:8000/health", { headers: { "X-Internal-Token": process.env.SEC || "" } })
     .then(r => r.text()).then(t => console.log(t)).catch(e => { console.error(e); process.exit(1); });
 ' || true)
-if echo "$CARE_HEALTH" | grep -q '"databaseConnected":true'; then assert_ok "Care Engine + Postgres health check" 1; else assert_ok "Care Engine + Postgres health check ($CARE_HEALTH)" 0; fi
+if echo "$CARE_HEALTH" | grep -q '"databaseConnected":true'; then assert_ok "Care Engine + Postgres health check (read-only)" 1; else assert_ok "Care Engine + Postgres health check ($CARE_HEALTH)" 0; fi
 
-# Test 2: CB-05 Webhook + Postgres account 2 Credential Test
+# Test 2: CB-05 Webhook GET + Postgres account 2 Credential Test (pure SELECT, adds zero rows)
 CB05_RES=$(curl -sS -X POST "http://127.0.0.1:${N8N_PORT}/webhook/cb-client-settings" \
   -H "Content-Type: application/json" \
   -d '{"action":"get","tenant_slug":"default-client"}' || true)
 if echo "$CB05_RES" | grep -q '"ok":true' && echo "$CB05_RES" | grep -q '"tenant_slug":"default-client"'; then
-  assert_ok "CB-05 webhook + n8n Postgres credential ('Postgres account 2')" 1
+  assert_ok "CB-05 webhook + n8n Postgres credential ('Postgres account 2', read-only)" 1
 else
   assert_ok "CB-05 webhook + n8n Postgres credential ($CB05_RES)" 0
 fi
 
-# Test 3: CB-03 Reply Handler + Care Engine Greeting Guard + WAMID Dedup
-TEST_WAMID="wamid.vps.e2e.$(date +%s)"
-TEST_PHONE="919999990001"
-SEC_HEADER=()
-if [ -n "$N8N_WEBHOOK_SECRET" ]; then
-  SEC_HEADER=(-H "X-CB-Secret: ${N8N_WEBHOOK_SECRET}")
+# Test 3: Read-only DB & v5 Concurrency Schema Verification (no dummy rows written)
+SCHEMA_RES=$(docker compose exec -T postgres psql -U "${POSTGRES_USER}" -d "${POSTGRES_DB}" -tAc \
+  "SELECT (SELECT COUNT(*) FROM pg_indexes WHERE indexname = 'idx_cb_message_logs_inbound_wamid')
+        + (SELECT COUNT(*) FROM information_schema.columns WHERE table_name = 'cb_tenants' AND column_name = 'max_concurrent_calls');" | tr -d '[:space:]' || echo "0")
+if [ "$SCHEMA_RES" = "2" ]; then
+  assert_ok "Postgres v5 concurrency indexes & columns verified (existing data untouched)" 1
+else
+  assert_ok "Postgres v5 schema check (found=${SCHEMA_RES}/2)" 0
 fi
 
-CB03_1=$(curl -sS -X POST "http://127.0.0.1:${N8N_PORT}/webhook/cb-whatsapp-reply" \
-  -H "Content-Type: application/json" ${SEC_HEADER[@]+"${SEC_HEADER[@]}"} \
-  -d "{\"fromMe\":false,\"messageId\":\"${TEST_WAMID}\",\"from\":\"${TEST_PHONE}@c.us\",\"text\":\"Hi\",\"tenant_slug\":\"default-client\"}" || true)
+if [ "$WITH_WRITE_TEST" -eq 1 ]; then
+  echo "Running opt-in write smoke tests (--with-write-test)..."
+  TEST_WAMID="wamid.vps.e2e.$(date +%s)"
+  TEST_PHONE="919999990001"
+  SEC_HEADER=()
+  if [ -n "$N8N_WEBHOOK_SECRET" ]; then
+    SEC_HEADER=(-H "X-CB-Secret: ${N8N_WEBHOOK_SECRET}")
+  fi
 
-CB03_2=$(curl -sS -X POST "http://127.0.0.1:${N8N_PORT}/webhook/cb-whatsapp-reply" \
-  -H "Content-Type: application/json" ${SEC_HEADER[@]+"${SEC_HEADER[@]}"} \
-  -d "{\"fromMe\":false,\"messageId\":\"${TEST_WAMID}\",\"from\":\"${TEST_PHONE}@c.us\",\"text\":\"Hi\",\"tenant_slug\":\"default-client\"}" || true)
+  CB03_1=$(curl -sS -X POST "http://127.0.0.1:${N8N_PORT}/webhook/cb-whatsapp-reply" \
+    -H "Content-Type: application/json" ${SEC_HEADER[@]+"${SEC_HEADER[@]}"} \
+    -d "{\"fromMe\":false,\"messageId\":\"${TEST_WAMID}\",\"from\":\"${TEST_PHONE}@c.us\",\"text\":\"Hi\",\"tenant_slug\":\"default-client\"}" || true)
 
-LOG_COUNT=$(docker compose exec -T postgres psql -U "${POSTGRES_USER}" -d "${POSTGRES_DB}" -tAc \
-  "SELECT COUNT(*) FROM cb_message_logs WHERE wa_message_id = '${TEST_WAMID}' AND direction = 'INBOUND';" | tr -d '[:space:]' || echo "0")
+  CB03_2=$(curl -sS -X POST "http://127.0.0.1:${N8N_PORT}/webhook/cb-whatsapp-reply" \
+    -H "Content-Type: application/json" ${SEC_HEADER[@]+"${SEC_HEADER[@]}"} \
+    -d "{\"fromMe\":false,\"messageId\":\"${TEST_WAMID}\",\"from\":\"${TEST_PHONE}@c.us\",\"text\":\"Hi\",\"tenant_slug\":\"default-client\"}" || true)
 
-# Clean up synthetic E2E test logs cleanly
-docker compose exec -T postgres psql -U "${POSTGRES_USER}" -d "${POSTGRES_DB}" -c \
-  "DELETE FROM cb_message_logs WHERE whatsapp_no = '${TEST_PHONE}' AND (wa_message_id = '${TEST_WAMID}' OR stage = 'GREETING_BOT');" >/dev/null || true
+  LOG_COUNT=$(docker compose exec -T postgres psql -U "${POSTGRES_USER}" -d "${POSTGRES_DB}" -tAc \
+    "SELECT COUNT(*) FROM cb_message_logs WHERE wa_message_id = '${TEST_WAMID}' AND direction = 'INBOUND';" | tr -d '[:space:]' || echo "0")
 
-if echo "$CB03_1" | grep -q '"ok":true' && echo "$CB03_2" | grep -q '"ok":true' && [ "$LOG_COUNT" = "1" ]; then
-  assert_ok "CB-03 reply handler + atomic WAMID dedup (2 identical hooks -> 1 DB row)" 1
-else
-  assert_ok "CB-03 reply handler + WAMID dedup (cnt=${LOG_COUNT}, res1=${CB03_1}, res2=${CB03_2})" 0
-fi
+  docker compose exec -T postgres psql -U "${POSTGRES_USER}" -d "${POSTGRES_DB}" -c \
+    "DELETE FROM cb_message_logs WHERE whatsapp_no = '${TEST_PHONE}' AND (wa_message_id = '${TEST_WAMID}' OR stage = 'GREETING_BOT');" >/dev/null || true
 
-# Test 4: Care Engine Chatbot Greeting Guard (does not open support ticket)
-BOT_RES=$(docker exec -T -e SEC="$INTERNAL_SERVICE_SECRET" "$GW_CONTAINER" node -e '
-  fetch("http://care-engine:8000/api/care/chatbot", {
-    method: "POST",
-    headers: { "Content-Type": "application/json", "X-Internal-Token": process.env.SEC || "" },
-    body: JSON.stringify({ tenant_slug: "default-client", whatsapp_no: "919999990001", message_text: "Namaste team", notify_department: false })
-  }).then(r => r.text()).then(t => console.log(t)).catch(e => { console.error(e); process.exit(1); });
-' || true)
-docker compose exec -T postgres psql -U "${POSTGRES_USER}" -d "${POSTGRES_DB}" -c \
-  "DELETE FROM cb_message_logs WHERE whatsapp_no = '919999990001' AND stage = 'GREETING_BOT';" >/dev/null || true
-if echo "$BOT_RES" | grep -q '"mode":"GREETING_BOT"' && echo "$BOT_RES" | grep -q '"escalated":false'; then
-  assert_ok "Care Engine 3-tier chatbot greeting guard (GREETING_BOT, zero ticket)" 1
-else
-  assert_ok "Care Engine greeting guard ($BOT_RES)" 0
+  if echo "$CB03_1" | grep -q '"ok":true' && echo "$CB03_2" | grep -q '"ok":true' && [ "$LOG_COUNT" = "1" ]; then
+    assert_ok "CB-03 reply handler + atomic WAMID dedup (2 identical hooks -> 1 DB row)" 1
+  else
+    assert_ok "CB-03 reply handler + WAMID dedup (cnt=${LOG_COUNT}, res1=${CB03_1}, res2=${CB03_2})" 0
+  fi
+
+  BOT_RES=$(docker exec -T -e SEC="$INTERNAL_SERVICE_SECRET" "$GW_CONTAINER" node -e '
+    fetch("http://care-engine:8000/api/care/chatbot", {
+      method: "POST",
+      headers: { "Content-Type": "application/json", "X-Internal-Token": process.env.SEC || "" },
+      body: JSON.stringify({ tenant_slug: "default-client", whatsapp_no: "919999990001", message_text: "Namaste team", notify_department: false })
+    }).then(r => r.text()).then(t => console.log(t)).catch(e => { console.error(e); process.exit(1); });
+  ' || true)
+  docker compose exec -T postgres psql -U "${POSTGRES_USER}" -d "${POSTGRES_DB}" -c \
+    "DELETE FROM cb_message_logs WHERE whatsapp_no = '919999990001' AND stage = 'GREETING_BOT';" >/dev/null || true
+  if echo "$BOT_RES" | grep -q '"mode":"GREETING_BOT"' && echo "$BOT_RES" | grep -q '"escalated":false'; then
+    assert_ok "Care Engine 3-tier chatbot greeting guard (GREETING_BOT, zero ticket)" 1
+  else
+    assert_ok "Care Engine greeting guard ($BOT_RES)" 0
+  fi
 fi
 
 echo ""
