@@ -35,20 +35,42 @@ if [ ! -f .env ]; then
     fi
 fi
 
+# Helper: read KEY=VALUE from .env without executing .env as a shell script
+read_env_var() {
+    local key="$1"
+    local default_val="$2"
+    local line=""
+    if [ -f .env ]; then
+        line=$(grep -E "^[[:space:]]*${key}=" .env | tail -n 1 | sed -E "s/^[[:space:]]*${key}=//" | tr -d '\r' || true)
+        line="${line%\"}"
+        line="${line#\"}"
+        line="${line%\'}"
+        line="${line#\'}"
+    fi
+    if [ -n "$line" ]; then
+        printf '%s' "$line"
+    else
+        printf '%s' "$default_val"
+    fi
+}
+
+POSTGRES_USER=$(read_env_var POSTGRES_USER postgres)
+POSTGRES_DB=$(read_env_var POSTGRES_DB dispatch_callback)
+PORTAL_DOMAIN=$(read_env_var PORTAL_DOMAIN "")
+GATEWAY_PORT=$(read_env_var GATEWAY_PORT 13002)
+N8N_PORT=$(read_env_var N8N_PORT 15678)
+
 # 3. Ensure Postgres & n8n_engine database + schema are initialized cleanly
 echo "Starting PostgreSQL and applying schemas..."
 docker compose up -d postgres
 for i in $(seq 1 20); do
-    if docker compose exec -T postgres pg_isready -U postgres >/dev/null 2>&1; then
+    if docker compose exec -T postgres pg_isready -U "${POSTGRES_USER}" >/dev/null 2>&1; then
         break
     fi
     sleep 2
 done
-set -a
-source .env
-set +a
-docker compose exec -T postgres psql -U "${POSTGRES_USER:-postgres}" -d postgres < ./sql/00-init-n8n-db.sql
-docker compose exec -T postgres psql -U "${POSTGRES_USER:-postgres}" -d "${POSTGRES_DB:-dispatch_callback}" < ./sql/schema_and_fixes.sql
+docker compose exec -T postgres psql -U "${POSTGRES_USER}" -d postgres < ./sql/00-init-n8n-db.sql
+docker compose exec -T postgres psql -U "${POSTGRES_USER}" -d "${POSTGRES_DB}" < ./sql/schema_and_fixes.sql
 
 # 4. Build & start WhatsApp Gateway + Care Engine + n8n (and Caddy TLS if PORTAL_DOMAIN is set)
 echo "Building and starting platform containers..."
