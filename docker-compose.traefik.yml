@@ -1,0 +1,33 @@
+# Traefik v3 HTTPS Overlay for Hostinger VPS (shares existing n8n-9npp-traefik-1 on root_default)
+# Automatically applied by deploy.sh when Docker network "root_default" exists and PORTAL_DOMAIN/N8N_DOMAIN are set.
+
+services:
+  whatsapp-gateway:
+    networks:
+      - cb_automation_net
+      - root_default
+    labels:
+      - "traefik.enable=true"
+      - "traefik.docker.network=root_default"
+      - "traefik.http.routers.cb-wa-portal.entrypoints=websecure"
+      - "traefik.http.routers.cb-wa-portal.rule=Host(`${PORTAL_DOMAIN:-cb-wa.191-215-48-107.sslip.io}`)"
+      - "traefik.http.routers.cb-wa-portal.tls=true"
+      - "traefik.http.routers.cb-wa-portal.tls.certresolver=letsencrypt"
+      - "traefik.http.services.cb-wa-portal.loadbalancer.server.port=3000"
+
+  n8n:
+    networks:
+      - cb_automation_net
+      - root_default
+    labels:
+      - "traefik.enable=true"
+      - "traefik.docker.network=root_default"
+      - "traefik.http.routers.cb-n8n-engine.entrypoints=websecure"
+      - "traefik.http.routers.cb-n8n-engine.rule=Host(`${N8N_DOMAIN:-cb-n8n.191-215-48-107.sslip.io}`)"
+      - "traefik.http.routers.cb-n8n-engine.tls=true"
+      - "traefik.http.routers.cb-n8n-engine.tls.certresolver=letsencrypt"
+      - "traefik.http.services.cb-n8n-engine.loadbalancer.server.port=5678"
+
+networks:
+  root_default:
+    external: true

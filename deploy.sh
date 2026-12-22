@@ -57,6 +57,8 @@ read_env_var() {
 POSTGRES_USER=$(read_env_var POSTGRES_USER postgres)
 POSTGRES_DB=$(read_env_var POSTGRES_DB dispatch_callback)
 PORTAL_DOMAIN=$(read_env_var PORTAL_DOMAIN "")
+N8N_DOMAIN=$(read_env_var N8N_DOMAIN "")
+N8N_PUBLIC_URL=$(read_env_var N8N_PUBLIC_URL "")
 GATEWAY_PORT=$(read_env_var GATEWAY_PORT 13002)
 N8N_PORT=$(read_env_var N8N_PORT 15678)
 
@@ -72,9 +74,22 @@ done
 docker compose exec -T postgres psql -U "${POSTGRES_USER}" -d postgres < ./sql/00-init-n8n-db.sql
 docker compose exec -T postgres psql -U "${POSTGRES_USER}" -d "${POSTGRES_DB}" < ./sql/schema_and_fixes.sql
 
-# 4. Build & start WhatsApp Gateway + Care Engine + n8n (and Caddy TLS if PORTAL_DOMAIN is set)
+# 4. Build & start WhatsApp Gateway + Care Engine + n8n
+#    - If Hostinger Traefik network (root_default) exists and domain(s) are configured, attach Traefik HTTPS overlay.
+#    - Otherwise, enable standalone Caddy TLS if PORTAL_DOMAIN is set (and not localhost).
 echo "Building and starting platform containers..."
+HAS_TLS_HOST=0
 if [ -n "${PORTAL_DOMAIN:-}" ] && [ "${PORTAL_DOMAIN}" != "localhost" ]; then
+    HAS_TLS_HOST=1
+fi
+if [ -n "${N8N_DOMAIN:-}" ] && [ "${N8N_DOMAIN}" != "localhost" ]; then
+    HAS_TLS_HOST=1
+fi
+
+if [ "$HAS_TLS_HOST" -eq 1 ] && docker network inspect root_default >/dev/null 2>&1; then
+    echo "Detected Traefik network (root_default); attaching docker-compose.traefik.yml..."
+    docker compose -f docker-compose.yml -f docker-compose.traefik.yml up -d --build
+elif [ -n "${PORTAL_DOMAIN:-}" ] && [ "${PORTAL_DOMAIN}" != "localhost" ]; then
     docker compose --profile tls up -d --build
 else
     docker compose up -d --build
@@ -109,6 +124,9 @@ echo "   Workflows in ./workflows/    : CB-00 .. CB-06"
 echo ""
 echo "3. Customer Care & Dograh Engine: Internal http://care-engine:8000 (proxied via Gateway)"
 echo ""
-echo "4. Meta WhatsApp Webhook URL    : https://<your-https-domain>/webhook/whatsapp"
+echo "4. Meta WhatsApp Webhook URL    : https://${PORTAL_DOMAIN:-<your-https-domain>}/webhook/whatsapp"
+if [ -n "${N8N_DOMAIN:-}" ]; then
+echo "   n8n HTTPS / MCP Server URL   : https://${N8N_DOMAIN}/mcp-server/http"
+fi
 echo "   Postgres Host inside n8n     : postgres  | DB: ${POSTGRES_DB:-dispatch_callback}"
 echo "========================================================"
