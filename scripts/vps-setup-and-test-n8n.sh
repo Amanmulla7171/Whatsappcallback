@@ -1,0 +1,269 @@
+#!/usr/bin/env bash
+# ==============================================================================
+# CB Dispatch Platform - VPS n8n Credentials, Workflows Import & E2E Smoke Test
+# Usage on VPS (inside /opt/cb-whatsapp-gateway):
+#   chmod +x scripts/vps-setup-and-test-n8n.sh
+#   ./scripts/vps-setup-and-test-n8n.sh
+# ==============================================================================
+set -euo pipefail
+
+ROOT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
+cd "$ROOT_DIR"
+
+if ! command -v docker >/dev/null 2>&1; then
+  echo "ERROR: docker is not installed or not in PATH." >&2
+  exit 1
+fi
+
+read_env_var() {
+  local key="$1"
+  local default_val="$2"
+  local line=""
+  if [ -f .env ]; then
+    line=$(grep -E "^[[:space:]]*${key}=" .env | tail -n 1 | sed -E "s/^[[:space:]]*${key}=//" | tr -d '\r' || true)
+    line="${line%\"}"
+    line="${line#\"}"
+    line="${line%\'}"
+    line="${line#\'}"
+  fi
+  if [ -n "$line" ]; then
+    printf '%s' "$line"
+  else
+    printf '%s' "$default_val"
+  fi
+}
+
+POSTGRES_USER=$(read_env_var POSTGRES_USER postgres)
+POSTGRES_PASSWORD=$(read_env_var POSTGRES_PASSWORD cb_pg_pass_2026)
+POSTGRES_DB=$(read_env_var POSTGRES_DB dispatch_callback)
+GATEWAY_PORT=$(read_env_var GATEWAY_PORT 13002)
+N8N_PORT=$(read_env_var N8N_PORT 15678)
+INTERNAL_SERVICE_SECRET=$(read_env_var INTERNAL_SERVICE_SECRET cb_internal_service_2026)
+N8N_WEBHOOK_SECRET=$(read_env_var N8N_WEBHOOK_SECRET "")
+
+N8N_CONTAINER="cb-n8n-engine"
+PG_CONTAINER="cb-postgres"
+GW_CONTAINER="cb-whatsapp-gateway"
+
+echo "========================================================"
+echo "  1. Checking Docker Containers & Schemas"
+echo "========================================================"
+for cname in "$PG_CONTAINER" "$GW_CONTAINER" "cb-care-engine" "$N8N_CONTAINER"; do
+  if ! docker ps --format '{{.Names}}' | grep -qx "$cname"; then
+    echo "ERROR: Container $cname is not running. Run ./deploy.sh first." >&2
+    exit 1
+  fi
+done
+
+echo "Applying SQL migrations cleanly (idempotent)..."
+docker compose exec -T postgres psql -U "${POSTGRES_USER}" -d "${POSTGRES_DB}" < ./sql/schema_and_fixes.sql >/dev/null
+
+echo "========================================================"
+echo "  2. Building & Importing n8n Postgres Credential"
+echo "========================================================"
+TMP_CREDS=$(mktemp)
+TMP_WFS=$(mktemp)
+trap 'rm -f "$TMP_CREDS" "$TMP_WFS"' EXIT
+
+# Generate JSON safely inside Node so passwords with special characters escape properly
+docker exec -i \
+  -e CB_PG_HOST="postgres" \
+  -e CB_PG_DB="$POSTGRES_DB" \
+  -e CB_PG_USER="$POSTGRES_USER" \
+  -e CB_PG_PASS="$POSTGRES_PASSWORD" \
+  "$GW_CONTAINER" node -e '
+    const creds = [
+      {
+        id: "IB6g1iiCDs7UdgL4",
+        name: "Postgres account 2",
+        type: "postgres",
+        data: {
+          host: process.env.CB_PG_HOST,
+          port: 5432,
+          database: process.env.CB_PG_DB,
+          user: process.env.CB_PG_USER,
+          password: process.env.CB_PG_PASS,
+          ssl: "disable",
+          ignoreSSLIssues: true
+        }
+      }
+    ];
+    process.stdout.write(JSON.stringify(creds, null, 2));
+  ' > "$TMP_CREDS"
+
+echo "========================================================"
+echo "  3. Preparing CB-00..CB-06 Workflows & Error Linking"
+echo "========================================================"
+(
+  for f in \
+    workflows/CB-00-error-handler.json \
+    workflows/CB-01-dispatch-upload.json \
+    workflows/CB-02-consolidated-followup.json \
+    workflows/CB-03-reply-handler.json \
+    workflows/CB-04-daily-report.json \
+    workflows/CB-05-client-settings.json \
+    workflows/CB-06-calling-agent.json
+  do
+    cat "$f"
+    printf '\n===CB_SPLIT===\n'
+  done
+) | docker exec -i "$GW_CONTAINER" node -e '
+  const fs = require("node:fs");
+  const rawList = fs.readFileSync(0, "utf8").split("\n===CB_SPLIT===\n");
+  const defaultIds = [
+    "cb00GlobalErr001",
+    "tCnVyCMyQlBWw7Ym",
+    "Z1vu6mh31C9fdxoA",
+    "0NmCqbmJVVXI121x",
+    "tF3spuxVW6Lb82q6",
+    "cb05ClientSettings01",
+    "CB06CallingAgent01"
+  ];
+  const out = rawList.filter(s => s.trim()).map((txt, idx) => {
+    const wf = JSON.parse(txt);
+    if (!wf.id) wf.id = defaultIds[idx];
+    wf.active = true;
+    if (wf.id !== "cb00GlobalErr001") {
+      wf.settings = wf.settings || {};
+      wf.settings.errorWorkflow = "cb00GlobalErr001";
+    }
+    return wf;
+  });
+  process.stdout.write(JSON.stringify(out, null, 2));
+' > "$TMP_WFS"
+
+echo "========================================================"
+echo "  4. Importing & Publishing into ${N8N_CONTAINER}"
+echo "========================================================"
+docker cp "$TMP_CREDS" "${N8N_CONTAINER}:/tmp/cb_creds.json"
+docker cp "$TMP_WFS" "${N8N_CONTAINER}:/tmp/cb_wfs.json"
+docker exec -u root "$N8N_CONTAINER" chown node:node /tmp/cb_creds.json /tmp/cb_wfs.json
+
+docker exec -u node "$N8N_CONTAINER" n8n import:credentials --input=/tmp/cb_creds.json
+docker exec -u node "$N8N_CONTAINER" n8n import:workflow --input=/tmp/cb_wfs.json
+docker exec -u root "$N8N_CONTAINER" rm -f /tmp/cb_creds.json /tmp/cb_wfs.json
+
+WF_IDS=(
+  "cb00GlobalErr001"
+  "tCnVyCMyQlBWw7Ym"
+  "Z1vu6mh31C9fdxoA"
+  "0NmCqbmJVVXI121x"
+  "tF3spuxVW6Lb82q6"
+  "cb05ClientSettings01"
+  "CB06CallingAgent01"
+)
+for wfid in "${WF_IDS[@]}"; do
+  docker exec -u node "$N8N_CONTAINER" n8n publish:workflow --id="$wfid" >/dev/null 2>&1 || \
+    docker exec -u node "$N8N_CONTAINER" n8n update:workflow --id="$wfid" --active=true
+done
+
+echo "Restarting ${N8N_CONTAINER} so production webhooks register cleanly..."
+docker compose restart n8n >/dev/null
+
+READY=0
+for i in $(seq 1 30); do
+  if curl -fsS "http://127.0.0.1:${N8N_PORT}/healthz" >/dev/null 2>&1; then
+    READY=1
+    break
+  fi
+  sleep 2
+done
+if [ "$READY" -ne 1 ]; then
+  echo "ERROR: n8n failed /healthz check on port ${N8N_PORT}." >&2
+  exit 1
+fi
+sleep 3
+
+echo "========================================================"
+echo "  5. Running Live End-to-End Verification Tests"
+echo "========================================================"
+PASS=0
+FAIL=0
+
+assert_ok() {
+  local name="$1"
+  local cond="$2"
+  if [ "$cond" -eq 1 ]; then
+    echo "[PASS] $name"
+    PASS=$((PASS + 1))
+  else
+    echo "[FAIL] $name"
+    FAIL=$((FAIL + 1))
+  fi
+}
+
+# Test 1: Gateway & Care Engine Health
+GW_STATUS=$(curl -sS "http://127.0.0.1:${GATEWAY_PORT}/api/status" || true)
+if echo "$GW_STATUS" | grep -q '"ok":true'; then assert_ok "Gateway /api/status ready" 1; else assert_ok "Gateway /api/status ready ($GW_STATUS)" 0; fi
+
+CARE_HEALTH=$(docker exec -T -e SEC="$INTERNAL_SERVICE_SECRET" "$GW_CONTAINER" node -e '
+  fetch("http://care-engine:8000/health", { headers: { "X-Internal-Token": process.env.SEC || "" } })
+    .then(r => r.text()).then(t => console.log(t)).catch(e => { console.error(e); process.exit(1); });
+' || true)
+if echo "$CARE_HEALTH" | grep -q '"databaseConnected":true'; then assert_ok "Care Engine + Postgres health check" 1; else assert_ok "Care Engine + Postgres health check ($CARE_HEALTH)" 0; fi
+
+# Test 2: CB-05 Webhook + Postgres account 2 Credential Test
+CB05_RES=$(curl -sS -X POST "http://127.0.0.1:${N8N_PORT}/webhook/cb-client-settings" \
+  -H "Content-Type: application/json" \
+  -d '{"action":"get","tenant_slug":"default-client"}' || true)
+if echo "$CB05_RES" | grep -q '"ok":true' && echo "$CB05_RES" | grep -q '"tenant_slug":"default-client"'; then
+  assert_ok "CB-05 webhook + n8n Postgres credential ('Postgres account 2')" 1
+else
+  assert_ok "CB-05 webhook + n8n Postgres credential ($CB05_RES)" 0
+fi
+
+# Test 3: CB-03 Reply Handler + Care Engine Greeting Guard + WAMID Dedup
+TEST_WAMID="wamid.vps.e2e.$(date +%s)"
+TEST_PHONE="919999990001"
+SEC_HEADER=()
+if [ -n "$N8N_WEBHOOK_SECRET" ]; then
+  SEC_HEADER=(-H "X-CB-Secret: ${N8N_WEBHOOK_SECRET}")
+fi
+
+CB03_1=$(curl -sS -X POST "http://127.0.0.1:${N8N_PORT}/webhook/cb-whatsapp-reply" \
+  -H "Content-Type: application/json" ${SEC_HEADER[@]+"${SEC_HEADER[@]}"} \
+  -d "{\"fromMe\":false,\"messageId\":\"${TEST_WAMID}\",\"from\":\"${TEST_PHONE}@c.us\",\"text\":\"Hi\",\"tenant_slug\":\"default-client\"}" || true)
+
+CB03_2=$(curl -sS -X POST "http://127.0.0.1:${N8N_PORT}/webhook/cb-whatsapp-reply" \
+  -H "Content-Type: application/json" ${SEC_HEADER[@]+"${SEC_HEADER[@]}"} \
+  -d "{\"fromMe\":false,\"messageId\":\"${TEST_WAMID}\",\"from\":\"${TEST_PHONE}@c.us\",\"text\":\"Hi\",\"tenant_slug\":\"default-client\"}" || true)
+
+LOG_COUNT=$(docker compose exec -T postgres psql -U "${POSTGRES_USER}" -d "${POSTGRES_DB}" -tAc \
+  "SELECT COUNT(*) FROM cb_message_logs WHERE wa_message_id = '${TEST_WAMID}' AND direction = 'INBOUND';" | tr -d '[:space:]' || echo "0")
+
+# Clean up synthetic E2E test logs cleanly
+docker compose exec -T postgres psql -U "${POSTGRES_USER}" -d "${POSTGRES_DB}" -c \
+  "DELETE FROM cb_message_logs WHERE whatsapp_no = '${TEST_PHONE}' AND (wa_message_id = '${TEST_WAMID}' OR stage = 'GREETING_BOT');" >/dev/null || true
+
+if echo "$CB03_1" | grep -q '"ok":true' && echo "$CB03_2" | grep -q '"ok":true' && [ "$LOG_COUNT" = "1" ]; then
+  assert_ok "CB-03 reply handler + atomic WAMID dedup (2 identical hooks -> 1 DB row)" 1
+else
+  assert_ok "CB-03 reply handler + WAMID dedup (cnt=${LOG_COUNT}, res1=${CB03_1}, res2=${CB03_2})" 0
+fi
+
+# Test 4: Care Engine Chatbot Greeting Guard (does not open support ticket)
+BOT_RES=$(docker exec -T -e SEC="$INTERNAL_SERVICE_SECRET" "$GW_CONTAINER" node -e '
+  fetch("http://care-engine:8000/api/care/chatbot", {
+    method: "POST",
+    headers: { "Content-Type": "application/json", "X-Internal-Token": process.env.SEC || "" },
+    body: JSON.stringify({ tenant_slug: "default-client", whatsapp_no: "919999990001", message_text: "Namaste team", notify_department: false })
+  }).then(r => r.text()).then(t => console.log(t)).catch(e => { console.error(e); process.exit(1); });
+' || true)
+docker compose exec -T postgres psql -U "${POSTGRES_USER}" -d "${POSTGRES_DB}" -c \
+  "DELETE FROM cb_message_logs WHERE whatsapp_no = '919999990001' AND stage = 'GREETING_BOT';" >/dev/null || true
+if echo "$BOT_RES" | grep -q '"mode":"GREETING_BOT"' && echo "$BOT_RES" | grep -q '"escalated":false'; then
+  assert_ok "Care Engine 3-tier chatbot greeting guard (GREETING_BOT, zero ticket)" 1
+else
+  assert_ok "Care Engine greeting guard ($BOT_RES)" 0
+fi
+
+echo ""
+echo "========================================================"
+echo "  Summary: PASS=${PASS}  FAIL=${FAIL}"
+echo "========================================================"
+echo "Next:"
+echo "  1) Open http://srv2267531.hstgr.cloud:${N8N_PORT} -> refresh workflows"
+echo "  2) Note: workflows with Gmail/SMTP alert nodes still need email OAuth in n8n UI if you use Email reports."
+if [ "$FAIL" -gt 0 ]; then
+  exit 1
+fi
