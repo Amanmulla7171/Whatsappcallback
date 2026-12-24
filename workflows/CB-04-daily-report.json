@@ -266,6 +266,10 @@
             {
               "name": "X-API-Key",
               "value": "={{ $env.GATEWAY_API_KEY || '' }}"
+            },
+            {
+              "name": "X-Internal-Token",
+              "value": "={{ $env.INTERNAL_SERVICE_SECRET || '' }}"
             }
           ]
         },
