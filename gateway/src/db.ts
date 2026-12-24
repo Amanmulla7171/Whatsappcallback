@@ -704,9 +704,9 @@ export class DatabasePool {
            COUNT(*) FILTER (WHERE t.status IN ('OPEN', 'IN_PROGRESS', 'WAITING_VENDOR'))::int AS open_tickets,
            COUNT(*) FILTER (WHERE t.status IN ('RESOLVED', 'CLOSED'))::int AS resolved_tickets,
            COUNT(*) FILTER (WHERE t.sla_breached = TRUE)::int AS sla_breached_count,
-           ROUND(AVG(EXTRACT(EPOCH FROM (t.first_response_at - t.created_at)) / 60.0) FILTER (WHERE t.first_response_at IS NOT NULL), 1) AS avg_frt_min,
-           ROUND(AVG(EXTRACT(EPOCH FROM (t.resolved_at - t.created_at)) / 3600.0) FILTER (WHERE t.resolved_at IS NOT NULL), 1) AS avg_mttr_hours,
-           ROUND(AVG(t.csat_score)::numeric, 2) FILTER (WHERE t.csat_score IS NOT NULL) AS csat_avg,
+           ROUND((AVG(EXTRACT(EPOCH FROM (t.first_response_at - t.created_at)) / 60.0) FILTER (WHERE t.first_response_at IS NOT NULL))::numeric, 1) AS avg_frt_min,
+           ROUND((AVG(EXTRACT(EPOCH FROM (t.resolved_at - t.created_at)) / 3600.0) FILTER (WHERE t.resolved_at IS NOT NULL))::numeric, 1) AS avg_mttr_hours,
+           ROUND((AVG(t.csat_score) FILTER (WHERE t.csat_score IS NOT NULL))::numeric, 2) AS csat_avg,
            COUNT(*) FILTER (WHERE t.csat_score IS NOT NULL)::int AS csat_count,
            COALESCE(SUM(t.reopened_count), 0)::int AS reopened_total
          FROM cb_support_tickets t

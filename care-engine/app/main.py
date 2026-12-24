@@ -574,9 +574,9 @@ def list_tickets(
               COUNT(*) FILTER (WHERE department = 'SUPPORT' AND status NOT IN ('RESOLVED', 'CLOSED'))::int AS support_open,
               COUNT(*) FILTER (WHERE department = 'ACCOUNTS' AND status NOT IN ('RESOLVED', 'CLOSED'))::int AS accounts_open,
               COUNT(*) FILTER (WHERE COALESCE(TRIM(assigned_agent), '') = '' AND status NOT IN ('RESOLVED', 'CLOSED'))::int AS unassigned_open,
-              ROUND(AVG(EXTRACT(EPOCH FROM (first_response_at - created_at)) / 60.0) FILTER (WHERE first_response_at IS NOT NULL), 1) AS avg_frt_min,
-              ROUND(AVG(EXTRACT(EPOCH FROM (resolved_at - created_at)) / 3600.0) FILTER (WHERE resolved_at IS NOT NULL), 1) AS avg_mttr_hours,
-              ROUND(AVG(csat_score)::numeric, 2) FILTER (WHERE csat_score IS NOT NULL) AS csat_avg,
+              ROUND((AVG(EXTRACT(EPOCH FROM (first_response_at - created_at)) / 60.0) FILTER (WHERE first_response_at IS NOT NULL))::numeric, 1) AS avg_frt_min,
+              ROUND((AVG(EXTRACT(EPOCH FROM (resolved_at - created_at)) / 3600.0) FILTER (WHERE resolved_at IS NOT NULL))::numeric, 1) AS avg_mttr_hours,
+              ROUND((AVG(csat_score) FILTER (WHERE csat_score IS NOT NULL))::numeric, 2) AS csat_avg,
               COUNT(*) FILTER (WHERE csat_score IS NOT NULL)::int AS csat_count,
               COALESCE(SUM(reopened_count), 0)::int AS reopened_total
             FROM cb_support_tickets
