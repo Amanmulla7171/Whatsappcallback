@@ -487,19 +487,47 @@
 
         <!-- TAB 3: VOICE CALL LOGS (READ-ONLY REFERENCE FOR CARE) -->
         <section id="tab-calling" class="tab-panel">
-          <div class="card">
-            <div class="card-head">
-              <div>
-                <h2>Dograh Voice Call Records &amp; Recordings</h2>
-                <p class="muted">Listen to vendor call recordings &amp; transcripts linked to escalated tickets.</p>
+          <div class="split-pane">
+            <div class="card pane-master">
+              <div class="card-head">
+                <div>
+                  <h2>Dograh Voice Call Records &amp; Recordings</h2>
+                  <p class="muted">Listen to vendor call recordings &amp; transcripts linked to escalated tickets.</p>
+                </div>
+                <button id="callRefreshBtn" class="btn btn-ghost btn-sm" type="button">Refresh</button>
               </div>
-              <button id="callRefreshBtn" class="btn btn-ghost btn-sm" type="button">Refresh</button>
+              <div class="table-wrap">
+                <table class="data-table">
+                  <thead><tr><th>Vendor / Location</th><th>Trigger &amp; Lang</th><th>Status</th><th>Summary</th><th>Audio</th></tr></thead>
+                  <tbody id="callLogsBody"><tr><td colspan="5" class="empty-cell">Loading calls...</td></tr></tbody>
+                </table>
+              </div>
             </div>
-            <div class="table-wrap">
-              <table class="data-table">
-                <thead><tr><th>Vendor / Location</th><th>Trigger &amp; Lang</th><th>Status</th><th>Summary</th><th>Audio</th></tr></thead>
-                <tbody id="callLogsBody"><tr><td colspan="5" class="empty-cell">Loading calls...</td></tr></tbody>
-              </table>
+
+            <div class="card pane-detail">
+              <div class="card-head">
+                <div>
+                  <h2 id="callDetailTitle">Call Recording &amp; Transcript</h2>
+                  <p class="muted" id="callDetailMeta">Select a voice call row to play recording &amp; read transcript.</p>
+                </div>
+                <span id="callProviderBadge" class="badge badge-pending">READY</span>
+              </div>
+              <div id="callDetailEmpty" class="empty-state-box">
+                <div class="empty-title">No Call Selected</div>
+                <p class="muted">Select any call record on the left to inspect its AI summary, duration, transcript, and audio recording.</p>
+              </div>
+              <div id="callDetailPanel" class="hidden">
+                <div class="ai-summary-strip" id="callSummaryBox">-</div>
+                <div class="call-audio-card">
+                  <div class="call-audio-meta">
+                    <span id="callAudioStatus" class="muted">No audio loaded</span>
+                    <span id="callDurationChip" class="badge badge-yes">0:00</span>
+                  </div>
+                  <audio id="callAudioPlayer" controls class="hidden" style="width:100%;margin-top:8px;"></audio>
+                </div>
+                <label>Voice Transcript</label>
+                <div id="callTranscriptBox" class="ticket-timeline"></div>
+              </div>
             </div>
           </div>
         </section>

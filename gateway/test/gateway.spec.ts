@@ -5,6 +5,7 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
+import vm from 'node:vm';
 
 import {
   extractBaileysMessageText,
@@ -1543,4 +1544,145 @@ test('Dedicated /care portal serves care.html and CARE_MANAGER session preserves
   assert.equal(parsed.assignedDepartment, 'WAREHOUSE');
   assert.equal(isRoleAllowed(parsed, ['SUPER_ADMIN', 'CARE_MANAGER', 'CARE_AGENT']), true);
   assert.equal(isRoleAllowed(parsed, ['SUPER_ADMIN', 'CALLBACK_MANAGER']), false);
+});
+
+test('All portals (index.html, callback.html, care.html) boot app.js with zero null-DOM crashes & working Dark Mode toggle', async () => {
+  const uiDir = path.resolve(import.meta.dirname, '../../client-ui');
+  const appJs = fs.readFileSync(path.join(uiDir, 'app.js'), 'utf8');
+
+  for (const pageFile of ['index.html', 'callback.html', 'care.html']) {
+    const html = fs.readFileSync(path.join(uiDir, pageFile), 'utf8');
+    const idSet = new Set<string>();
+    for (const m of html.matchAll(/\bid="([^"]+)"/g)) {
+      if (m[1]) idSet.add(m[1]);
+    }
+    const tabMatches = [...html.matchAll(/class="tab[^"]*"[^>]*data-tab="([^"]+)"/g)].map(m => m[1] || '');
+
+    const store = new Map<string, string>();
+    const elements = new Map<string, Record<string, unknown>>();
+    const makeEl = (id: string, tabName = '') => {
+      const attrs = new Map<string, string>();
+      if (tabName) attrs.set('data-tab', tabName);
+      const classes = new Set<string>(id.includes('hidden') ? ['hidden'] : []);
+      const listeners = new Map<string, Array<(ev: unknown) => void>>();
+      const el: Record<string, unknown> = {
+        id,
+        value: '',
+        textContent: '',
+        innerHTML: '',
+        checked: false,
+        disabled: false,
+        href: '',
+        src: '',
+        dataset: tabName ? { tab: tabName } : {},
+        style: {},
+        classList: {
+          add: (...c: string[]) => c.forEach(x => classes.add(x)),
+          remove: (...c: string[]) => c.forEach(x => classes.delete(x)),
+          toggle: (c: string, force?: boolean) => {
+            if (force === true) { classes.add(c); return true; }
+            if (force === false) { classes.delete(c); return false; }
+            if (classes.has(c)) { classes.delete(c); return false; }
+            classes.add(c);
+            return true;
+          },
+          contains: (c: string) => classes.has(c),
+        },
+        setAttribute: (k: string, v: string) => attrs.set(k, v),
+        getAttribute: (k: string) => attrs.get(k) ?? null,
+        addEventListener: (ev: string, fn: (e: unknown) => void) => {
+          const list = listeners.get(ev) || [];
+          list.push(fn);
+          listeners.set(ev, list);
+        },
+        querySelectorAll: () => [],
+        removeAttribute: (k: string) => attrs.delete(k),
+        click: () => {
+          for (const fn of listeners.get('click') || []) {
+            fn({ target: el, preventDefault: () => undefined });
+          }
+        },
+      };
+      return el;
+    };
+
+    for (const id of idSet) elements.set(id, makeEl(id));
+    const docAttrs = new Map<string, string>([['data-theme', 'light']]);
+    const tabEls = tabMatches.map(t => makeEl(`tab-btn-${t}`, t));
+
+    const sandbox: Record<string, unknown> = {
+      console,
+      URLSearchParams,
+      URL,
+      Blob: class {},
+      setTimeout,
+      clearTimeout,
+      setInterval: () => 0,
+      clearInterval: () => undefined,
+      encodeURIComponent,
+      decodeURIComponent,
+      TextEncoder,
+      TextDecoder,
+      Date,
+      Math,
+      JSON,
+      Array,
+      Object,
+      Number,
+      String,
+      Boolean,
+      Set,
+      Map,
+      Promise,
+      fetch: async () => ({
+        ok: true,
+        status: 200,
+        text: async () => '{}',
+        json: async () => ({ ok: true, connected: true, provider: 'simulator', vendors: [], metrics: {}, rules: [], tickets: [], faqs: [], macros: [], logs: [], zeroOrderVendors: [], callLogs: [], executive: {} }),
+      }),
+      localStorage: {
+        getItem: (k: string) => store.get(k) ?? null,
+        setItem: (k: string, v: string) => store.set(k, v),
+      },
+      window: {
+        location: { protocol: 'https:', origin: 'https://cb-wa.191-215-48-107.sslip.io', port: '' },
+        matchMedia: () => ({ matches: false }),
+        CBXlsxExport: { buildXlsxBlob: () => ({}) },
+      },
+      document: {
+        documentElement: {
+          setAttribute: (k: string, v: string) => docAttrs.set(k, v),
+          getAttribute: (k: string) => docAttrs.get(k) ?? null,
+        },
+        getElementById: (id: string) => elements.get(id) ?? null,
+        querySelectorAll: (sel: string) => (sel === '.tab' ? tabEls : []),
+        querySelector: () => null,
+        createElement: () => makeEl('dyn'),
+        body: { appendChild: () => undefined, removeChild: () => undefined },
+      },
+    };
+    sandbox.window.document = sandbox.document;
+    sandbox.globalThis = sandbox;
+
+    assert.doesNotThrow(() => {
+      vm.runInNewContext(appJs, sandbox, { filename: `${pageFile}:app.js` });
+    }, `${pageFile} threw during app.js initialization`);
+
+    // Verify Dark Mode button toggles data-theme cleanly on every portal
+    const themeBtn = elements.get('themeToggleBtn') as { click: () => void } | undefined;
+    const themeLabel = elements.get('themeToggleLabel') as { textContent: string } | undefined;
+    assert.ok(themeBtn, `${pageFile} missing #themeToggleBtn`);
+    assert.equal(docAttrs.get('data-theme'), 'light');
+    themeBtn.click();
+    assert.equal(docAttrs.get('data-theme'), 'dark', `${pageFile} dark mode failed to toggle to dark`);
+    assert.equal(themeLabel?.textContent, 'Light Mode');
+    themeBtn.click();
+    assert.equal(docAttrs.get('data-theme'), 'light', `${pageFile} dark mode failed to toggle back to light`);
+    assert.equal(themeLabel?.textContent, 'Dark Mode');
+
+    // Verify clicking every sidebar tab on each portal triggers zero errors
+    for (const tabEl of tabEls) {
+      assert.doesNotThrow(() => (tabEl as { click: () => void }).click(), `${pageFile} tab click crashed`);
+    }
+  }
 });

@@ -209,6 +209,7 @@
   async function checkGatewayStatus() {
     const pill = document.getElementById('waStatusBtn');
     const txt = document.getElementById('waStatusText');
+    if (!pill || !txt) return;
     try {
       const res = await fetch(`${state.config.gatewayUrl}/api/status`, { credentials: 'same-origin' });
       const data = await res.json();
@@ -274,14 +275,14 @@
       });
 
       if (!resp.ok || !resp.data) {
-        n8nPill.className = 'pill pill-err';
-        n8nTxt.textContent = `n8n: HTTP ${resp.status}`;
+        if (n8nPill) n8nPill.className = 'pill pill-err';
+        if (n8nTxt) n8nTxt.textContent = `n8n: HTTP ${resp.status}`;
         showToast(`Failed to fetch live report (HTTP ${resp.status})`, 'err');
         return;
       }
 
-      n8nPill.className = 'pill pill-ok';
-      n8nTxt.textContent = state.config.mode === 'direct_n8n' ? 'n8n: Connected Direct' : 'n8n: Connected via Gateway';
+      if (n8nPill) n8nPill.className = 'pill pill-ok';
+      if (n8nTxt) n8nTxt.textContent = state.config.mode === 'direct_n8n' ? 'n8n: Connected Direct' : 'n8n: Connected via Gateway';
 
       const d = resp.data;
       state.lastReportData = d;
@@ -316,28 +317,33 @@
       renderReportPreview(d);
       updateCallbackPipelineSummary(d.metrics || {}, state.vendors);
       renderCallingDashboard();
-      document.getElementById('dashDigestText').textContent = d.digestText || 'No report text.';
-      document.getElementById('trackerMeta').textContent =
-        `Last synced: ${new Date().toLocaleTimeString()} • ${(d.metrics?.totalBatches ?? state.totalMatching)} total batches in last ${state.daysBack} days`;
+      const dashDigestEl = document.getElementById('dashDigestText');
+      if (dashDigestEl) dashDigestEl.textContent = d.digestText || 'No report text.';
+      const trackerMetaEl = document.getElementById('trackerMeta');
+      if (trackerMetaEl) {
+        trackerMetaEl.textContent =
+          `Last synced: ${new Date().toLocaleTimeString()} • ${(d.metrics?.totalBatches ?? state.totalMatching)} total batches in last ${state.daysBack} days`;
+      }
     } catch (err) {
-      n8nPill.className = 'pill pill-err';
-      n8nTxt.textContent = 'n8n: Unreachable';
+      if (n8nPill) n8nPill.className = 'pill pill-err';
+      if (n8nTxt) n8nTxt.textContent = 'n8n: Unreachable';
       showToast(`Cannot reach n8n at ${state.config.n8nUrl}: ${err.message}`, 'err');
     }
   }
 
   function renderKpis(m) {
-    document.getElementById('kpiMessagedToday').textContent = m.messagedToday ?? 0;
-    document.getElementById('kpiReceivedToday').textContent = `${m.receivedTodayVendors ?? 0} Vendors`;
-    document.getElementById('kpiReceivedAmount').textContent = `${m.receivedTodayOrders ?? 0} orders • ₹${Number(m.receivedTodayAmount || 0).toFixed(2)}`;
-    document.getElementById('kpiYesTotal').textContent = m.totalYesVendors ?? 0;
-    document.getElementById('kpiYesOrders').textContent = `${m.totalYesOrders ?? 0} orders`;
-    document.getElementById('kpiNoTotal').textContent = m.totalNoVendors ?? 0;
-    document.getElementById('kpiNoOrders').textContent = `${m.totalNoOrders ?? 0} orders`;
-    document.getElementById('kpiNoReplyTotal').textContent = m.totalNoReplyVendors ?? 0;
-    document.getElementById('kpiNoReplyOrders').textContent = `${m.totalNoReplyOrders ?? 0} orders`;
-    document.getElementById('kpiPendingTotal').textContent = m.totalPendingVendors ?? 0;
-    document.getElementById('kpiPendingOrders').textContent = `${m.totalPendingOrders ?? 0} orders`;
+    const setK = (id, v) => { const el = document.getElementById(id); if (el) el.textContent = v; };
+    setK('kpiMessagedToday', m.messagedToday ?? 0);
+    setK('kpiReceivedToday', `${m.receivedTodayVendors ?? 0} Vendors`);
+    setK('kpiReceivedAmount', `${m.receivedTodayOrders ?? 0} orders • ₹${Number(m.receivedTodayAmount || 0).toFixed(2)}`);
+    setK('kpiYesTotal', m.totalYesVendors ?? 0);
+    setK('kpiYesOrders', `${m.totalYesOrders ?? 0} orders`);
+    setK('kpiNoTotal', m.totalNoVendors ?? 0);
+    setK('kpiNoOrders', `${m.totalNoOrders ?? 0} orders`);
+    setK('kpiNoReplyTotal', m.totalNoReplyVendors ?? 0);
+    setK('kpiNoReplyOrders', `${m.totalNoReplyOrders ?? 0} orders`);
+    setK('kpiPendingTotal', m.totalPendingVendors ?? 0);
+    setK('kpiPendingOrders', `${m.totalPendingOrders ?? 0} orders`);
   }
 
   function statusBadge(st) {
@@ -351,6 +357,7 @@
 
   function renderVendorTable(serverPaginated = false) {
     const tbody = document.getElementById('vendorTableBody');
+    if (!tbody) return;
     const q = state.searchQuery.trim().toLowerCase();
 
     const filtered = serverPaginated
@@ -371,12 +378,18 @@
       ? filtered
       : filtered.slice((state.page - 1) * state.pageSize, state.page * state.pageSize);
 
-    document.getElementById('paginationInfo').textContent = total === 0
-      ? 'Showing 0 batches'
-      : `Showing ${(state.page - 1) * state.pageSize + 1}–${Math.min(state.page * state.pageSize, total)} of ${total} batches`;
-    document.getElementById('pageIndicator').textContent = `Page ${state.page} of ${totalPages}`;
-    document.getElementById('prevPageBtn').disabled = state.page <= 1;
-    document.getElementById('nextPageBtn').disabled = state.page >= totalPages;
+    const pagInfo = document.getElementById('paginationInfo');
+    if (pagInfo) {
+      pagInfo.textContent = total === 0
+        ? 'Showing 0 batches'
+        : `Showing ${(state.page - 1) * state.pageSize + 1}–${Math.min(state.page * state.pageSize, total)} of ${total} batches`;
+    }
+    const pageInd = document.getElementById('pageIndicator');
+    if (pageInd) pageInd.textContent = `Page ${state.page} of ${totalPages}`;
+    const prevBtn = document.getElementById('prevPageBtn');
+    if (prevBtn) prevBtn.disabled = state.page <= 1;
+    const nextBtn = document.getElementById('nextPageBtn');
+    if (nextBtn) nextBtn.disabled = state.page >= totalPages;
 
     if (pageRows.length === 0) {
       tbody.innerHTML = '<tr><td colspan="10" class="empty-cell">No vendor batches match the current filter.</td></tr>';
@@ -1002,25 +1015,29 @@
 
   // ---------- Reports & Delivery Channels (CB-04) ----------
   function renderReportPreview(d) {
-    document.getElementById('repDigestPreview').textContent = d.digestText || 'No report text.';
-    document.getElementById('repChannelStatus').textContent = d.dryRun
-      ? 'Preview mode (no messages sent).'
-      : `WhatsApp sent: ${d.sendWhatsappDigest ? 'Yes (' + d.supportChatId + ')' : 'Skipped'} • Email sent: ${d.sendEmailDigest ? 'Yes (' + d.reportEmailTo + ')' : 'Skipped'}`;
+    const prev = document.getElementById('repDigestPreview');
+    const stat = document.getElementById('repChannelStatus');
+    if (prev) prev.textContent = d.digestText || 'No report text.';
+    if (stat) {
+      stat.textContent = d.dryRun
+        ? 'Preview mode (no messages sent).'
+        : `WhatsApp sent: ${d.sendWhatsappDigest ? 'Yes (' + d.supportChatId + ')' : 'Skipped'} • Email sent: ${d.sendEmailDigest ? 'Yes (' + d.reportEmailTo + ')' : 'Skipped'}`;
+    }
   }
 
   async function runReportAction(dryRun) {
     const payload = {
-      tenant_slug: document.getElementById('repTenantSlug').value.trim() || state.config.tenantSlug,
+      tenant_slug: document.getElementById('repTenantSlug')?.value.trim() || state.config.tenantSlug,
       dry_run: dryRun,
-      send_whatsapp: !dryRun && document.getElementById('repSendWhatsapp').checked,
-      send_email: !dryRun && document.getElementById('repSendEmail').checked,
-      days_back: Number(document.getElementById('repDaysBack').value || 60),
+      send_whatsapp: !dryRun && Boolean(document.getElementById('repSendWhatsapp')?.checked),
+      send_email: !dryRun && Boolean(document.getElementById('repSendEmail')?.checked),
+      days_back: Number(document.getElementById('repDaysBack')?.value || 60),
       ...activeReportFilters(),
       include_excel_rows: false
     };
-    const waOv = document.getElementById('repWaOverride').value.trim();
-    const emTo = document.getElementById('repEmailTo').value.trim();
-    const emSub = document.getElementById('repEmailSubject').value.trim();
+    const waOv = document.getElementById('repWaOverride')?.value.trim();
+    const emTo = document.getElementById('repEmailTo')?.value.trim();
+    const emSub = document.getElementById('repEmailSubject')?.value.trim();
     if (waOv) payload.support_whatsapp_no = waOv;
     if (emTo) payload.report_email_to = emTo;
     if (emSub) payload.email_subject = emSub;
@@ -1043,8 +1060,8 @@
     }
   }
 
-  document.getElementById('repPreviewBtn').addEventListener('click', () => runReportAction(true));
-  document.getElementById('repSendNowBtn').addEventListener('click', () => runReportAction(false));
+  document.getElementById('repPreviewBtn')?.addEventListener('click', () => runReportAction(true));
+  document.getElementById('repSendNowBtn')?.addEventListener('click', () => runReportAction(false));
 
   // ---------- Customizations & Template Preview ----------
   function renderTemplatePreview() {
@@ -1299,7 +1316,7 @@
   });
 
   let searchTimer = null;
-  document.getElementById('vendorSearch').addEventListener('input', e => {
+  document.getElementById('vendorSearch')?.addEventListener('input', e => {
     state.searchQuery = e.target.value;
     const repSearch = document.getElementById('repSearch');
     if (repSearch) repSearch.value = state.searchQuery;
@@ -1308,35 +1325,37 @@
     searchTimer = setTimeout(refreshLiveDashboard, 350);
   });
 
-  document.getElementById('dashDaysBack').addEventListener('change', e => {
+  document.getElementById('dashDaysBack')?.addEventListener('change', e => {
     state.daysBack = Number(e.target.value || 60);
-    document.getElementById('repDaysBack').value = String(state.daysBack);
+    const repDaysEl = document.getElementById('repDaysBack');
+    if (repDaysEl) repDaysEl.value = String(state.daysBack);
     state.page = 1;
     refreshLiveDashboard();
   });
 
-  document.getElementById('dashPageSize').addEventListener('change', e => {
+  document.getElementById('dashPageSize')?.addEventListener('change', e => {
     state.pageSize = Number(e.target.value || 50);
     state.page = 1;
     refreshLiveDashboard();
   });
 
-  document.getElementById('prevPageBtn').addEventListener('click', () => {
+  document.getElementById('prevPageBtn')?.addEventListener('click', () => {
     if (state.page > 1) {
       state.page -= 1;
       refreshLiveDashboard();
     }
   });
 
-  document.getElementById('nextPageBtn').addEventListener('click', () => {
+  document.getElementById('nextPageBtn')?.addEventListener('click', () => {
     if (state.page < state.totalPages) {
       state.page += 1;
       refreshLiveDashboard();
     }
   });
 
-  document.getElementById('dashDigestToggleBtn').addEventListener('click', e => {
+  document.getElementById('dashDigestToggleBtn')?.addEventListener('click', e => {
     const panel = document.getElementById('dashDigestPanel');
+    if (!panel) return;
     const hidden = panel.classList.toggle('hidden');
     e.target.textContent = hidden ? 'Show Daily Summary' : 'Hide Daily Summary';
   });
@@ -1408,18 +1427,24 @@
 
   document.getElementById('repDaysBack')?.addEventListener('change', e => {
     state.daysBack = Number(e.target.value || 60);
-    document.getElementById('dashDaysBack').value = String(state.daysBack);
+    const ddEl = document.getElementById('dashDaysBack');
+    if (ddEl) ddEl.value = String(state.daysBack);
     state.page = 1;
     refreshLiveDashboard();
+    fetchIndustryReportAnalytics();
   });
 
   let repSearchTimer = null;
   document.getElementById('repSearch')?.addEventListener('input', e => {
     state.searchQuery = e.target.value;
-    document.getElementById('vendorSearch').value = state.searchQuery;
+    const vsEl = document.getElementById('vendorSearch');
+    if (vsEl) vsEl.value = state.searchQuery;
     state.page = 1;
     clearTimeout(repSearchTimer);
-    repSearchTimer = setTimeout(refreshLiveDashboard, 350);
+    repSearchTimer = setTimeout(() => {
+      refreshLiveDashboard();
+      fetchIndustryReportAnalytics();
+    }, 350);
   });
 
   function resetAllFilters() {
@@ -2675,9 +2700,13 @@
 
     const lang = String(record.language_code || resolveVoiceLangForState(record.state)).toLowerCase();
     const agent = VOICE_AGENTS[lang] || VOICE_AGENTS.en;
-    document.getElementById('callDetailTitle').textContent = `${record.enterprise_name} (${record.rmf_code || '-'})`;
-    document.getElementById('callDetailMeta').textContent =
-      `+${record.whatsapp_no || 'N/A'} • ${[record.city, record.state].filter(Boolean).join(', ')} • ${agent.name} • ${record.workflow_run_name || 'Pending'}`;
+    const titleEl = document.getElementById('callDetailTitle');
+    const metaEl = document.getElementById('callDetailMeta');
+    if (titleEl) titleEl.textContent = `${record.enterprise_name} (${record.rmf_code || '-'})`;
+    if (metaEl) {
+      metaEl.textContent =
+        `+${record.whatsapp_no || 'N/A'} • ${[record.city, record.state].filter(Boolean).join(', ')} • ${agent.name} • ${record.workflow_run_name || 'Pending'}`;
+    }
 
     const providerBadge = document.getElementById('callProviderBadge');
     const summaryEl = document.getElementById('callSummaryBox');
