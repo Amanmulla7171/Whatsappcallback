@@ -125,8 +125,8 @@ export function renderLoginPage(isError = false): string {
     <p>Sign in to manage Callback Service, Calling Agent QA, Customer Care &amp; WhatsApp channels</p>
     ${isError ? '<div class="err">Invalid login ID or password. Please try again.</div>' : ''}
     <form method="POST" action="/login">
-      <label for="username">Login ID / Username <span style="font-weight:400;opacity:0.8;">(leave blank for Admin password)</span></label>
-      <input id="username" type="text" name="username" placeholder="e.g. callback_admin" autocomplete="username" autofocus />
+      <label for="username">Login ID / Username <span style="font-weight:400;opacity:0.8;">(leave blank for Super Admin)</span></label>
+      <input id="username" type="text" name="username" placeholder="e.g. callback_admin, care_admin, payment_admin" autocomplete="username" autofocus />
       <label for="password">Password</label>
       <input id="password" type="password" name="password" placeholder="Enter password" autocomplete="current-password" required />
       <button type="submit">Sign In to Portal</button>

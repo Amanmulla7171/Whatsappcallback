@@ -1819,3 +1819,71 @@ test('Module 3 Payments: RBAC role tokens + CB-07 Payment Excel parser PAID vs U
   assert.equal(invs.find(i => i.invoice_no === 'INV-102')?.current_status, 'UNPAID');
   assert.equal(invs.find(i => i.invoice_no === 'INV-102')?.pending_amount, 60000);
 });
+
+test('Dedicated Care Admin & Payment Admin env logins isolate /care and /payments while Super Admin accesses all pages', async t => {
+  const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'cb-dept-lock-'));
+  const clientUiDir = path.resolve(import.meta.dirname, '../../client-ui');
+  const config = loadConfig({
+    PORT: '0',
+    PROVIDER_MODE: 'simulator',
+    JOURNAL_DIR: tmpDir,
+    CLIENT_UI_DIR: clientUiDir,
+    DASHBOARD_PASSWORD: 'super_secret_all',
+    CALLBACK_ADMIN_USERNAME: 'callback_admin',
+    CALLBACK_ADMIN_PASSWORD: 'cb_secret_only',
+    CARE_ADMIN_USERNAME: 'care_admin',
+    CARE_ADMIN_PASSWORD: 'care_secret_only',
+    PAYMENT_ADMIN_USERNAME: 'payment_admin',
+    PAYMENT_ADMIN_PASSWORD: 'pay_secret_only',
+  });
+  const journal = new RecoveryJournal(tmpDir);
+  const metrics = createMetrics();
+  const { sender } = createMockSender(true);
+  const server = createHttpServer(config, sender, journal, metrics);
+  const baseUrl = await startServer(server);
+
+  t.after(() => {
+    server.close();
+    fs.rmSync(tmpDir, { recursive: true, force: true });
+  });
+
+  async function loginAs(username: string, password: string): Promise<{ location: string; cookie: string }> {
+    const res = await fetch(`${baseUrl}/login`, {
+      method: 'POST',
+      redirect: 'manual',
+      headers: { 'Content-Type': 'application/x-www-form-urlencoded' },
+      body: new URLSearchParams({ username, password }).toString(),
+    });
+    assert.equal(res.status, 302);
+    const cookie = (res.headers.get('set-cookie') || '').split(';')[0] || '';
+    return { location: res.headers.get('location') || '', cookie };
+  }
+
+  // Care Admin: lands on /care, blocked (403) from /callback and /payments, / redirects to /care
+  const care = await loginAs('care_admin', 'care_secret_only');
+  assert.equal(care.location, '/care');
+  assert.equal((await fetch(`${baseUrl}/care`, { headers: { Cookie: care.cookie } })).status, 200);
+  assert.equal((await fetch(`${baseUrl}/callback`, { headers: { Cookie: care.cookie } })).status, 403);
+  assert.equal((await fetch(`${baseUrl}/payments`, { headers: { Cookie: care.cookie } })).status, 403);
+  const careRoot = await fetch(`${baseUrl}/`, { redirect: 'manual', headers: { Cookie: care.cookie } });
+  assert.equal(careRoot.status, 302);
+  assert.equal(careRoot.headers.get('location'), '/care');
+
+  // Payment Admin: lands on /payments, blocked (403) from /callback and /care, / redirects to /payments
+  const pay = await loginAs('payment_admin', 'pay_secret_only');
+  assert.equal(pay.location, '/payments');
+  assert.equal((await fetch(`${baseUrl}/payments`, { headers: { Cookie: pay.cookie } })).status, 200);
+  assert.equal((await fetch(`${baseUrl}/callback`, { headers: { Cookie: pay.cookie } })).status, 403);
+  assert.equal((await fetch(`${baseUrl}/care`, { headers: { Cookie: pay.cookie } })).status, 403);
+  const payRoot = await fetch(`${baseUrl}/`, { redirect: 'manual', headers: { Cookie: pay.cookie } });
+  assert.equal(payRoot.status, 302);
+  assert.equal(payRoot.headers.get('location'), '/payments');
+
+  // Super Admin: opens all portals cleanly
+  const sup = await loginAs('admin', 'super_secret_all');
+  assert.equal(sup.location, '/');
+  assert.equal((await fetch(`${baseUrl}/`, { headers: { Cookie: sup.cookie } })).status, 200);
+  assert.equal((await fetch(`${baseUrl}/callback`, { headers: { Cookie: sup.cookie } })).status, 200);
+  assert.equal((await fetch(`${baseUrl}/care`, { headers: { Cookie: sup.cookie } })).status, 200);
+  assert.equal((await fetch(`${baseUrl}/payments`, { headers: { Cookie: sup.cookie } })).status, 200);
+});

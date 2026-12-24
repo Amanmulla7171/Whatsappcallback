@@ -188,14 +188,48 @@ export function createHttpServer(
   db: DatabasePool = new DatabasePool(config),
   jobManager: JobManager = new JobManager()
 ): http.Server {
-  if (db.isConfigured() && config.CALLBACK_ADMIN_PASSWORD.trim()) {
-    db.ensureSeedUser(
-      'default-client',
-      config.CALLBACK_ADMIN_USERNAME || 'callback_admin',
-      'Callback Department Lead',
-      hashPassword(config.CALLBACK_ADMIN_PASSWORD),
-      'CALLBACK_MANAGER'
-    ).catch(err => logger.debug('Deferred Callback user seed', { error: String(err) }));
+  const envDeptAdmins: Array<{
+    username: string;
+    password: string;
+    fullName: string;
+    role: 'CALLBACK_MANAGER' | 'CARE_MANAGER' | 'ACCOUNTS_MANAGER';
+    dept: string;
+    homePath: string;
+  }> = [
+    {
+      username: config.CALLBACK_ADMIN_USERNAME || 'callback_admin',
+      password: config.CALLBACK_ADMIN_PASSWORD.trim(),
+      fullName: 'Callback Department Lead',
+      role: 'CALLBACK_MANAGER',
+      dept: 'ALL',
+      homePath: '/callback',
+    },
+    {
+      username: config.CARE_ADMIN_USERNAME || 'care_admin',
+      password: config.CARE_ADMIN_PASSWORD.trim(),
+      fullName: 'Customer Care Admin',
+      role: 'CARE_MANAGER',
+      dept: 'SUPPORT',
+      homePath: '/care',
+    },
+    {
+      username: config.PAYMENT_ADMIN_USERNAME || 'payment_admin',
+      password: config.PAYMENT_ADMIN_PASSWORD.trim(),
+      fullName: 'Payment & Accounts Admin',
+      role: 'ACCOUNTS_MANAGER',
+      dept: 'ACCOUNTS',
+      homePath: '/payments',
+    },
+  ];
+
+  if (db.isConfigured()) {
+    for (const adm of envDeptAdmins) {
+      if (adm.password) {
+        db.ensureSeedUser('default-client', adm.username, adm.fullName, hashPassword(adm.password), adm.role).catch(err =>
+          logger.debug(`Deferred ${adm.role} user seed`, { error: String(err) })
+        );
+      }
+    }
   }
 
   const executeOutboundTemplate: SendTemplateExecutor = async ({
@@ -739,10 +773,29 @@ export function createHttpServer(
       return;
     }
 
-    // 8. Optional Dashboard Login / Logout (supports per-user cb_users + legacy DASHBOARD_PASSWORD)
+    const hasEnvDeptAdmins = envDeptAdmins.some(a => a.password.length > 0);
+    const roleHomePath = (role?: string): string => {
+      if (role === 'CALLBACK_MANAGER' || role === 'CALLBACK_OPERATOR') return '/callback';
+      if (role === 'CARE_MANAGER' || role === 'CARE_AGENT') return '/care';
+      if (role === 'ACCOUNTS_MANAGER' || role === 'ACCOUNTS_EXEC') return '/payments';
+      return '/';
+    };
+
+    const sendDeptAccessDenied = (
+      userSess: { username: string; role: string },
+      requiredDeptLabel: string,
+      requiredPath: string
+    ) => {
+      const ownPath = roleHomePath(userSess.role);
+      const html = `<!DOCTYPE html><html lang="en"><head><meta charset="UTF-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>Department Access Restricted</title><style>body{font-family:system-ui,Segoe UI,sans-serif;background:#0f172a;color:#e2e8f0;display:grid;place-items:center;min-height:100vh;margin:0;padding:20px}.card{max-width:460px;background:#1e293b;border:1px solid #334155;border-radius:14px;padding:28px;box-shadow:0 20px 50px rgba(0,0,0,.4)}h1{font-size:19px;margin:0 0 10px}p{font-size:14px;line-height:1.5;color:#cbd5e1;margin:0 0 18px}code{background:#0f172a;padding:2px 6px;border-radius:6px;color:#38bdf8}.actions{display:flex;gap:10px;flex-wrap:wrap}a,button{padding:10px 14px;border-radius:8px;font-weight:600;font-size:13px;cursor:pointer;text-decoration:none;border:0}.primary{background:#2563eb;color:#fff}.ghost{background:#334155;color:#f8fafc}</style></head><body><div class="card"><h1>Department Portal Restricted</h1><p>This page (<code>${requiredPath}</code>) is only for <strong>${requiredDeptLabel}</strong>.<br>You are currently signed in as <code>${userSess.username}</code> (<code>${userSess.role}</code>).</p><div class="actions"><a class="primary" href="${ownPath}">Open My Portal (${ownPath})</a><form method="POST" action="/logout" style="margin:0"><button class="ghost" type="submit">Switch Account / Sign Out</button></form></div></div></body></html>`;
+      res.writeHead(403, { 'Content-Type': 'text/html; charset=utf-8' });
+      res.end(html);
+    };
+
+    // 8. Optional Dashboard Login / Logout (supports per-user cb_users + env department admins + legacy DASHBOARD_PASSWORD)
     if (url.pathname === '/login') {
       const hasDbUsers = db.isConfigured() && typeof db.hasActiveDbUsers === 'function' ? await db.hasActiveDbUsers() : false;
-      if (!config.DASHBOARD_PASSWORD && !hasDbUsers) {
+      if (!config.DASHBOARD_PASSWORD && !hasDbUsers && !hasEnvDeptAdmins) {
         res.writeHead(302, { Location: '/' });
         res.end();
         return;
@@ -780,6 +833,33 @@ export function createHttpServer(
           return;
         }
 
+        const matchedEnvAdmin = username
+          ? envDeptAdmins.find(
+              adm =>
+                adm.password.length > 0 &&
+                adm.username.toLowerCase() === username.toLowerCase() &&
+                password === adm.password
+            )
+          : undefined;
+
+        if (matchedEnvAdmin) {
+          const deptSession = {
+            userId: `env-${matchedEnvAdmin.role.toLowerCase()}`,
+            username: matchedEnvAdmin.username,
+            fullName: matchedEnvAdmin.fullName,
+            role: matchedEnvAdmin.role,
+            tenantSlug: 'default-client',
+            allowedStates: [],
+            assignedDepartment: matchedEnvAdmin.dept,
+          };
+          res.writeHead(302, {
+            Location: matchedEnvAdmin.homePath,
+            'Set-Cookie': createUserAuthCookieHeader(deptSession, getSessionSigningKey(config)),
+          });
+          res.end();
+          return;
+        }
+
         if (username && db.isConfigured()) {
           const user = await db.findUserByUsername(username).catch(() => null);
           if (user && verifyPasswordHash(password, user.password_hash)) {
@@ -793,16 +873,8 @@ export function createHttpServer(
               allowedStates: Array.isArray(user.allowed_states) ? user.allowed_states : [],
               assignedDepartment: user.assigned_department || 'ALL',
             };
-            const targetLoc =
-              user.role === 'CALLBACK_MANAGER' || user.role === 'CALLBACK_OPERATOR'
-                ? '/callback'
-                : user.role === 'CARE_MANAGER' || user.role === 'CARE_AGENT'
-                  ? '/care'
-                  : user.role === 'ACCOUNTS_MANAGER' || user.role === 'ACCOUNTS_EXEC'
-                    ? '/payments'
-                    : '/';
             res.writeHead(302, {
-              Location: targetLoc,
+              Location: roleHomePath(user.role),
               'Set-Cookie': createUserAuthCookieHeader(userSession, getSessionSigningKey(config)),
             });
             res.end();
@@ -819,7 +891,7 @@ export function createHttpServer(
     if (url.pathname === '/logout' && (method === 'POST' || method === 'GET')) {
       const hasDbUsers = db.isConfigured() && typeof db.hasActiveDbUsers === 'function' ? await db.hasActiveDbUsers() : false;
       res.writeHead(302, {
-        Location: config.DASHBOARD_PASSWORD || hasDbUsers ? '/login' : '/',
+        Location: config.DASHBOARD_PASSWORD || hasDbUsers || hasEnvDeptAdmins ? '/login' : '/',
         'Set-Cookie': createLogoutCookieHeader(),
       });
       res.end();
@@ -831,7 +903,7 @@ export function createHttpServer(
       config.DASHBOARD_PASSWORD.trim().length > 0 || !db.isConfigured() || typeof db.hasActiveDbUsers !== 'function'
         ? false
         : await db.hasActiveDbUsers();
-    if (!isDashboardAuthenticated(req, config, hasDbUsers)) {
+    if (!isDashboardAuthenticated(req, config, hasDbUsers || hasEnvDeptAdmins)) {
       if (url.pathname.startsWith('/api/')) {
         sendJson(res, 401, { error: 'Unauthorized. Please login to dashboard.' });
         return;
@@ -1133,14 +1205,8 @@ export function createHttpServer(
     }
 
     if (method === 'GET' && (url.pathname === '/callback' || url.pathname === '/callback-portal')) {
-      if (session && (session.role === 'CARE_MANAGER' || session.role === 'CARE_AGENT')) {
-        res.writeHead(302, { Location: '/care' });
-        res.end();
-        return;
-      }
-      if (session && (session.role === 'ACCOUNTS_MANAGER' || session.role === 'ACCOUNTS_EXEC')) {
-        res.writeHead(302, { Location: '/payments' });
-        res.end();
+      if (session && !isRoleAllowed(session, ['SUPER_ADMIN', 'CALLBACK_MANAGER', 'CALLBACK_OPERATOR'])) {
+        sendDeptAccessDenied(session, 'Callback Service Department', '/callback');
         return;
       }
       if (await serveStaticFile(res, path.join(config.CLIENT_UI_DIR, 'callback.html'), 'text/html; charset=utf-8')) {
@@ -1149,14 +1215,8 @@ export function createHttpServer(
     }
 
     if (method === 'GET' && (url.pathname === '/care' || url.pathname === '/care-portal')) {
-      if (session && (session.role === 'CALLBACK_MANAGER' || session.role === 'CALLBACK_OPERATOR')) {
-        res.writeHead(302, { Location: '/callback' });
-        res.end();
-        return;
-      }
-      if (session && (session.role === 'ACCOUNTS_MANAGER' || session.role === 'ACCOUNTS_EXEC')) {
-        res.writeHead(302, { Location: '/payments' });
-        res.end();
+      if (session && !isRoleAllowed(session, ['SUPER_ADMIN', 'CARE_MANAGER', 'CARE_AGENT'])) {
+        sendDeptAccessDenied(session, 'Customer Care Department', '/care');
         return;
       }
       if (await serveStaticFile(res, path.join(config.CLIENT_UI_DIR, 'care.html'), 'text/html; charset=utf-8')) {
@@ -1166,9 +1226,7 @@ export function createHttpServer(
 
     if (method === 'GET' && (url.pathname === '/payments' || url.pathname === '/payments-portal')) {
       if (session && !isRoleAllowed(session, ['SUPER_ADMIN', 'ACCOUNTS_MANAGER', 'ACCOUNTS_EXEC'])) {
-        const dest = session.role === 'CARE_MANAGER' || session.role === 'CARE_AGENT' ? '/care' : '/callback';
-        res.writeHead(302, { Location: dest });
-        res.end();
+        sendDeptAccessDenied(session, 'Accounts & Payment Department', '/payments');
         return;
       }
       if (await serveStaticFile(res, path.join(config.CLIENT_UI_DIR, 'payments.html'), 'text/html; charset=utf-8')) {
@@ -1177,18 +1235,8 @@ export function createHttpServer(
     }
 
     if (method === 'GET' && (url.pathname === '/' || url.pathname === '/portal')) {
-      if (session && (session.role === 'CALLBACK_MANAGER' || session.role === 'CALLBACK_OPERATOR')) {
-        res.writeHead(302, { Location: '/callback' });
-        res.end();
-        return;
-      }
-      if (session && (session.role === 'CARE_MANAGER' || session.role === 'CARE_AGENT')) {
-        res.writeHead(302, { Location: '/care' });
-        res.end();
-        return;
-      }
-      if (session && (session.role === 'ACCOUNTS_MANAGER' || session.role === 'ACCOUNTS_EXEC')) {
-        res.writeHead(302, { Location: '/payments' });
+      if (session && !isRoleAllowed(session, ['SUPER_ADMIN'])) {
+        res.writeHead(302, { Location: roleHomePath(session.role) });
         res.end();
         return;
       }
