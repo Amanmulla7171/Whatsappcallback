@@ -2299,7 +2299,7 @@ def _db_prepare_and_enqueue_calling_batch(
             rows = conn.execute(
                 """
                 SELECT p.id AS payment_invoice_id, p.rmf_code, p.enterprise_name, p.whatsapp_no, p.state, p.city,
-                       p.invoice_no, p.pending_amount, p.invoice_amount, p.due_date, p.current_status
+                       p.invoice_no, p.balance_due AS pending_amount, p.total_amount AS invoice_amount, p.due_date, p.current_status
                 FROM cb_payment_invoices p
                 LEFT JOIN cb_franchisee_master fm
                   ON fm.tenant_id = p.tenant_id AND fm.rmf_code = p.rmf_code
@@ -2312,7 +2312,7 @@ def _db_prepare_and_enqueue_calling_batch(
                   AND (COALESCE(ARRAY_LENGTH(%s::text[], 1), 0) = 0 OR p.id = ANY(%s::uuid[]))
                   AND (%s = 'ALL' OR LOWER(COALESCE(p.state, '')) = LOWER(%s))
                   AND (COALESCE(ARRAY_LENGTH(%s::text[], 1), 0) = 0 OR LOWER(COALESCE(p.state, '')) = ANY(%s::text[]))
-                ORDER BY COALESCE(p.pending_amount, p.invoice_amount, 0) DESC, p.due_date ASC NULLS LAST, p.created_at DESC
+                ORDER BY COALESCE(p.balance_due, p.total_amount, 0) DESC, p.due_date ASC NULLS LAST, p.created_at DESC
                 LIMIT %s::int
                 """,
                 (
@@ -3054,7 +3054,7 @@ class PaymentInvoicePatchRequest(BaseModel):
 
 
 def _render_payment_paid_message(template_str: str, inv: dict[str, Any]) -> str:
-    amt_val = float(inv.get("paid_amount") or inv.get("invoice_amount") or 0)
+    amt_val = float(inv.get("paid_amount") or inv.get("total_amount") or inv.get("invoice_amount") or 0)
     replacements = {
         "{{enterprise_name}}": str(inv.get("enterprise_name") or "Vendor"),
         "{{rmf_code}}": str(inv.get("rmf_code") or "-"),
@@ -3137,6 +3137,10 @@ def list_payment_invoices(
         invoices = conn.execute(
             """
             SELECT p.*,
+                   p.total_amount AS invoice_amount,
+                   p.balance_due AS pending_amount,
+                   p.billing_date AS invoice_date,
+                   p.excel_payment_status AS initial_status,
                    c.workflow_run_id,
                    c.recording_url,
                    c.transcript_text,
@@ -3147,7 +3151,7 @@ def list_payment_invoices(
                    t.status AS care_ticket_status
             FROM cb_payment_invoices p
             LEFT JOIN cb_call_logs c ON c.id = p.call_log_id
-            LEFT JOIN cb_care_tickets t ON t.id = p.care_ticket_id
+            LEFT JOIN cb_support_tickets t ON t.id = p.care_ticket_id
             WHERE p.tenant_id = %s::uuid
               AND (%s = 'ALL' OR p.current_status = %s)
               AND (%s = 'ALL' OR p.call_status = %s)
@@ -3217,11 +3221,11 @@ def list_payment_invoices(
             """
             SELECT
               COUNT(*)::int AS total_invoices,
-              COALESCE(SUM(invoice_amount), 0)::numeric(14,2) AS total_amount,
+              COALESCE(SUM(total_amount), 0)::numeric(14,2) AS total_amount,
               COUNT(*) FILTER (WHERE current_status = 'PAID')::int AS paid_count,
-              COALESCE(SUM(invoice_amount) FILTER (WHERE current_status = 'PAID'), 0)::numeric(14,2) AS paid_amount,
+              COALESCE(SUM(total_amount) FILTER (WHERE current_status = 'PAID'), 0)::numeric(14,2) AS paid_amount,
               COUNT(*) FILTER (WHERE current_status IN ('UNPAID', 'PARTIAL', 'OVERDUE'))::int AS unpaid_count,
-              COALESCE(SUM(pending_amount) FILTER (WHERE current_status IN ('UNPAID', 'PARTIAL', 'OVERDUE', 'PTP_PROMISED', 'DISPUTED')), 0)::numeric(14,2) AS pending_amount,
+              COALESCE(SUM(balance_due) FILTER (WHERE current_status IN ('UNPAID', 'PARTIAL', 'OVERDUE', 'PTP_PROMISED', 'DISPUTED')), 0)::numeric(14,2) AS pending_amount,
               COUNT(*) FILTER (WHERE wa_paid_notify_status = 'SENT')::int AS wa_notified_count,
               COUNT(*) FILTER (WHERE wa_paid_notify_status = 'FAILED')::int AS wa_failed_count,
               COUNT(*) FILTER (WHERE call_status IN ('QUEUED', 'INITIATED', 'COMPLETED', 'NO_ANSWER', 'FAILED'))::int AS called_count,
@@ -3238,7 +3242,7 @@ def list_payment_invoices(
 
         uploads = conn.execute(
             """
-            SELECT id, filename, total_rows, paid_rows, unpaid_rows, duplicate_rows, created_at
+            SELECT id, file_name, file_name AS filename, total_rows, paid_count AS paid_rows, unpaid_count AS unpaid_rows, skipped_rows, created_at
             FROM cb_payment_uploads
             WHERE tenant_id = %s::uuid
             ORDER BY created_at DESC
@@ -3268,7 +3272,7 @@ async def notify_paid_payment_invoices(
                   AND p.current_status = 'PAID'
                   AND COALESCE(NULLIF(TRIM(p.whatsapp_no), ''), '') <> ''
                   AND (COALESCE(ARRAY_LENGTH(%s::text[], 1), 0) = 0 OR p.id = ANY(%s::uuid[]))
-                  AND (NOT %s OR COALESCE(p.wa_paid_notify_status, 'PENDING') IN ('PENDING', 'FAILED'))
+                  AND (NOT %s OR COALESCE(p.wa_paid_notify_status, 'NONE') IN ('NONE', 'PENDING', 'FAILED'))
                   AND (COALESCE(ARRAY_LENGTH(%s::text[], 1), 0) = 0 OR LOWER(COALESCE(p.state, '')) = ANY(%s::text[]))
                 ORDER BY p.created_at DESC
                 LIMIT %s::int
@@ -3305,7 +3309,7 @@ async def notify_paid_payment_invoices(
             template_name=template_name if req.force_template else None,
             template_params=[
                 str(inv.get("enterprise_name") or "Vendor"),
-                f"{float(inv.get('paid_amount') or inv.get('invoice_amount') or 0):,.2f}",
+                f"{float(inv.get('paid_amount') or inv.get('total_amount') or inv.get('invoice_amount') or 0):,.2f}",
                 str(inv.get("invoice_no") or "-"),
             ]
             if req.force_template
@@ -3381,13 +3385,13 @@ def patch_payment_invoice(invoice_id: str, req: PaymentInvoicePatchRequest) -> d
             UPDATE cb_payment_invoices
             SET current_status = COALESCE(%s, current_status),
                 paid_amount = COALESCE(%s, paid_amount),
-                pending_amount = COALESCE(%s, pending_amount),
+                balance_due = COALESCE(%s, balance_due),
                 collected_utr = COALESCE(NULLIF(TRIM(%s), ''), collected_utr),
                 promise_to_pay_date = COALESCE(NULLIF(TRIM(%s), '')::date, promise_to_pay_date),
                 vendor_remark = COALESCE(%s, vendor_remark),
                 updated_at = NOW()
             WHERE id = %s::uuid AND tenant_id = %s::uuid
-            RETURNING *
+            RETURNING *, total_amount AS invoice_amount, balance_due AS pending_amount
             """,
             (
                 req.current_status.strip().upper() if req.current_status else None,
@@ -3421,9 +3425,9 @@ def payment_report_summary(
             """
             SELECT
               COUNT(*)::int AS total_invoices,
-              COALESCE(SUM(invoice_amount), 0)::numeric(14,2) AS total_amount,
+              COALESCE(SUM(total_amount), 0)::numeric(14,2) AS total_amount,
               COALESCE(SUM(paid_amount), 0)::numeric(14,2) AS collected_amount,
-              COALESCE(SUM(pending_amount) FILTER (WHERE current_status <> 'PAID'), 0)::numeric(14,2) AS outstanding_amount,
+              COALESCE(SUM(balance_due) FILTER (WHERE current_status <> 'PAID'), 0)::numeric(14,2) AS outstanding_amount,
               COUNT(*) FILTER (WHERE current_status = 'PAID')::int AS paid_count,
               COUNT(*) FILTER (WHERE wa_paid_notify_status = 'SENT')::int AS wa_sent_count,
               COUNT(*) FILTER (WHERE current_status IN ('UNPAID', 'PARTIAL', 'OVERDUE'))::int AS unpaid_open_count,
@@ -3449,7 +3453,7 @@ def payment_report_summary(
               COUNT(*) FILTER (WHERE current_status IN ('UNPAID', 'PARTIAL', 'OVERDUE'))::int AS unpaid_count,
               COUNT(*) FILTER (WHERE current_status = 'PTP_PROMISED')::int AS ptp_count,
               COUNT(*) FILTER (WHERE current_status = 'DISPUTED')::int AS disputed_count,
-              COALESCE(SUM(pending_amount) FILTER (WHERE current_status <> 'PAID'), 0)::numeric(14,2) AS pending_amount
+              COALESCE(SUM(balance_due) FILTER (WHERE current_status <> 'PAID'), 0)::numeric(14,2) AS pending_amount
             FROM cb_payment_invoices
             WHERE tenant_id = %s::uuid
               AND created_at >= NOW() - (%s * INTERVAL '1 day')
@@ -3463,7 +3467,7 @@ def payment_report_summary(
         ptp_due = conn.execute(
             """
             SELECT id, invoice_no, rmf_code, enterprise_name, whatsapp_no, state, city,
-                   pending_amount, promise_to_pay_date, collected_utr, current_status, call_outcome
+                   balance_due AS pending_amount, promise_to_pay_date, collected_utr, current_status, call_outcome
             FROM cb_payment_invoices
             WHERE tenant_id = %s::uuid
               AND promise_to_pay_date IS NOT NULL
