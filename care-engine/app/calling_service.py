@@ -222,6 +222,12 @@ def normalize_call_disposition(raw_disposition: str | None, transcript_text: str
         return "DISPATCH_NOTIFIED"
     if val in ("YES_ARRIVED", "YES", "CONFIRMED", "DELIVERED", "RECEIVED"):
         return "YES_ARRIVED"
+    if val in ("WILL_PAY_PTP", "PTP", "PROMISED", "WILL_PAY", "PAYMENT_PROMISED"):
+        return "WILL_PAY_PTP"
+    if val in ("ALREADY_PAID_UTR", "ALREADY_PAID", "UTR_SHARED", "PAID_UTR"):
+        return "ALREADY_PAID_UTR"
+    if val in ("BILLING_DISPUTE", "DISPUTE", "RATE_DIFFERENCE", "LEDGER_MISMATCH"):
+        return "BILLING_DISPUTE"
     if val in ("COURIER_DELAY", "DELAYED", "IN_TRANSIT", "NOT_ARRIVED", "NO"):
         return "COURIER_DELAY"
     if val in ("SHORTAGE_OR_DAMAGE", "SHORT", "DAMAGED", "PARTIAL_ISSUE", "PARTIAL"):
@@ -232,6 +238,14 @@ def normalize_call_disposition(raw_disposition: str | None, transcript_text: str
         return "NO_ANSWER"
 
     low = (transcript_text or "").lower()
+    if any(k in low for k in ("credit note", "rate difference", "bill wrong", "dispute", "overcharge")):
+        return "BILLING_DISPUTE"
+    if any(k in low for k in ("utr", "already paid", "paid yesterday", "bhej diya hai", "transfer kar diya")):
+        return "ALREADY_PAID_UTR"
+    if any(k in low for k in ("will pay", "promise", "tomorrow", "by friday", "by monday", "kal bhej", "payment dunga", "tareekh")):
+        return "WILL_PAY_PTP"
+    if any(k in low for k in ("neft", "rtgs", "gpay", "phonepe")):
+        return "ALREADY_PAID_UTR"
     if any(k in low for k in ("short", "damage", "broken", "missing", "wrong item", "कम", "नुकसान")):
         return "SHORTAGE_OR_DAMAGE"
     if any(k in low for k in ("delay", "not arrived", "nahi aaya", "ट्रांजिट", "मिळाले नाही", "late")):
@@ -241,6 +255,50 @@ def normalize_call_disposition(raw_disposition: str | None, transcript_text: str
     if val:
         return val[:40]
     return "CALLBACK_REQUESTED" if transcript_text else "NO_ANSWER"
+
+
+def extract_payment_call_details(
+    transcript_text: str = "",
+    gathered_context: dict[str, Any] | None = None,
+    now_utc: datetime | None = None,
+) -> dict[str, str | None]:
+    """Extracts UTR reference and ISO Promise-to-Pay date from Dograh payment call outputs."""
+    import re
+    from datetime import timedelta
+
+    ctx = gathered_context or {}
+    text = f"{transcript_text or ''} {ctx.get('summary') or ''} {ctx.get('concern_summary') or ''}"
+
+    utr = str(ctx.get("utr_number") or ctx.get("utr") or "").strip()
+    if not utr:
+        m_utr = re.search(r"\b(?:UTR|REF|TXN)[:\s#-]*([A-Z0-9]{10,22})\b|\b(\d{12,18})\b", text, flags=re.IGNORECASE)
+        if m_utr:
+            utr = (m_utr.group(1) or m_utr.group(2) or "").strip()
+
+    ptp_date = str(ctx.get("promise_to_pay_date") or ctx.get("ptp_date") or "").strip()
+    if ptp_date and not re.match(r"^\d{4}-\d{2}-\d{2}$", ptp_date):
+        ptp_date = ""
+
+    if not ptp_date:
+        m_iso = re.search(r"\b(20\d{2}-\d{2}-\d{2})\b", text)
+        m_dmy = re.search(r"\b(\d{1,2})[-/](\d{1,2})[-/](20\d{2})\b", text)
+        base = (now_utc or datetime.now(timezone.utc) + timedelta(hours=5, minutes=30)).date()
+        if m_iso:
+            ptp_date = m_iso.group(1)
+        elif m_dmy:
+            d, mo, y = int(m_dmy.group(1)), int(m_dmy.group(2)), int(m_dmy.group(3))
+            if 1 <= mo <= 12 and 1 <= d <= 31:
+                ptp_date = f"{y:04d}-{mo:02d}-{d:02d}"
+        else:
+            low = text.lower()
+            if "tomorrow" in low or "kal " in low or low.endswith(" kal"):
+                ptp_date = (base + timedelta(days=1)).isoformat()
+            elif "day after" in low or "parso" in low:
+                ptp_date = (base + timedelta(days=2)).isoformat()
+            elif "next week" in low or "agla hafta" in low:
+                ptp_date = (base + timedelta(days=7)).isoformat()
+
+    return {"utr_number": utr[:64] if utr else None, "promise_to_pay_date": ptp_date or None}
 
 
 def is_within_ist_hours(start_hour: int = 10, end_hour: int = 19, now_utc: datetime | None = None) -> bool:
@@ -297,6 +355,21 @@ def build_simulated_outcome_payload(
             f"Agent ({language_code}): Checking reorder schedule after 15+ days inactive.\nVendor ({enterprise_name}): We had stock left, placing fresh indent this week.",
             f"15-day zero-order check-in completed for {enterprise_name}. Vendor requested follow-up catalog.",
             45,
+        ),
+        "WILL_PAY_PTP": (
+            f"Agent ({language_code}): Payment follow-up for unpaid invoice {docs}.\nVendor ({enterprise_name}): Will transfer payment tomorrow via NEFT/UPI.",
+            f"Vendor promised payment tomorrow for {docs} ({enterprise_name}).",
+            48,
+        ),
+        "ALREADY_PAID_UTR": (
+            f"Agent ({language_code}): Payment follow-up for invoice {docs}.\nVendor ({enterprise_name}): Already paid via NEFT, UTR REF987654321012.",
+            f"Vendor claimed payment already transferred (UTR REF987654321012) for {docs}.",
+            42,
+        ),
+        "BILLING_DISPUTE": (
+            f"Agent ({language_code}): Payment follow-up for invoice {docs}.\nVendor ({enterprise_name}): Invoice rate difference & credit note pending with Accounts.",
+            f"Vendor raised billing/credit-note dispute on {docs}. Escalated to Accounts Care.",
+            58,
         ),
         "NO_ANSWER": (
             f"Agent ({language_code}): Outbound call ringing...\nSystem: No answer after 4 rings.",

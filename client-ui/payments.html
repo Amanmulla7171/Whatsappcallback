@@ -1,0 +1,611 @@
+<!DOCTYPE html>
+<html lang="en" data-theme="light">
+
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>Payment Collection &amp; Accounts Desk &mdash; WhatsApp + Dograh AI</title>
+  <script>
+    (function () {
+      try {
+        var saved = localStorage.getItem('cb_portal_theme_v1');
+        var theme = saved === 'dark' || saved === 'light'
+          ? saved
+          : (window.matchMedia && window.matchMedia('(prefers-color-scheme: dark)').matches ? 'dark' : 'light');
+        document.documentElement.setAttribute('data-theme', theme);
+      } catch (e) { }
+    })();
+  </script>
+  <link rel="stylesheet" href="./styles.css" />
+</head>
+
+<body>
+  <div id="sidebarBackdrop" class="sidebar-backdrop hidden" aria-hidden="true"></div>
+
+  <div class="saas-layout" id="saasLayout">
+    <aside class="sidebar" id="appSidebar" aria-label="Accounts &amp; Payment Navigation">
+      <div class="sidebar-header">
+        <div class="brand-lockup">
+          <div class="brand-mark" aria-hidden="true">PA</div>
+          <div class="brand-text">
+            <span class="brand-name">Payment Desk</span>
+            <span class="brand-sub">Accounts &amp; Collections</span>
+          </div>
+        </div>
+        <button id="sidebarCollapseBtn" class="icon-btn sidebar-collapse-btn" type="button" title="Collapse sidebar"
+          aria-label="Collapse sidebar">
+          <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"
+            stroke-linecap="round" stroke-linejoin="round">
+            <rect width="18" height="18" x="3" y="3" rx="2" />
+            <path d="M9 3v18" />
+            <path d="m15 15-3-3 3-3" />
+          </svg>
+        </button>
+      </div>
+
+      <nav class="sidebar-nav tabs" role="tablist" aria-label="Payment Modules">
+        <div class="nav-group-label">Payment Operations</div>
+
+        <button class="tab nav-item active" data-tab="payments" type="button" role="tab" aria-selected="true">
+          <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
+            <rect width="20" height="14" x="2" y="5" rx="2" />
+            <line x1="2" x2="22" y1="10" y2="10" />
+          </svg>
+          <span class="nav-label">Payment Tracker</span>
+          <span class="nav-pill nav-pill-amber" id="navPayUnpaidCount">0</span>
+        </button>
+
+        <button class="tab nav-item" data-tab="payupload" type="button" role="tab" aria-selected="false">
+          <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
+            <path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4" />
+            <polyline points="17 8 12 3 7 8" />
+            <line x1="12" x2="12" y1="3" y2="15" />
+          </svg>
+          <span class="nav-label">Upload Payment Excel</span>
+        </button>
+
+        <button class="tab nav-item" data-tab="calling" type="button" role="tab" aria-selected="false">
+          <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
+            <path d="M22 16.92v3a2 2 0 0 1-2.18 2 19.79 19.79 0 0 1-8.63-3.07 19.5 19.5 0 0 1-6-6 19.79 19.79 0 0 1-3.07-8.67A2 2 0 0 1 4.11 2h3a2 2 0 0 1 2 1.72 12.84 12.84 0 0 0 .7 2.81 2 2 0 0 1-.45 2.11L8.09 9.91a16 16 0 0 0 6 6l1.27-1.27a2 2 0 0 1 2.11-.45 12.84 12.84 0 0 0 2.81.7A2 2 0 0 1 22 16.92z" />
+          </svg>
+          <span class="nav-label">Calling Recordings</span>
+          <span class="nav-pill nav-pill-amber" id="navCallingCount">0</span>
+        </button>
+
+        <div class="nav-group-label">MIS &amp; Exports</div>
+
+        <button class="tab nav-item" data-tab="payreports" type="button" role="tab" aria-selected="false">
+          <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
+            <path d="M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8z" />
+            <polyline points="14 2 14 8 20 8" />
+          </svg>
+          <span class="nav-label">Payment Reports</span>
+        </button>
+      </nav>
+
+      <div class="sidebar-footer">
+        <div class="sidebar-links hidden" id="superAdminLinksWrap">
+          <a href="/portal" class="sidebar-util-link" title="Full Multi-Department Suite">
+            <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
+              <path d="M5 12h14" />
+              <path d="m12 5 7 7-7 7" />
+            </svg>
+            <span class="nav-label">All Departments</span>
+          </a>
+          <a href="/callback" class="sidebar-util-link" title="Callback Service Portal">
+            <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
+              <path d="M16 21v-2a4 4 0 0 0-4-4H6a4 4 0 0 0-4 4v2" />
+              <circle cx="9" cy="7" r="4" />
+            </svg>
+            <span class="nav-label">Callback Portal</span>
+          </a>
+          <a href="/care" class="sidebar-util-link" title="Customer Care Portal">
+            <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
+              <path d="M21 15a2 2 0 0 1-2 2H7l-4 4V5a2 2 0 0 1 2-2h14a2 2 0 0 1 2 2z" />
+            </svg>
+            <span class="nav-label">Care Portal</span>
+          </a>
+        </div>
+
+        <div class="sidebar-actions-bottom">
+          <button id="themeToggleBtn" class="btn btn-ghost btn-sm sidebar-theme-btn" type="button">
+            <svg id="themeIconSun" class="hidden" width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
+              <circle cx="12" cy="12" r="4" />
+            </svg>
+            <svg id="themeIconMoon" width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
+              <path d="M12 3a6 6 0 0 0 9 9 9 9 0 1 1-9-9Z" />
+            </svg>
+            <span id="themeToggleLabel" class="nav-label">Dark Mode</span>
+          </button>
+
+          <form id="portalLogoutForm" method="POST" action="/logout" style="margin:0; width:100%;">
+            <button class="btn btn-ghost btn-sm sidebar-lock-btn" type="submit" title="Sign Out">
+              <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
+                <rect width="18" height="11" x="3" y="11" rx="2" ry="2" />
+                <path d="M7 11V7a5 5 0 0 1 10 0v4" />
+              </svg>
+              <span class="nav-label">Sign Out</span>
+            </button>
+          </form>
+        </div>
+      </div>
+    </aside>
+
+    <div class="workspace-main">
+      <header class="topbar">
+        <div class="topbar-left">
+          <button id="mobileMenuBtn" class="icon-btn mobile-only" type="button" aria-label="Open menu">
+            <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
+              <line x1="4" x2="20" y1="12" y2="12" />
+              <line x1="4" x2="20" y1="6" y2="6" />
+              <line x1="4" x2="20" y1="18" y2="18" />
+            </svg>
+          </button>
+          <div>
+            <div class="page-breadcrumb">
+              <span id="activeDeptCrumb">Accounts &amp; Payment Department</span>
+              <span class="crumb-sep">/</span>
+              <span id="activeTenantCrumb">default-client</span>
+            </div>
+            <h1 id="activePageTitle">Payment Collection &amp; Recovery Tracker</h1>
+          </div>
+        </div>
+
+        <div class="status-bar">
+          <span id="userIdentityBar" class="role-chip">
+            <span id="userDisplayName">Accounts Team</span>
+            <span class="muted" id="userRoleBadge">ACCOUNTS</span>
+            <span class="muted" id="userStateScopeBadge">&bull; ALL States</span>
+          </span>
+          <button id="waStatusBtn" class="pill pill-warn" type="button">
+            <span class="dot"></span>
+            <span id="waStatusText">WhatsApp: Checking...</span>
+          </button>
+          <button id="exportXlsxTopBtn" class="btn btn-primary btn-sm" type="button">
+            <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
+              <path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4" />
+              <polyline points="7 10 12 15 17 10" />
+              <line x1="12" x2="12" y1="15" y2="3" />
+            </svg>
+            Export Payment MIS (.xlsx)
+          </button>
+        </div>
+      </header>
+
+      <div id="toastBanner" class="toast hidden" role="status"></div>
+
+      <main class="container">
+        <!-- TAB 1: PAYMENT TRACKER -->
+        <section id="tab-payments" class="tab-panel active">
+          <div class="kpi-grid">
+            <div class="kpi-card kpi-blue">
+              <div class="kpi-top"><span class="kpi-label">Total Invoices</span><span class="kpi-dot dot-blue"></span></div>
+              <strong class="kpi-value tabular" id="payKpiTotal">-</strong>
+              <span class="kpi-sub">Uploaded ledger rows</span>
+            </div>
+            <div class="kpi-card kpi-green">
+              <div class="kpi-top"><span class="kpi-label">Paid &amp; Cleared</span><span class="kpi-dot dot-green"></span></div>
+              <strong class="kpi-value tabular" id="payKpiPaid">-</strong>
+              <span class="kpi-sub">WhatsApp Paid Confirmed</span>
+            </div>
+            <div class="kpi-card kpi-red">
+              <div class="kpi-top"><span class="kpi-label">Unpaid Outstanding</span><span class="kpi-dot dot-red"></span></div>
+              <strong class="kpi-value tabular" id="payKpiPendingAmt">-</strong>
+              <span class="kpi-sub"><span id="payKpiUnpaidCnt">-</span> open invoices</span>
+            </div>
+            <div class="kpi-card kpi-green">
+              <div class="kpi-top"><span class="kpi-label">WA Confirm Sent</span><span class="kpi-dot dot-green"></span></div>
+              <strong class="kpi-value tabular" id="payKpiWaSent">-</strong>
+              <span class="kpi-sub">Auto Paid receipts</span>
+            </div>
+            <div class="kpi-card kpi-amber">
+              <div class="kpi-top"><span class="kpi-label">Promise To Pay (PTP)</span><span class="kpi-dot dot-amber"></span></div>
+              <strong class="kpi-value tabular" id="payKpiPtp">-</strong>
+              <span class="kpi-sub"><span id="payKpiPtpToday">-</span> due today</span>
+            </div>
+            <div class="kpi-card kpi-red">
+              <div class="kpi-top"><span class="kpi-label">Disputes / UTR Claims</span><span class="kpi-dot dot-red"></span></div>
+              <strong class="kpi-value tabular"><span id="payKpiDisputed">-</span> / <span id="payKpiUtr">-</span></strong>
+              <span class="kpi-sub">Routed to Care / Accounts</span>
+            </div>
+          </div>
+
+          <div class="split-pane">
+            <div class="card pane-master">
+              <div class="card-head">
+                <div>
+                  <h2>Invoice Payment Ledger</h2>
+                  <p class="muted">PAID invoices get WhatsApp confirmation; UNPAID invoices trigger Dograh AI Calling Agent.</p>
+                </div>
+                <div class="actions-row">
+                  <button id="payNotifyPaidBatchBtn" class="btn btn-green btn-sm" type="button">Notify Pending Paid (WA)</button>
+                  <button id="payCallUnpaidBatchBtn" class="btn btn-primary btn-sm" type="button">Call Unpaid Vendors (Dograh)</button>
+                  <button id="payRefreshBtn" class="btn btn-ghost btn-sm" type="button">Refresh</button>
+                </div>
+              </div>
+
+              <div class="multi-filter-bar">
+                <select id="payFilterStatus" class="compact-select">
+                  <option value="ALL">All Payment Statuses</option>
+                  <option value="PAID">PAID</option>
+                  <option value="UNPAID">UNPAID</option>
+                  <option value="PARTIAL">PARTIAL</option>
+                  <option value="OVERDUE">OVERDUE</option>
+                  <option value="PTP_PROMISED">PTP_PROMISED</option>
+                  <option value="ALREADY_PAID_CLAIMED">ALREADY_PAID_CLAIMED</option>
+                  <option value="DISPUTED">DISPUTED</option>
+                </select>
+                <select id="payFilterCallStatus" class="compact-select">
+                  <option value="ALL">All Call Statuses</option>
+                  <option value="NONE">Not Called</option>
+                  <option value="QUEUED">Queued</option>
+                  <option value="INITIATED">Initiated</option>
+                  <option value="COMPLETED">Completed</option>
+                  <option value="NO_ANSWER">No Answer</option>
+                  <option value="FAILED">Failed</option>
+                </select>
+                <select id="payFilterPtp" class="compact-select">
+                  <option value="ALL">All PTP Dates</option>
+                  <option value="TODAY">PTP Due Today</option>
+                  <option value="OVERDUE">PTP Overdue</option>
+                  <option value="UPCOMING">PTP Upcoming</option>
+                </select>
+                <select id="payFilterState" class="compact-select">
+                  <option value="ALL">All States</option>
+                </select>
+                <select id="payFilterUpload" class="compact-select">
+                  <option value="">All Excel Batches</option>
+                </select>
+                <input id="paySearchInput" class="compact-date" type="search" placeholder="Search invoice, vendor, UTR..." />
+              </div>
+
+              <div class="table-wrap">
+                <table class="data-table">
+                  <thead>
+                    <tr>
+                      <th>Vendor &amp; Invoice</th>
+                      <th>Amount / Pending</th>
+                      <th>Payment &amp; WA Status</th>
+                      <th>Dograh Call / PTP / UTR</th>
+                    </tr>
+                  </thead>
+                  <tbody id="payLedgerTableBody">
+                    <tr><td colspan="4" class="empty-cell">Loading payment ledger...</td></tr>
+                  </tbody>
+                </table>
+              </div>
+            </div>
+
+            <div class="card pane-detail">
+              <div class="card-head">
+                <div>
+                  <h2 id="payDetTitle">Invoice Inspector &amp; Collection Actions</h2>
+                  <p class="muted" id="payDetMeta">Select any invoice on the left to send WhatsApp confirmation, launch Dograh AI call, listen to recording, or update UTR / PTP.</p>
+                </div>
+                <span id="payDetStatusBadge" class="badge badge-pending">READY</span>
+              </div>
+
+              <div id="payDetailEmpty" class="empty-state-box">
+                <div class="empty-title">No Invoice Selected</div>
+                <p class="muted">Click any invoice row to inspect payment status, trigger WhatsApp confirmation or Dograh Voice Call, hear call audio, and log UTR / Promise-to-Pay.</p>
+              </div>
+
+              <div id="payDetailPanel" class="hidden">
+                <div class="ai-summary-strip" id="payDetAmounts">-</div>
+
+                <div class="actions-row" style="margin:10px 0 14px; flex-wrap:wrap;">
+                  <button id="paySingleWaBtn" class="btn btn-green btn-sm" type="button">Send Paid WhatsApp Confirm</button>
+                  <button id="paySingleCallBtn" class="btn btn-primary btn-sm" type="button">Call Vendor via Dograh</button>
+                  <select id="paySingleSimOutcome" class="compact-select" title="Simulate Call Outcome for Testing">
+                    <option value="WILL_PAY_PTP">Sim: Will Pay (PTP)</option>
+                    <option value="ALREADY_PAID_UTR">Sim: Already Paid (UTR)</option>
+                    <option value="BILLING_DISPUTE">Sim: Billing Dispute</option>
+                    <option value="NO_ANSWER">Sim: No Answer</option>
+                  </select>
+                  <button id="paySingleSimBtn" class="btn btn-ghost btn-sm" type="button">Simulate Call</button>
+                  <button id="paySingleSyncBtn" class="btn btn-ghost btn-sm" type="button">Sync Dograh</button>
+                </div>
+
+                <div class="ai-summary-strip" id="payDetCallSummary">No voice call summary recorded yet.</div>
+
+                <div class="call-audio-card" style="margin-top:10px;">
+                  <div class="call-audio-meta">
+                    <span id="payDetAudioStatus" class="muted">No call audio yet</span>
+                    <span id="payDetDurChip" class="badge badge-yes">0:00</span>
+                  </div>
+                  <audio id="payDetAudioPlayer" controls class="hidden" style="width:100%;margin-top:8px;"></audio>
+                </div>
+
+                <label style="margin-top:10px;display:block;">Call Transcript / Collected Notes</label>
+                <div id="payDetTranscript" class="ticket-timeline" style="max-height:140px;margin-bottom:12px;"></div>
+
+                <h3 style="margin:8px 0 8px;">Update Payment Settlement / Follow-Up</h3>
+                <div class="form-grid-2">
+                  <div>
+                    <label for="payEditStatus">Status</label>
+                    <select id="payEditStatus">
+                      <option value="PAID">PAID</option>
+                      <option value="UNPAID">UNPAID</option>
+                      <option value="PARTIAL">PARTIAL</option>
+                      <option value="OVERDUE">OVERDUE</option>
+                      <option value="PTP_PROMISED">PTP_PROMISED</option>
+                      <option value="ALREADY_PAID_CLAIMED">ALREADY_PAID_CLAIMED</option>
+                      <option value="DISPUTED">DISPUTED</option>
+                    </select>
+                  </div>
+                  <div>
+                    <label for="payEditPtpDate">Promise To Pay (PTP) Date</label>
+                    <input id="payEditPtpDate" type="date" />
+                  </div>
+                  <div>
+                    <label for="payEditUtr">Collected UTR / Reference</label>
+                    <input id="payEditUtr" type="text" placeholder="e.g. UTR8849201928" />
+                  </div>
+                  <div>
+                    <label for="payEditPaidAmt">Paid Amount (INR)</label>
+                    <input id="payEditPaidAmt" type="number" step="0.01" />
+                  </div>
+                  <div>
+                    <label for="payEditPendingAmt">Pending Amount (INR)</label>
+                    <input id="payEditPendingAmt" type="number" step="0.01" />
+                  </div>
+                  <div>
+                    <label for="payEditRemark">Accounts Remark</label>
+                    <input id="payEditRemark" type="text" placeholder="Notes from call or ledger reconciliation" />
+                  </div>
+                </div>
+                <button id="paySaveInvoiceBtn" class="btn btn-primary btn-sm" type="button" style="margin-top:8px;">Save Invoice Update</button>
+              </div>
+            </div>
+          </div>
+        </section>
+
+        <!-- TAB 2: UPLOAD PAYMENT EXCEL -->
+        <section id="tab-payupload" class="tab-panel">
+          <div class="two-col">
+            <div class="card">
+              <h2>Upload Payment Excel / CSV Sheet (CB-07)</h2>
+              <p class="muted">Upload your Accounts Payment sheet with a <code>Payment Status</code> column. <strong>PAID</strong> rows trigger an automatic WhatsApp thank-you confirmation; <strong>UNPAID / NOT PAID / OVERDUE</strong> rows queue into Dograh Calling Agent.</p>
+
+              <div id="payDropzone" class="dropzone" tabindex="0">
+                <input id="payExcelFileInput" type="file" accept=".xlsx,.csv" />
+                <div class="dropzone-inner">
+                  <strong id="payDropzoneTitle">Drop Payment Excel / CSV here or click to browse</strong>
+                  <span id="payDropzoneHint" class="muted">Supports .xlsx or .csv with Invoice No, Vendor Name, WhatsApp No, Amount &amp; Payment Status</span>
+                </div>
+              </div>
+
+              <div class="channel-box" style="margin-top:12px;">
+                <label class="checkbox-row">
+                  <input id="payAutoWaPaid" type="checkbox" checked />
+                  <span>Auto-send WhatsApp confirmation to all <strong>PAID</strong> vendors on upload</span>
+                </label>
+                <label class="checkbox-row" style="margin-top:6px;">
+                  <input id="payAutoCallUnpaid" type="checkbox" checked />
+                  <span>Auto-enqueue Dograh Voice Call for all <strong>UNPAID / OVERDUE</strong> vendors</span>
+                </label>
+                <label class="checkbox-row" style="margin-top:6px;">
+                  <input id="payForceTemplate" type="checkbox" />
+                  <span>Force Meta WhatsApp Template (outside 24h customer window)</span>
+                </label>
+              </div>
+
+              <div class="actions-row" style="margin-top:14px;">
+                <button id="payUploadSubmitBtn" class="btn btn-primary" type="button">Upload &amp; Process Payment Sheet</button>
+                <button id="payDownloadSampleCsvBtn" class="btn btn-ghost btn-sm" type="button">Download Sample Payment CSV</button>
+              </div>
+
+              <div id="payUploadSummaryBox" class="summary-box" style="margin-top:12px;">No payment sheet uploaded in this session yet.</div>
+              <pre id="payUploadRawOut" class="code-out hidden"></pre>
+            </div>
+
+            <div class="card">
+              <h2>Payment Automation &amp; Message Template Settings</h2>
+              <p class="muted">Customize the automatic WhatsApp confirmation sent to PAID vendors and Dograh calling defaults.</p>
+
+              <div class="channel-box">
+                <label class="checkbox-row">
+                  <input id="payCfgAutoWa" type="checkbox" checked />
+                  <span>Enable <strong>Auto WhatsApp on PAID</strong> (tenant default)</span>
+                </label>
+                <label class="checkbox-row" style="margin-top:6px;">
+                  <input id="payCfgAutoCall" type="checkbox" checked />
+                  <span>Enable <strong>Auto Dograh Call on UNPAID</strong> (tenant default)</span>
+                </label>
+              </div>
+
+              <label for="payCfgTemplateName">Meta Template Name (optional fallback)</label>
+              <input id="payCfgTemplateName" type="text" value="cb_payment_paid_v1" />
+
+              <label for="payCfgMsgTemplate">PAID WhatsApp Confirmation Message</label>
+              <textarea id="payCfgMsgTemplate" rows="4" placeholder="Namaste {{enterprise_name}} ji! Aapka payment ₹{{amount}} (Invoice {{invoice_no}}) PAID mark ho gaya hai. Dhanyavaad!"></textarea>
+              <p class="muted" style="margin:6px 0 12px;">Placeholders: <code>{{enterprise_name}}</code>, <code>{{invoice_no}}</code>, <code>{{amount}}</code>, <code>{{utr_no}}</code>, <code>{{rmf_code}}</code></p>
+
+              <button id="payCfgSaveBtn" class="btn btn-green btn-sm" type="button">Save Payment Automation Settings</button>
+
+              <h3 style="margin:18px 0 8px;">Expected Excel Columns</h3>
+              <ul class="muted" style="padding-left:18px; line-height:1.6;">
+                <li><code>Invoice No</code> (unique bill / voucher ID)</li>
+                <li><code>Vendor Name</code> / <code>Franchisee Name</code> &amp; optional <code>RMF Code</code></li>
+                <li><code>WhatsApp No</code> / <code>Phone</code>, <code>State</code>, <code>City</code></li>
+                <li><code>Invoice Amount</code>, <code>Paid Amount</code>, <code>Pending Amount</code></li>
+                <li><code>Payment Status</code>: <strong>PAID</strong> vs <strong>UNPAID / NOT PAID / PARTIAL / OVERDUE</strong></li>
+                <li>Optional: <code>Due Date</code>, <code>UTR No</code>, <code>Remark</code></li>
+              </ul>
+            </div>
+          </div>
+        </section>
+
+        <!-- TAB 3: CALLING RECORDINGS & TRANSCRIPTS -->
+        <section id="tab-calling" class="tab-panel">
+          <div class="kpi-grid">
+            <div class="kpi-card kpi-amber"><div class="kpi-top"><span class="kpi-label">Total Calls</span></div><strong class="kpi-value tabular" id="callKpiPending">-</strong></div>
+            <div class="kpi-card kpi-green"><div class="kpi-top"><span class="kpi-label">Completed</span></div><strong class="kpi-value tabular" id="callKpiCompleted">-</strong></div>
+            <div class="kpi-card kpi-red"><div class="kpi-top"><span class="kpi-label">Escalated</span></div><strong class="kpi-value tabular" id="callKpiEscalated">-</strong></div>
+            <div class="kpi-card kpi-blue"><div class="kpi-top"><span class="kpi-label">Audio Ready</span></div><strong class="kpi-value tabular" id="callKpiLanguages">-</strong></div>
+            <div class="kpi-card kpi-green"><div class="kpi-top"><span class="kpi-label">Avg Duration</span></div><strong class="kpi-value tabular" id="callKpiAvgDur">-</strong></div>
+          </div>
+
+          <div class="split-pane">
+            <div class="card pane-master">
+              <div class="card-head">
+                <div>
+                  <h2>Dograh Voice Call Records &amp; Recordings</h2>
+                  <p class="muted">Review unpaid payment calls, billing dispute recordings &amp; AI transcripts.</p>
+                </div>
+                <button id="callRefreshBtn" class="btn btn-ghost btn-sm" type="button">Refresh</button>
+              </div>
+              <div class="multi-filter-bar">
+                <select id="callStatusFilter" class="compact-select">
+                  <option value="ALL">All Call Records</option>
+                  <option value="COMPLETED">Completed Calls</option>
+                  <option value="INITIATED">Queued / Live</option>
+                  <option value="NO_ANSWER">No Answer</option>
+                </select>
+                <select id="callFilterState" class="compact-select"><option value="ALL">All States</option></select>
+                <select id="callFilterLang" class="compact-select">
+                  <option value="ALL">All Languages</option>
+                  <option value="hi">Hindi</option>
+                  <option value="mr">Marathi</option>
+                  <option value="gu">Gujarati</option>
+                  <option value="en">English</option>
+                </select>
+                <input id="callSearchInput" class="compact-date" type="search" placeholder="Search vendor, run..." />
+              </div>
+              <div class="table-wrap">
+                <table class="data-table">
+                  <thead>
+                    <tr>
+                      <th>Vendor &amp; Run</th>
+                      <th>Location &amp; Language</th>
+                      <th>Reason &amp; Phone</th>
+                      <th>Disposition</th>
+                    </tr>
+                  </thead>
+                  <tbody id="callTableBody">
+                    <tr><td colspan="4" class="empty-cell">Loading call logs...</td></tr>
+                  </tbody>
+                </table>
+              </div>
+            </div>
+
+            <div class="card pane-detail">
+              <div class="card-head">
+                <div>
+                  <h2 id="callDetailTitle">Call Recording &amp; Transcript</h2>
+                  <p class="muted" id="callDetailMeta">Select a voice call on the left to listen &amp; inspect transcript.</p>
+                </div>
+                <span id="callProviderBadge" class="badge badge-pending">READY</span>
+              </div>
+              <div id="callDetailEmpty" class="empty-state-box">
+                <div class="empty-title">No Call Selected</div>
+                <p class="muted">Select a logged Dograh voice call to inspect AI summary, audio recording, or sync latest status.</p>
+              </div>
+              <div id="callDetailPanel" class="hidden">
+                <div class="ai-summary-strip" id="callSummaryBox">-</div>
+                <div class="actions-row" style="margin:10px 0;">
+                  <button id="callSyncRunBtn" class="btn btn-primary btn-sm" type="button">Sync Status &amp; Recording from Dograh</button>
+                </div>
+                <div class="call-audio-card">
+                  <div class="call-audio-meta">
+                    <span id="callAudioStatus" class="muted">No audio loaded</span>
+                    <span id="callDurationChip" class="badge badge-yes">0:00</span>
+                  </div>
+                  <audio id="callAudioPlayer" controls class="hidden" style="width:100%;margin-top:8px;"></audio>
+                </div>
+                <label style="margin-top:10px;display:block;">Voice Transcript</label>
+                <div id="callTranscriptBox" class="ticket-timeline"></div>
+              </div>
+            </div>
+          </div>
+        </section>
+
+        <!-- TAB 4: PAYMENT REPORTS & MIS EXPORT -->
+        <section id="tab-payreports" class="tab-panel">
+          <div class="card" style="margin-bottom:16px;">
+            <div class="card-head">
+              <div>
+                <h2>Payment Recovery MIS &amp; PTP Schedule (CB-08)</h2>
+                <p class="muted">Location-filtered collection scorecard, Promise-to-Pay due calendar &amp; 5-sheet Accounts Excel export.</p>
+              </div>
+              <div class="actions-row">
+                <select id="payRepDaysBack" class="compact-select">
+                  <option value="7">Last 7 days</option>
+                  <option value="15">Last 15 days</option>
+                  <option value="30" selected>Last 30 days</option>
+                  <option value="60">Last 60 days</option>
+                  <option value="90">Last 90 days</option>
+                  <option value="365">Last 365 days</option>
+                </select>
+                <select id="payRepStateFilter" class="compact-select">
+                  <option value="ALL">All States</option>
+                </select>
+                <button id="payRepRefreshBtn" class="btn btn-ghost btn-sm" type="button">Refresh Report</button>
+                <button id="payRepRunSweepBtn" class="btn btn-ghost btn-sm" type="button">Run Daily Sweep (CB-08)</button>
+                <button id="payRepExportXlsxBtn" class="btn btn-primary btn-sm" type="button">Download 5-Sheet Payment MIS (.xlsx)</button>
+                <button id="payRepExportCsvBtn" class="btn btn-ghost btn-sm" type="button">CSV</button>
+              </div>
+            </div>
+
+            <div class="kpi-grid">
+              <div class="kpi-card kpi-green"><div class="kpi-top"><span class="kpi-label">Collected Amount</span></div><strong class="kpi-value tabular" id="payRepCollectedAmt">-</strong></div>
+              <div class="kpi-card kpi-red"><div class="kpi-top"><span class="kpi-label">Outstanding Amount</span></div><strong class="kpi-value tabular" id="payRepOutstandingAmt">-</strong></div>
+              <div class="kpi-card kpi-blue"><div class="kpi-top"><span class="kpi-label">Paid WA Sent</span></div><strong class="kpi-value tabular" id="payRepWaSent">-</strong></div>
+              <div class="kpi-card kpi-amber"><div class="kpi-top"><span class="kpi-label">PTP Due Today / Overdue</span></div><strong class="kpi-value tabular" id="payRepPtpDue">-</strong></div>
+              <div class="kpi-card kpi-blue"><div class="kpi-top"><span class="kpi-label">Already Paid UTR Claims</span></div><strong class="kpi-value tabular" id="payRepUtrClaims">-</strong></div>
+              <div class="kpi-card kpi-red"><div class="kpi-top"><span class="kpi-label">Disputed Invoices</span></div><strong class="kpi-value tabular" id="payRepDisputes">-</strong></div>
+            </div>
+          </div>
+
+          <div class="two-col">
+            <div class="card">
+              <h2>State-Wise Recovery Breakdown</h2>
+              <div class="table-wrap">
+                <table class="data-table">
+                  <thead>
+                    <tr>
+                      <th>State</th>
+                      <th>Invoices</th>
+                      <th>Paid</th>
+                      <th>Unpaid</th>
+                      <th>PTP / Dispute</th>
+                      <th>Pending Amt</th>
+                    </tr>
+                  </thead>
+                  <tbody id="payRepStateBody">
+                    <tr><td colspan="6" class="empty-cell">Loading state breakdown...</td></tr>
+                  </tbody>
+                </table>
+              </div>
+            </div>
+
+            <div class="card">
+              <h2>Promise-To-Pay (PTP) Follow-Up Calendar</h2>
+              <div class="table-wrap">
+                <table class="data-table">
+                  <thead>
+                    <tr>
+                      <th>PTP Date</th>
+                      <th>Vendor &amp; Invoice</th>
+                      <th>Location</th>
+                      <th>Pending Amt</th>
+                      <th>UTR / Outcome</th>
+                    </tr>
+                  </thead>
+                  <tbody id="payRepPtpBody">
+                    <tr><td colspan="5" class="empty-cell">No pending PTP commitments yet.</td></tr>
+                  </tbody>
+                </table>
+              </div>
+            </div>
+          </div>
+        </section>
+      </main>
+    </div>
+  </div>
+
+  <script src="./xlsx-export.js"></script>
+  <script src="./app.js"></script>
+</body>
+
+</html>

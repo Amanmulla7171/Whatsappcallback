@@ -48,7 +48,13 @@
     callQaMap: {},
     activeCallGroupId: null,
     activeDrawerGroupId: null,
-    currentUser: null
+    currentUser: null,
+    paymentInvoices: [],
+    paymentKpis: {},
+    paymentUploads: [],
+    activePaymentInvoice: null,
+    paySelectedFile: null,
+    paymentReportData: null
   };
 
   function isServedFromHttp() {
@@ -91,7 +97,8 @@
   }
 
   function showToast(msg, type = 'info') {
-    const el = document.getElementById('toastBanner');
+    const el = document.getElementById('toastBanner') || document.getElementById('toast');
+    if (!el) return;
     el.textContent = msg;
     el.className = `toast ${type}`;
     clearTimeout(showToast._timer);
@@ -941,7 +948,13 @@
     }
   }
 
-  document.getElementById('exportXlsxTopBtn')?.addEventListener('click', downloadExcelWorkbook);
+  document.getElementById('exportXlsxTopBtn')?.addEventListener('click', () => {
+    if (document.getElementById('payLedgerTableBody') && typeof exportPaymentMisXlsx === 'function') {
+      exportPaymentMisXlsx();
+      return;
+    }
+    downloadExcelWorkbook();
+  });
   document.getElementById('repDownloadXlsxBtn')?.addEventListener('click', downloadExcelWorkbook);
   document.getElementById('exportCsvTopBtn')?.addEventListener('click', downloadExcelCsv);
   document.getElementById('repDownloadCsvBtn')?.addEventListener('click', downloadExcelCsv);
@@ -2163,7 +2176,10 @@
     upload: { dept: 'Automation • CB-01', title: 'Upload Dispatch Excel' },
     reports: { dept: 'Automation • CB-04', title: 'Reports & Multi-Sheet Export' },
     whatsapp: { dept: 'Channel Setup', title: 'WhatsApp Connect & Simulator' },
-    customize: { dept: 'Configuration • CB-05', title: 'Rules, Timing & Templates' }
+    customize: { dept: 'Configuration • CB-05', title: 'Rules, Timing & Templates' },
+    payments: { dept: 'Accounts & Payment Department', title: 'Payment Collection & Recovery Tracker' },
+    payupload: { dept: 'Automation • CB-07', title: 'Upload Payment Excel (Paid WA / Unpaid Dograh)' },
+    payreports: { dept: 'Automation • CB-08', title: 'Payment Recovery Reports & PTP Calendar' }
   };
 
   function closeMobileSidebar() {
@@ -2208,6 +2224,12 @@
     } else if (tabName === 'calling') {
       loadCallingConfig();
       loadCallingLogs();
+    } else if (tabName === 'payments') {
+      loadPaymentInvoices();
+    } else if (tabName === 'payupload') {
+      loadPaymentConfig();
+    } else if (tabName === 'payreports') {
+      loadPaymentReportSummary();
     }
   }
 
@@ -3231,6 +3253,562 @@
     }
   });
 
+  // ---------- Module 3: Payment Collection & Accounts Portal ----------
+  function formatInr(val) {
+    const n = Number(val || 0);
+    return `₹${n.toLocaleString('en-IN', { minimumFractionDigits: 0, maximumFractionDigits: 2 })}`;
+  }
+
+  function paymentStatusBadgeClass(st) {
+    const s = String(st || '').toUpperCase();
+    if (s === 'PAID') return 'badge-yes';
+    if (s === 'DISPUTED' || s === 'OVERDUE') return 'badge-no';
+    if (s === 'ALREADY_PAID_CLAIMED' || s === 'PTP_PROMISED') return 'badge-noreply';
+    return 'badge-pending';
+  }
+
+  async function loadPaymentConfig() {
+    if (!document.getElementById('payCfgSaveBtn')) return;
+    try {
+      const res = await fetch(
+        `${state.config.gatewayUrl}/api/system/payments/config?tenant_slug=${encodeURIComponent(state.config.tenantSlug)}`,
+        { credentials: 'same-origin', headers: gatewayHeaders(false) }
+      );
+      if (!res.ok) return;
+      const d = await res.json();
+      const cfg = d.config || {};
+      if (document.getElementById('payCfgAutoWa')) document.getElementById('payCfgAutoWa').checked = Boolean(cfg.autoWaOnPaid);
+      if (document.getElementById('payCfgAutoCall')) document.getElementById('payCfgAutoCall').checked = Boolean(cfg.autoCallOnUnpaid);
+      if (document.getElementById('payCfgTemplateName') && cfg.paymentPaidTemplateName) {
+        document.getElementById('payCfgTemplateName').value = cfg.paymentPaidTemplateName;
+      }
+      if (document.getElementById('payCfgMsgTemplate') && cfg.paymentPaidMessageTemplate) {
+        document.getElementById('payCfgMsgTemplate').value = cfg.paymentPaidMessageTemplate;
+      }
+    } catch {
+      // Ignore standalone error
+    }
+  }
+
+  document.getElementById('payCfgSaveBtn')?.addEventListener('click', async () => {
+    try {
+      const res = await fetch(`${state.config.gatewayUrl}/api/system/payments/config`, {
+        method: 'PATCH',
+        credentials: 'same-origin',
+        headers: gatewayHeaders(true),
+        body: JSON.stringify({
+          tenant_slug: state.config.tenantSlug,
+          auto_wa_on_paid: Boolean(document.getElementById('payCfgAutoWa')?.checked),
+          auto_call_on_unpaid: Boolean(document.getElementById('payCfgAutoCall')?.checked),
+          payment_paid_template_name: document.getElementById('payCfgTemplateName')?.value.trim() || undefined,
+          payment_paid_message_template: document.getElementById('payCfgMsgTemplate')?.value.trim() || undefined
+        })
+      });
+      if (res.ok) {
+        showToast('Saved Payment automation rules!', 'ok');
+        await loadPaymentConfig();
+      } else {
+        showToast(`Failed to save payment config (HTTP ${res.status})`, 'err');
+      }
+    } catch (err) {
+      showToast(`Payment config save error: ${err.message}`, 'err');
+    }
+  });
+
+  async function loadPaymentInvoices() {
+    const tbody = document.getElementById('payLedgerTableBody');
+    if (!tbody) return;
+    try {
+      const qs = new URLSearchParams({
+        tenant_slug: state.config.tenantSlug,
+        status: document.getElementById('payFilterStatus')?.value || 'ALL',
+        call_status: document.getElementById('payFilterCallStatus')?.value || 'ALL',
+        ptp_filter: document.getElementById('payFilterPtp')?.value || 'ALL',
+        state: document.getElementById('payFilterState')?.value || 'ALL',
+        search: document.getElementById('paySearchInput')?.value.trim() || '',
+        limit: '300'
+      });
+      const uploadId = document.getElementById('payFilterUpload')?.value || '';
+      if (uploadId) qs.set('upload_id', uploadId);
+
+      const res = await fetch(`${state.config.gatewayUrl}/api/system/payments/invoices?${qs.toString()}`, {
+        credentials: 'same-origin',
+        headers: gatewayHeaders(false)
+      });
+      if (!res.ok) {
+        tbody.innerHTML = `<tr><td colspan="4" class="empty-cell">Payment service unavailable (HTTP ${res.status}).</td></tr>`;
+        return;
+      }
+      const data = await res.json();
+      state.paymentInvoices = Array.isArray(data.invoices) ? data.invoices : [];
+      state.paymentKpis = data.kpis || {};
+      state.paymentUploads = Array.isArray(data.uploads) ? data.uploads : [];
+      renderPaymentDashboard();
+    } catch (err) {
+      tbody.innerHTML = `<tr><td colspan="4" class="empty-cell">Failed to load payments: ${esc(err.message)}</td></tr>`;
+    }
+  }
+
+  function renderPaymentDashboard() {
+    const tbody = document.getElementById('payLedgerTableBody');
+    if (!tbody) return;
+    const k = state.paymentKpis || {};
+    const setTxt = (id, val) => {
+      const el = document.getElementById(id);
+      if (el) el.textContent = String(val ?? '-');
+    };
+    setTxt('payKpiTotal', k.total_invoices ?? state.paymentInvoices.length);
+    setTxt('payKpiPaid', k.paid_count ?? 0);
+    setTxt('payKpiPendingAmt', formatInr(k.pending_amount ?? 0));
+    setTxt('payKpiUnpaidCnt', k.unpaid_count ?? 0);
+    setTxt('payKpiWaSent', k.wa_notified_count ?? 0);
+    setTxt('payKpiPtp', k.ptp_count ?? 0);
+    setTxt('payKpiPtpToday', k.ptp_due_today ?? 0);
+    setTxt('payKpiDisputed', k.disputed_count ?? 0);
+    setTxt('payKpiUtr', k.utr_claimed_count ?? 0);
+    setTxt('navPayUnpaidCount', k.unpaid_count ?? 0);
+
+    const states = [...new Set(state.paymentInvoices.map(r => r.state).filter(Boolean))].sort();
+    populateFilterDropdown('payFilterState', states, document.getElementById('payFilterState')?.value || 'ALL', 'All States');
+    populateFilterDropdown('payRepStateFilter', states, document.getElementById('payRepStateFilter')?.value || 'ALL', 'All States');
+
+    const upSel = document.getElementById('payFilterUpload');
+    if (upSel && state.paymentUploads.length) {
+      const prev = upSel.value;
+      upSel.innerHTML = ['<option value="">All Excel Batches</option>'].concat(
+        state.paymentUploads.map(u => `<option value="${esc(u.id)}">${esc(u.filename)} (${u.total_rows || 0})</option>`)
+      ).join('');
+      upSel.value = state.paymentUploads.some(u => String(u.id) === prev) ? prev : '';
+    }
+
+    if (!state.paymentInvoices.length) {
+      tbody.innerHTML = '<tr><td colspan="4" class="empty-cell">No payment invoices match this filter. Upload a Payment Excel sheet to start!</td></tr>';
+      return;
+    }
+
+    tbody.innerHTML = state.paymentInvoices.map(inv => {
+      const isAct = state.activePaymentInvoice && String(state.activePaymentInvoice.id) === String(inv.id) ? 'ticket-row-active' : '';
+      const waCls = inv.wa_paid_notify_status === 'SENT' ? 'badge-yes' : (inv.wa_paid_notify_status === 'FAILED' ? 'badge-no' : 'badge-noreply');
+      const ptpTxt = inv.promise_to_pay_date ? `PTP: ${String(inv.promise_to_pay_date).slice(0, 10)}` : '';
+      const utrTxt = inv.collected_utr ? `UTR: ${inv.collected_utr}` : '';
+      const infoBits = [ptpTxt, utrTxt, inv.care_ticket_number ? `Ticket: ${inv.care_ticket_number}` : ''].filter(Boolean).join(' • ');
+      return `<tr class="${isAct}" data-pay-id="${esc(inv.id)}" style="cursor:pointer;">
+        <td><strong>${esc(inv.enterprise_name || '-')}</strong><div class="muted">${esc(inv.invoice_no || '-')} &bull; ${esc(inv.rmf_code || '')}</div><div class="muted">${esc([inv.city, inv.state].filter(Boolean).join(', ') || 'Location N/A')}</div></td>
+        <td><strong>${formatInr(inv.invoice_amount)}</strong><div class="muted">Pending: ${formatInr(inv.pending_amount)}</div></td>
+        <td><span class="badge ${paymentStatusBadgeClass(inv.current_status)}">${esc(inv.current_status)}</span><div style="margin-top:4px;"><span class="badge ${waCls}">WA: ${esc(inv.wa_paid_notify_status || 'PENDING')}</span></div></td>
+        <td><span class="badge badge-pending">${esc(inv.call_outcome || inv.call_status || 'NONE')}</span><div class="muted">${esc(infoBits || (inv.whatsapp_no ? '+' + inv.whatsapp_no : 'No phone'))}</div></td>
+      </tr>`;
+    }).join('');
+
+    tbody.querySelectorAll('tr[data-pay-id]').forEach(tr => {
+      tr.addEventListener('click', () => {
+        const match = state.paymentInvoices.find(x => String(x.id) === tr.dataset.payId);
+        if (match) selectPaymentInvoice(match);
+      });
+    });
+  }
+
+  function selectPaymentInvoice(inv) {
+    state.activePaymentInvoice = inv;
+    document.getElementById('payDetailEmpty')?.classList.add('hidden');
+    document.getElementById('payDetailPanel')?.classList.remove('hidden');
+
+    const titleEl = document.getElementById('payDetTitle');
+    const metaEl = document.getElementById('payDetMeta');
+    const badgeEl = document.getElementById('payDetStatusBadge');
+    const amtEl = document.getElementById('payDetAmounts');
+    const callSumEl = document.getElementById('payDetCallSummary');
+    const audioEl = document.getElementById('payDetAudioPlayer');
+    const audioStatusEl = document.getElementById('payDetAudioStatus');
+    const durEl = document.getElementById('payDetDurChip');
+    const transEl = document.getElementById('payDetTranscript');
+
+    if (titleEl) titleEl.textContent = `${inv.enterprise_name} — ${inv.invoice_no}`;
+    if (metaEl) metaEl.textContent = `RMF: ${inv.rmf_code || '-'} • +${inv.whatsapp_no || 'N/A'} • ${[inv.city, inv.state].filter(Boolean).join(', ')}`;
+    if (badgeEl) {
+      badgeEl.className = `badge ${paymentStatusBadgeClass(inv.current_status)}`;
+      badgeEl.textContent = inv.current_status || 'UNPAID';
+    }
+    if (amtEl) {
+      amtEl.textContent = `Invoice: ${formatInr(inv.invoice_amount)} | Paid: ${formatInr(inv.paid_amount)} | Pending: ${formatInr(inv.pending_amount)} | Due: ${inv.due_date ? String(inv.due_date).slice(0, 10) : '-'} | WA: ${inv.wa_paid_notify_status || 'PENDING'}`;
+    }
+    if (callSumEl) {
+      callSumEl.textContent = inv.call_ai_summary || inv.vendor_remark || (inv.call_outcome ? `Outcome: ${inv.call_outcome}` : 'No Dograh payment call logged yet.');
+    }
+    if (durEl) {
+      const secs = Number(inv.call_duration_sec || 0);
+      durEl.textContent = `${Math.floor(secs / 60)}:${String(secs % 60).padStart(2, '0')}`;
+    }
+    if (audioEl && audioStatusEl) {
+      if (inv.call_log_id && inv.recording_url) {
+        audioStatusEl.textContent = 'Dograh call audio ready:';
+        audioEl.src = `${state.config.gatewayUrl}/api/system/calling/recording/${encodeURIComponent(inv.call_log_id)}?tenant_slug=${encodeURIComponent(state.config.tenantSlug)}`;
+        audioEl.classList.remove('hidden');
+      } else {
+        audioEl.removeAttribute('src');
+        audioEl.classList.add('hidden');
+        audioStatusEl.textContent = inv.call_log_id ? 'No audio URL yet. Click Sync Dograh.' : 'No voice call placed yet.';
+      }
+    }
+    if (transEl) {
+      if (inv.transcript_text) {
+        transEl.innerHTML = String(inv.transcript_text).split(/\r?\n/).filter(Boolean).map(l => `<div class="timeline-item"><div>${esc(l)}</div></div>`).join('');
+      } else {
+        transEl.innerHTML = `<div class="timeline-item"><div class="muted">${inv.care_ticket_number ? `Linked Care Ticket: ${esc(inv.care_ticket_number)} (${esc(inv.care_ticket_status || 'OPEN')})` : 'Transcript will appear after Dograh call completes or is simulated.'}</div></div>`;
+      }
+    }
+
+    if (document.getElementById('payEditStatus')) document.getElementById('payEditStatus').value = inv.current_status || 'UNPAID';
+    if (document.getElementById('payEditPtpDate')) document.getElementById('payEditPtpDate').value = inv.promise_to_pay_date ? String(inv.promise_to_pay_date).slice(0, 10) : '';
+    if (document.getElementById('payEditUtr')) document.getElementById('payEditUtr').value = inv.collected_utr || '';
+    if (document.getElementById('payEditPaidAmt')) document.getElementById('payEditPaidAmt').value = String(inv.paid_amount ?? 0);
+    if (document.getElementById('payEditPendingAmt')) document.getElementById('payEditPendingAmt').value = String(inv.pending_amount ?? 0);
+    if (document.getElementById('payEditRemark')) document.getElementById('payEditRemark').value = inv.vendor_remark || '';
+    renderPaymentDashboard();
+  }
+
+  ['payFilterStatus', 'payFilterCallStatus', 'payFilterPtp', 'payFilterState', 'payFilterUpload'].forEach(id => {
+    document.getElementById(id)?.addEventListener('change', loadPaymentInvoices);
+  });
+  document.getElementById('paySearchInput')?.addEventListener('input', loadPaymentInvoices);
+  document.getElementById('payRefreshBtn')?.addEventListener('click', loadPaymentInvoices);
+
+  async function notifyPaidInvoices(invoiceIds = [], onlyUnsent = true) {
+    try {
+      const res = await fetch(`${state.config.gatewayUrl}/api/system/payments/notify-paid`, {
+        method: 'POST',
+        credentials: 'same-origin',
+        headers: gatewayHeaders(true),
+        body: JSON.stringify({ tenant_slug: state.config.tenantSlug, invoice_ids: invoiceIds, only_unsent: onlyUnsent, limit: 250 })
+      });
+      const d = await res.json();
+      if (!res.ok) {
+        showToast(d.detail || d.error || `WhatsApp notify failed (HTTP ${res.status})`, 'err');
+        return;
+      }
+      showToast(`Paid WhatsApp confirmations: ${d.sentCount ?? 0} sent, ${d.failedCount ?? 0} failed.`, d.sentCount > 0 ? 'ok' : 'info');
+      await loadPaymentInvoices();
+    } catch (err) {
+      showToast(`Paid WhatsApp notify error: ${err.message}`, 'err');
+    }
+  }
+
+  async function enqueuePaymentCalls(payload = {}) {
+    try {
+      const res = await fetch(`${state.config.gatewayUrl}/api/system/payments/enqueue-calls`, {
+        method: 'POST',
+        credentials: 'same-origin',
+        headers: gatewayHeaders(true),
+        body: JSON.stringify({ tenant_slug: state.config.tenantSlug, ...payload })
+      });
+      const d = await res.json();
+      if (!res.ok) {
+        showToast(d.detail || d.error || `Payment calling failed (HTTP ${res.status})`, 'err');
+        return null;
+      }
+      showToast(`Unpaid Dograh calls: ${d.initiatedCount ?? 0} initiated, ${d.failedCount ?? 0} failed.`, d.initiatedCount > 0 ? 'ok' : 'info');
+      await loadPaymentInvoices();
+      return d;
+    } catch (err) {
+      showToast(`Payment call enqueue error: ${err.message}`, 'err');
+      return null;
+    }
+  }
+
+  document.getElementById('payNotifyPaidBatchBtn')?.addEventListener('click', () => notifyPaidInvoices([], true));
+  document.getElementById('payCallUnpaidBatchBtn')?.addEventListener('click', () => enqueuePaymentCalls({
+    state_filter: document.getElementById('payFilterState')?.value || 'ALL',
+    limit: 50
+  }));
+
+  document.getElementById('paySingleWaBtn')?.addEventListener('click', async () => {
+    const inv = state.activePaymentInvoice;
+    if (!inv) return;
+    await notifyPaidInvoices([inv.id], false);
+  });
+
+  document.getElementById('paySingleCallBtn')?.addEventListener('click', async () => {
+    const inv = state.activePaymentInvoice;
+    if (!inv) return;
+    await enqueuePaymentCalls({ invoice_ids: [inv.id], limit: 1 });
+  });
+
+  document.getElementById('paySingleSimBtn')?.addEventListener('click', async () => {
+    const inv = state.activePaymentInvoice;
+    if (!inv) return;
+    const simOutcome = document.getElementById('paySingleSimOutcome')?.value || 'WILL_PAY_PTP';
+    if (inv.call_log_id && inv.call_status !== 'COMPLETED') {
+      const qs = new URLSearchParams({ tenant_slug: state.config.tenantSlug, simulate_outcome: simOutcome });
+      const res = await fetch(`${state.config.gatewayUrl}/api/system/calling/runs/${encodeURIComponent(inv.call_log_id)}/sync?${qs.toString()}`, {
+        method: 'POST',
+        credentials: 'same-origin',
+        headers: gatewayHeaders(false)
+      });
+      if (res.ok) {
+        showToast(`Simulated payment call outcome: ${simOutcome}`, 'ok');
+        await loadPaymentInvoices();
+        const refreshed = state.paymentInvoices.find(x => String(x.id) === String(inv.id));
+        if (refreshed) selectPaymentInvoice(refreshed);
+        return;
+      }
+    }
+    const out = await enqueuePaymentCalls({ invoice_ids: [inv.id], limit: 1, simulate_outcome: simOutcome });
+    if (out) {
+      const refreshed = state.paymentInvoices.find(x => String(x.id) === String(inv.id));
+      if (refreshed) selectPaymentInvoice(refreshed);
+    }
+  });
+
+  document.getElementById('paySingleSyncBtn')?.addEventListener('click', async () => {
+    const inv = state.activePaymentInvoice;
+    if (!inv || !inv.call_log_id) {
+      showToast('No Dograh call logged for this invoice yet.', 'info');
+      return;
+    }
+    const res = await fetch(
+      `${state.config.gatewayUrl}/api/system/calling/runs/${encodeURIComponent(inv.call_log_id)}/sync?tenant_slug=${encodeURIComponent(state.config.tenantSlug)}`,
+      { method: 'POST', credentials: 'same-origin', headers: gatewayHeaders(false) }
+    );
+    const d = await res.json();
+    if (res.ok) {
+      showToast(`Synced Dograh call: ${d.callLog?.call_disposition || d.callLog?.call_status || 'Updated'}`, 'ok');
+      await loadPaymentInvoices();
+      const refreshed = state.paymentInvoices.find(x => String(x.id) === String(inv.id));
+      if (refreshed) selectPaymentInvoice(refreshed);
+    } else {
+      showToast(d.detail || d.error || `Sync failed (HTTP ${res.status})`, 'err');
+    }
+  });
+
+  document.getElementById('paySaveInvoiceBtn')?.addEventListener('click', async () => {
+    const inv = state.activePaymentInvoice;
+    if (!inv) return;
+    try {
+      const res = await fetch(`${state.config.gatewayUrl}/api/system/payments/invoices/${encodeURIComponent(inv.id)}`, {
+        method: 'PATCH',
+        credentials: 'same-origin',
+        headers: gatewayHeaders(true),
+        body: JSON.stringify({
+          tenant_slug: state.config.tenantSlug,
+          current_status: document.getElementById('payEditStatus')?.value || undefined,
+          promise_to_pay_date: document.getElementById('payEditPtpDate')?.value || undefined,
+          collected_utr: document.getElementById('payEditUtr')?.value.trim() || undefined,
+          paid_amount: document.getElementById('payEditPaidAmt')?.value !== '' ? Number(document.getElementById('payEditPaidAmt').value) : undefined,
+          pending_amount: document.getElementById('payEditPendingAmt')?.value !== '' ? Number(document.getElementById('payEditPendingAmt').value) : undefined,
+          vendor_remark: document.getElementById('payEditRemark')?.value.trim() || undefined
+        })
+      });
+      if (res.ok) {
+        showToast(`Saved invoice ${inv.invoice_no} updates!`, 'ok');
+        await loadPaymentInvoices();
+        const refreshed = state.paymentInvoices.find(x => String(x.id) === String(inv.id));
+        if (refreshed) selectPaymentInvoice(refreshed);
+      } else {
+        showToast(`Update failed (HTTP ${res.status})`, 'err');
+      }
+    } catch (err) {
+      showToast(`Invoice save error: ${err.message}`, 'err');
+    }
+  });
+
+  // Payment Excel Upload (CB-07)
+  const payDropzone = document.getElementById('payDropzone');
+  const payFileInput = document.getElementById('payExcelFileInput');
+  function setPaySelectedFile(f) {
+    state.paySelectedFile = f;
+    const dt = document.getElementById('payDropzoneTitle');
+    const dh = document.getElementById('payDropzoneHint');
+    if (dt) dt.textContent = f ? f.name : 'Drop Payment Excel / CSV here or click to browse';
+    if (dh) dh.textContent = f ? `${(f.size / 1024).toFixed(1)} KB ready` : 'Supports .xlsx or .csv';
+  }
+  payFileInput?.addEventListener('change', () => setPaySelectedFile(payFileInput.files[0] || null));
+  payDropzone?.addEventListener('dragover', e => { e.preventDefault(); payDropzone.classList.add('dragover'); });
+  payDropzone?.addEventListener('dragleave', () => payDropzone.classList.remove('dragover'));
+  payDropzone?.addEventListener('drop', e => {
+    e.preventDefault();
+    payDropzone.classList.remove('dragover');
+    if (e.dataTransfer.files?.[0]) setPaySelectedFile(e.dataTransfer.files[0]);
+  });
+
+  document.getElementById('payUploadSubmitBtn')?.addEventListener('click', async () => {
+    if (!state.paySelectedFile) {
+      showToast('Choose a Payment Excel or CSV file first.', 'err');
+      return;
+    }
+    const fd = new FormData();
+    fd.append('tenant_slug', state.config.tenantSlug);
+    fd.append('auto_notify_paid', document.getElementById('payAutoWaPaid')?.checked ? 'true' : 'false');
+    fd.append('auto_call_unpaid', document.getElementById('payAutoCallUnpaid')?.checked ? 'true' : 'false');
+    if (document.getElementById('payForceTemplate')?.checked) fd.append('force_template', 'true');
+    fd.append('file', state.paySelectedFile);
+
+    const btn = document.getElementById('payUploadSubmitBtn');
+    btn.disabled = true;
+    btn.textContent = 'Processing Payment Sheet...';
+    const box = document.getElementById('payUploadSummaryBox');
+    const rawOut = document.getElementById('payUploadRawOut');
+
+    try {
+      const targetUrl = state.config.mode === 'gateway_proxy'
+        ? `${state.config.gatewayUrl}/api/system/payments/upload`
+        : `${state.config.n8nUrl}/webhook/cb-payment-upload`;
+      const res = await fetch(targetUrl, {
+        method: 'POST',
+        credentials: 'same-origin',
+        headers: state.config.mode === 'gateway_proxy' ? gatewayHeaders(false) : {},
+        body: fd
+      });
+      const text = await res.text();
+      let d = null;
+      try { d = text ? JSON.parse(text) : null; } catch {}
+      if (rawOut) { rawOut.classList.remove('hidden'); rawOut.textContent = JSON.stringify(d || text, null, 2); }
+      if (res.ok && d?.ok) {
+        if (box) {
+          box.innerHTML = `<div style="color:#4ade80;font-weight:700;margin-bottom:6px;">Payment Sheet Committed!</div>
+            <div>Stored: <strong>${d.storedInvoices}</strong> | Paid: <strong>${d.paidRows}</strong> (WA Sent: <strong>${d.waPaidSent}</strong>) | Unpaid: <strong>${d.unpaidRows}</strong> (Calls Initiated: <strong>${d.unpaidCallsInitiated}</strong>)</div>`;
+        }
+        showToast(`Processed ${d.storedInvoices} payment invoices!`, 'ok');
+        await loadPaymentInvoices();
+      } else {
+        if (box) box.innerHTML = `<div style="color:#f87171;font-weight:700;">Upload Failed (HTTP ${res.status})</div>`;
+        showToast(d?.error || `Payment upload failed (HTTP ${res.status})`, 'err');
+      }
+    } catch (err) {
+      showToast(`Upload error: ${err.message}`, 'err');
+    } finally {
+      btn.disabled = false;
+      btn.textContent = 'Upload & Process Payment Sheet';
+    }
+  });
+
+  document.getElementById('payDownloadSampleCsvBtn')?.addEventListener('click', () => {
+    const csv = [
+      'Invoice No,Vendor Name,RMF Code,WhatsApp No,State,City,Invoice Amount,Paid Amount,Pending Amount,Payment Status,Due Date,UTR No,Remark',
+      'INV-2026-101,Shree Ganesh Enterprises (RMF101),RMF101,919820000001,Maharashtra,Pune,45000,45000,0,PAID,2026-12-10,UTR99110022,Cleared via NEFT',
+      'INV-2026-102,Patel Agro Traders (RMF102),RMF102,919825000002,Gujarat,Ahmedabad,62000,0,62000,UNPAID,2026-12-05,,Pending settlement',
+      'INV-2026-103,Deccan Spices Hub (RMF103),RMF103,919880000003,Karnataka,Bengaluru,38000,10000,28000,PARTIAL,2026-12-08,,Part payment received'
+    ].join('\r\n');
+    triggerBlobDownload(new Blob(['\uFEFF' + csv], { type: 'text/csv;charset=utf-8;' }), 'sample-payment-upload.csv');
+  });
+
+  // Payment Reports & 5-Sheet MIS Export (CB-08)
+  async function loadPaymentReportSummary() {
+    if (!document.getElementById('payRepStateBody')) return;
+    try {
+      const qs = new URLSearchParams({
+        tenant_slug: state.config.tenantSlug,
+        days: document.getElementById('payRepDaysBack')?.value || '30',
+        state: document.getElementById('payRepStateFilter')?.value || 'ALL'
+      });
+      const res = await fetch(`${state.config.gatewayUrl}/api/system/payments/report-summary?${qs.toString()}`, {
+        credentials: 'same-origin',
+        headers: gatewayHeaders(false)
+      });
+      if (!res.ok) return;
+      const d = await res.json();
+      state.paymentReportData = d;
+      const s = d.summary || {};
+      const setTxt = (id, v) => { const el = document.getElementById(id); if (el) el.textContent = String(v ?? '-'); };
+      setTxt('payRepCollectedAmt', formatInr(s.collected_amount || 0));
+      setTxt('payRepOutstandingAmt', formatInr(s.outstanding_amount || 0));
+      setTxt('payRepWaSent', s.wa_sent_count ?? 0);
+      setTxt('payRepPtpDue', `${s.ptp_due_today ?? 0} / ${s.ptp_overdue ?? 0}`);
+      setTxt('payRepUtrClaims', s.already_paid_claimed_count ?? 0);
+      setTxt('payRepDisputes', s.disputed_count ?? 0);
+
+      const stBody = document.getElementById('payRepStateBody');
+      const byState = Array.isArray(d.byState) ? d.byState : [];
+      stBody.innerHTML = byState.length
+        ? byState.map(r => `<tr><td><strong>${esc(r.state)}</strong></td><td>${r.total_invoices}</td><td>${r.paid_count}</td><td>${r.unpaid_count}</td><td>${r.ptp_count} / ${r.disputed_count}</td><td>${formatInr(r.pending_amount)}</td></tr>`).join('')
+        : '<tr><td colspan="6" class="empty-cell">No state data yet.</td></tr>';
+
+      const ptpBody = document.getElementById('payRepPtpBody');
+      const ptpRows = Array.isArray(d.ptpCalendar) ? d.ptpCalendar : [];
+      ptpBody.innerHTML = ptpRows.length
+        ? ptpRows.map(r => `<tr><td><strong>${esc(String(r.promise_to_pay_date || '').slice(0, 10))}</strong></td><td>${esc(r.enterprise_name)}<div class="muted">${esc(r.invoice_no)}</div></td><td>${esc([r.city, r.state].filter(Boolean).join(', '))}</td><td>${formatInr(r.pending_amount)}</td><td>${esc(r.collected_utr || r.call_outcome || r.current_status)}</td></tr>`).join('')
+        : '<tr><td colspan="5" class="empty-cell">No Promise-to-Pay commitments scheduled.</td></tr>';
+    } catch {
+      // Ignore standalone error
+    }
+  }
+
+  function exportPaymentMisXlsx() {
+    if (!window.CBXlsxExport) {
+      showToast('Excel builder not loaded.', 'err');
+      return;
+    }
+    const invoices = state.paymentInvoices || [];
+    const rep = state.paymentReportData || {};
+    const s = rep.summary || state.paymentKpis || {};
+    const summaryRows = [
+      ['Total Invoices', Number(s.total_invoices ?? invoices.length), 'Paid Cleared', Number(s.paid_count ?? 0)],
+      ['Collected Amount (INR)', Number(s.collected_amount ?? s.paid_amount ?? 0), 'Outstanding Amount (INR)', Number(s.outstanding_amount ?? s.pending_amount ?? 0)],
+      ['WhatsApp Paid Notified', Number(s.wa_sent_count ?? s.wa_notified_count ?? 0), 'Open Unpaid', Number(s.unpaid_open_count ?? s.unpaid_count ?? 0)],
+      ['PTP Promised', Number(s.ptp_promised_count ?? s.ptp_count ?? 0), 'Already Paid (UTR Claim)', Number(s.already_paid_claimed_count ?? s.utr_claimed_count ?? 0)],
+      ['Billing Disputes', Number(s.disputed_count ?? 0), 'PTP Due Today', Number(s.ptp_due_today ?? 0)]
+    ];
+    const paidRows = invoices.filter(i => i.current_status === 'PAID').map(i => [
+      i.invoice_no, i.rmf_code, i.enterprise_name, i.whatsapp_no || '', i.state || '', i.city || '',
+      Number(i.invoice_amount || 0), Number(i.paid_amount || 0), i.wa_paid_notify_status || '', i.collected_utr || '', i.vendor_remark || ''
+    ]);
+    const unpaidRows = invoices.filter(i => i.current_status !== 'PAID').map(i => [
+      i.invoice_no, i.rmf_code, i.enterprise_name, i.whatsapp_no || '', i.state || '', i.city || '',
+      i.current_status || '', Number(i.pending_amount || 0), i.call_status || '', i.call_outcome || '',
+      i.promise_to_pay_date ? String(i.promise_to_pay_date).slice(0, 10) : '', i.collected_utr || '', i.call_ai_summary || i.vendor_remark || '', i.recording_url || ''
+    ]);
+    const ptpRows = invoices.filter(i => i.promise_to_pay_date || i.current_status === 'PTP_PROMISED').map(i => [
+      i.promise_to_pay_date ? String(i.promise_to_pay_date).slice(0, 10) : '', i.invoice_no, i.enterprise_name,
+      i.whatsapp_no || '', i.state || '', Number(i.pending_amount || 0), i.call_outcome || i.current_status || '', i.collected_utr || ''
+    ]);
+    const disputeRows = invoices.filter(i => i.current_status === 'DISPUTED' || i.current_status === 'ALREADY_PAID_CLAIMED').map(i => [
+      i.invoice_no, i.rmf_code, i.enterprise_name, i.whatsapp_no || '', i.state || '',
+      i.current_status || '', Number(i.pending_amount || 0), i.collected_utr || '', i.care_ticket_number || '', i.vendor_remark || ''
+    ]);
+
+    const sheets = [
+      { name: 'Payment Executive Summary', headers: ['Metric A', 'Value A', 'Metric B', 'Value B'], rows: summaryRows },
+      { name: 'Paid & WA Notified', headers: ['Invoice No', 'RMF Code', 'Vendor', 'WhatsApp', 'State', 'City', 'Invoice Amt', 'Paid Amt', 'WA Status', 'UTR No', 'Remark'], rows: paidRows },
+      { name: 'Unpaid Calls & Info', headers: ['Invoice No', 'RMF Code', 'Vendor', 'WhatsApp', 'State', 'City', 'Status', 'Pending Amt', 'Call Status', 'Call Outcome', 'PTP Date', 'Collected UTR', 'Call Summary', 'Recording URL'], rows: unpaidRows },
+      { name: 'PTP Calendar', headers: ['PTP Date', 'Invoice No', 'Vendor', 'WhatsApp', 'State', 'Pending Amt', 'Outcome', 'UTR No'], rows: ptpRows },
+      { name: 'Accounts Disputes', headers: ['Invoice No', 'RMF Code', 'Vendor', 'WhatsApp', 'State', 'Status', 'Pending Amt', 'Claimed UTR', 'Care Ticket', 'Remark'], rows: disputeRows }
+    ];
+    const blob = window.CBXlsxExport.buildXlsxBlob(sheets);
+    triggerBlobDownload(blob, `cb-payment-mis-${new Date().toISOString().slice(0, 10)}.xlsx`);
+    showToast(`Downloaded 5-sheet Payment MIS (.xlsx): ${invoices.length} invoices.`, 'ok');
+  }
+
+  document.getElementById('payRepRefreshBtn')?.addEventListener('click', loadPaymentReportSummary);
+  document.getElementById('payRepDaysBack')?.addEventListener('change', loadPaymentReportSummary);
+  document.getElementById('payRepStateFilter')?.addEventListener('change', loadPaymentReportSummary);
+  document.getElementById('payRepExportXlsxBtn')?.addEventListener('click', exportPaymentMisXlsx);
+  document.getElementById('payRepExportCsvBtn')?.addEventListener('click', () => {
+    const rows = state.paymentInvoices || [];
+    if (!rows.length) { showToast('No invoices to export.', 'err'); return; }
+    const cols = ['invoice_no', 'rmf_code', 'enterprise_name', 'whatsapp_no', 'state', 'city', 'invoice_amount', 'paid_amount', 'pending_amount', 'current_status', 'wa_paid_notify_status', 'call_status', 'call_outcome', 'promise_to_pay_date', 'collected_utr', 'vendor_remark'];
+    const lines = [cols.join(',')].concat(rows.map(r => cols.map(c => csvEscape(r[c])).join(',')));
+    triggerBlobDownload(new Blob(['\uFEFF' + lines.join('\r\n')], { type: 'text/csv;charset=utf-8;' }), `cb-payments-${new Date().toISOString().slice(0, 10)}.csv`);
+  });
+  document.getElementById('payRepRunSweepBtn')?.addEventListener('click', async () => {
+    const res = await fetch(`${state.config.gatewayUrl}/api/system/payments/dispatch`, {
+      method: 'POST',
+      credentials: 'same-origin',
+      headers: gatewayHeaders(true),
+      body: JSON.stringify({
+        tenant_slug: state.config.tenantSlug,
+        state_filter: document.getElementById('payRepStateFilter')?.value || 'ALL',
+        days: Number(document.getElementById('payRepDaysBack')?.value || 30)
+      })
+    });
+    const d = await res.json();
+    if (res.ok) {
+      showToast(`CB-08 sweep complete: WA sent=${d.waPaidSent ?? 0}, Calls=${d.callsInitiated ?? 0}`, 'ok');
+      await loadPaymentInvoices();
+      await loadPaymentReportSummary();
+    } else {
+      showToast(d.error || `CB-08 sweep failed (HTTP ${res.status})`, 'err');
+    }
+  });
+
   // Initial load
   const utInit = document.getElementById('uploadTenantInput');
   const rtInit = document.getElementById('repTenantSlug');
@@ -3247,6 +3825,9 @@
   loadCallingConfig();
   loadCallingLogs();
   loadFaqs();
+  loadPaymentConfig();
+  loadPaymentInvoices();
+  loadPaymentReportSummary();
   fetchIndustryReportAnalytics();
   refreshLiveDashboard();
 })();

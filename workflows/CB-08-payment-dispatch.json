@@ -1,0 +1,154 @@
+{
+  "name": "CB-08: Payment Follow-up Sweep & Daily Collection Report",
+  "nodes": [
+    {
+      "parameters": {
+        "rule": {
+          "interval": [
+            { "field": "cronExpression", "expression": "0 11,17 * * *" }
+          ]
+        }
+      },
+      "id": "cb08-sched",
+      "name": "Schedule: Payment Collection Sweep (11:00 & 17:00 IST)",
+      "type": "n8n-nodes-base.scheduleTrigger",
+      "typeVersion": 1.2,
+      "position": [-900, 120]
+    },
+    {
+      "parameters": {
+        "httpMethod": "POST",
+        "path": "cb-payment-dispatch",
+        "responseMode": "responseNode",
+        "options": {}
+      },
+      "id": "cb08-wh",
+      "name": "Webhook: Payment Dispatch & Report",
+      "type": "n8n-nodes-base.webhook",
+      "typeVersion": 2.1,
+      "position": [-900, 320],
+      "webhookId": "cb08-payment-dispatch-hook"
+    },
+    {
+      "parameters": {
+        "jsCode": "const body = $json.body || {};\nconst headers = $json.headers || null;\nreturn [{\n  json: {\n    is_webhook: Boolean(headers),\n    tenant_slug: String(body.tenant_slug || 'default-client').trim() || 'default-client',\n    action: String(body.action || 'ALL').trim().toUpperCase(),\n    state_filter: String(body.state_filter || 'ALL').trim() || 'ALL',\n    days: Math.min(Math.max(Number(body.days) || 30, 1), 365),\n    limit: Math.min(Math.max(Number(body.limit) || 50, 1), 200),\n    respect_auto_flag: headers ? Boolean(body.respect_auto_flag === true) : true,\n    respect_calling_hours: headers ? Boolean(body.respect_calling_hours === true) : true\n  }\n}];"
+      },
+      "id": "cb08-code-norm",
+      "name": "Code: Normalize Payment Sweep Request",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [-640, 220]
+    },
+    {
+      "parameters": {
+        "method": "POST",
+        "url": "http://care-engine:8000/api/payments/notify-paid",
+        "sendHeaders": true,
+        "headerParameters": {
+          "parameters": [
+            { "name": "X-Internal-Token", "value": "={{ $env.INTERNAL_SERVICE_SECRET || '' }}" }
+          ]
+        },
+        "sendBody": true,
+        "specifyBody": "json",
+        "jsonBody": "={{ JSON.stringify({ tenant_slug: $json.tenant_slug, only_unsent: true, limit: $json.limit }) }}",
+        "options": { "timeout": 15000 }
+      },
+      "id": "cb08-http-notify",
+      "name": "HTTP: Retry Unsent Paid WhatsApp Confirmations",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [-380, 220],
+      "onError": "continueRegularOutput"
+    },
+    {
+      "parameters": {
+        "method": "POST",
+        "url": "http://care-engine:8000/api/payments/enqueue-calls",
+        "sendHeaders": true,
+        "headerParameters": {
+          "parameters": [
+            { "name": "X-Internal-Token", "value": "={{ $env.INTERNAL_SERVICE_SECRET || '' }}" }
+          ]
+        },
+        "sendBody": true,
+        "specifyBody": "json",
+        "jsonBody": "={{ JSON.stringify({ tenant_slug: $('Code: Normalize Payment Sweep Request').first().json.tenant_slug, state_filter: $('Code: Normalize Payment Sweep Request').first().json.state_filter, limit: $('Code: Normalize Payment Sweep Request').first().json.limit, respect_auto_flag: $('Code: Normalize Payment Sweep Request').first().json.respect_auto_flag, respect_calling_hours: $('Code: Normalize Payment Sweep Request').first().json.respect_calling_hours }) }}",
+        "options": { "timeout": 20000 }
+      },
+      "id": "cb08-http-calls",
+      "name": "HTTP: Sweep Unpaid Invoices via Dograh",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [-120, 220],
+      "onError": "continueRegularOutput"
+    },
+    {
+      "parameters": {
+        "method": "GET",
+        "url": "={{ 'http://care-engine:8000/api/payments/report-summary?tenant_slug=' + encodeURIComponent($('Code: Normalize Payment Sweep Request').first().json.tenant_slug) + '&state=' + encodeURIComponent($('Code: Normalize Payment Sweep Request').first().json.state_filter) + '&days=' + $('Code: Normalize Payment Sweep Request').first().json.days }}",
+        "sendHeaders": true,
+        "headerParameters": {
+          "parameters": [
+            { "name": "X-Internal-Token", "value": "={{ $env.INTERNAL_SERVICE_SECRET || '' }}" }
+          ]
+        },
+        "options": { "timeout": 10000 }
+      },
+      "id": "cb08-http-report",
+      "name": "HTTP: Load Payment Report Summary",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [140, 220],
+      "onError": "continueRegularOutput"
+    },
+    {
+      "parameters": {
+        "jsCode": "const req = $('Code: Normalize Payment Sweep Request').first().json;\nconst wa = $('HTTP: Retry Unsent Paid WhatsApp Confirmations').first()?.json || {};\nconst calls = $('HTTP: Sweep Unpaid Invoices via Dograh').first()?.json || {};\nconst rep = $('HTTP: Load Payment Report Summary').first()?.json || {};\nreturn [{\n  json: {\n    ok: true,\n    tenantSlug: req.tenant_slug,\n    state: req.state_filter,\n    waPaidSent: Number(wa.sentCount || 0),\n    waPaidFailed: Number(wa.failedCount || 0),\n    callsQueued: Number(calls.queuedCount || 0),\n    callsInitiated: Number(calls.initiatedCount || 0),\n    callsSkippedReason: calls.skipped ? calls.reason : null,\n    summary: rep.summary || {},\n    ptpDueCount: Array.isArray(rep.ptpCalendar) ? rep.ptpCalendar.length : 0\n  }\n}];"
+      },
+      "id": "cb08-code-out",
+      "name": "Code: Format Payment Sweep Report",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [400, 220]
+    },
+    {
+      "parameters": {
+        "respondWith": "json",
+        "responseBody": "={{ $json }}",
+        "options": { "responseCode": 200 }
+      },
+      "id": "cb08-resp-200",
+      "name": "Respond 200 Payment Dispatch Complete",
+      "type": "n8n-nodes-base.respondToWebhook",
+      "typeVersion": 1.1,
+      "position": [640, 220]
+    }
+  ],
+  "pinData": {},
+  "connections": {
+    "Schedule: Payment Collection Sweep (11:00 & 17:00 IST)": {
+      "main": [[{ "node": "Code: Normalize Payment Sweep Request", "type": "main", "index": 0 }]]
+    },
+    "Webhook: Payment Dispatch & Report": {
+      "main": [[{ "node": "Code: Normalize Payment Sweep Request", "type": "main", "index": 0 }]]
+    },
+    "Code: Normalize Payment Sweep Request": {
+      "main": [[{ "node": "HTTP: Retry Unsent Paid WhatsApp Confirmations", "type": "main", "index": 0 }]]
+    },
+    "HTTP: Retry Unsent Paid WhatsApp Confirmations": {
+      "main": [[{ "node": "HTTP: Sweep Unpaid Invoices via Dograh", "type": "main", "index": 0 }]]
+    },
+    "HTTP: Sweep Unpaid Invoices via Dograh": {
+      "main": [[{ "node": "HTTP: Load Payment Report Summary", "type": "main", "index": 0 }]]
+    },
+    "HTTP: Load Payment Report Summary": {
+      "main": [[{ "node": "Code: Format Payment Sweep Report", "type": "main", "index": 0 }]]
+    },
+    "Code: Format Payment Sweep Report": {
+      "main": [[{ "node": "Respond 200 Payment Dispatch Complete", "type": "main", "index": 0 }]]
+    }
+  },
+  "active": true,
+  "settings": { "executionOrder": "v1", "timezone": "Asia/Kolkata" }
+}

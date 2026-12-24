@@ -21,6 +21,13 @@ import { logger } from './logger.ts';
 
 const MAX_UPLOAD_BYTES = 25 * 1024 * 1024;
 const PROXY_TIMEOUT_MS = 180000;
+type HealthProbeResult = [
+  Awaited<ReturnType<typeof checkN8nHealthz>>,
+  boolean,
+  Awaited<ReturnType<typeof checkCareHealth>>,
+  ...WebhookCheckResult[],
+];
+const inflightHealthProbes = new Map<string, Promise<HealthProbeResult>>();
 
 async function readJsonBody(req: http.IncomingMessage): Promise<Record<string, unknown>> {
   const buf = await readRawBodyBuffer(req, 5 * 1024 * 1024);
@@ -300,16 +307,27 @@ export async function handleSystemRoutes(
           ? Boolean(config.WA_PHONE_NUMBER_ID && config.WA_ACCESS_TOKEN)
           : sender.isConnected;
 
-    const [healthz, dbConnected, careHealth, ...webhooks] = await Promise.all([
-      checkN8nHealthz(n8nBase),
-      db ? db.ping() : Promise.resolve(false),
-      checkCareHealth(config.CARE_ENGINE_URL),
-      checkWebhookRegistered(n8nBase, 'CB-01', '/webhook/cb-dispatch-upload'),
-      checkWebhookRegistered(n8nBase, 'CB-02', '/webhook/cb-trigger-followup'),
-      checkWebhookRegistered(n8nBase, 'CB-03', getCb03WebhookPath(config)),
-      checkWebhookRegistered(n8nBase, 'CB-04', '/webhook/cb-daily-report'),
-      checkWebhookRegistered(n8nBase, 'CB-05', '/webhook/cb-client-settings'),
-    ]);
+    const cb03Path = getCb03WebhookPath(config);
+    const probeKey = `${n8nBase}|${config.CARE_ENGINE_URL || ''}|${cb03Path}`;
+    let probePromise = inflightHealthProbes.get(probeKey);
+    if (!probePromise) {
+      probePromise = Promise.all([
+        checkN8nHealthz(n8nBase),
+        db ? db.ping() : Promise.resolve(false),
+        checkCareHealth(config.CARE_ENGINE_URL),
+        checkWebhookRegistered(n8nBase, 'CB-01', '/webhook/cb-dispatch-upload'),
+        checkWebhookRegistered(n8nBase, 'CB-02', '/webhook/cb-trigger-followup'),
+        checkWebhookRegistered(n8nBase, 'CB-03', cb03Path),
+        checkWebhookRegistered(n8nBase, 'CB-04', '/webhook/cb-daily-report'),
+        checkWebhookRegistered(n8nBase, 'CB-05', '/webhook/cb-client-settings'),
+        checkWebhookRegistered(n8nBase, 'CB-07', '/webhook/cb-payment-upload'),
+        checkWebhookRegistered(n8nBase, 'CB-08', '/webhook/cb-payment-dispatch'),
+      ]).finally(() => {
+        inflightHealthProbes.delete(probeKey);
+      }) as Promise<HealthProbeResult>;
+      inflightHealthProbes.set(probeKey, probePromise);
+    }
+    const [healthz, dbConnected, careHealth, ...webhooks] = await probePromise;
 
     sendJson(res, 200, {
       ok: true,
@@ -453,7 +471,15 @@ export async function handleSystemRoutes(
         const fullName = String(body.full_name || username).trim() || username;
         const password = String(body.password || '');
         const roleRaw = String(body.role || 'CALLBACK_OPERATOR').trim().toUpperCase();
-        const allowedRoles = ['SUPER_ADMIN', 'CALLBACK_MANAGER', 'CALLBACK_OPERATOR', 'CARE_MANAGER', 'CARE_AGENT'];
+        const allowedRoles = [
+          'SUPER_ADMIN',
+          'CALLBACK_MANAGER',
+          'CALLBACK_OPERATOR',
+          'CARE_MANAGER',
+          'CARE_AGENT',
+          'ACCOUNTS_MANAGER',
+          'ACCOUNTS_EXEC',
+        ];
         const assignedDeptRaw = String(body.assigned_department || 'ALL').trim().toUpperCase() || 'ALL';
         const allowedDepts = ['ALL', 'LOGISTICS', 'WAREHOUSE', 'ACCOUNTS', 'SUPPORT'];
         const assignedDept = allowedDepts.includes(assignedDeptRaw) ? assignedDeptRaw : 'ALL';
@@ -485,7 +511,14 @@ export async function handleSystemRoutes(
           username,
           full_name: fullName,
           ...(password ? { password_hash: hashPassword(password) } : {}),
-          role: roleRaw as 'SUPER_ADMIN' | 'CALLBACK_MANAGER' | 'CALLBACK_OPERATOR' | 'CARE_MANAGER' | 'CARE_AGENT',
+          role: roleRaw as
+            | 'SUPER_ADMIN'
+            | 'CALLBACK_MANAGER'
+            | 'CALLBACK_OPERATOR'
+            | 'CARE_MANAGER'
+            | 'CARE_AGENT'
+            | 'ACCOUNTS_MANAGER'
+            | 'ACCOUNTS_EXEC',
           allowed_states: allowedStates,
           assigned_department: assignedDept,
           is_active: body.is_active !== false,
@@ -907,6 +940,50 @@ export async function handleSystemRoutes(
       return true;
     }
     await proxyToCareEngine(req, res, config, 'GET', `/api/analytics/zero-orders${url.search}`, userSession);
+    return true;
+  }
+
+  // Module 3: Payment Collection & Accounts Department Routes
+  if (url.pathname.startsWith('/api/system/payments/') || url.pathname === '/api/system/payments') {
+    if (userSession && !isRoleAllowed(userSession, ['SUPER_ADMIN', 'ACCOUNTS_MANAGER', 'ACCOUNTS_EXEC'])) {
+      sendJson(res, 403, { ok: false, error: 'Forbidden: Accounts / Payment portal access required.' });
+      return true;
+    }
+    if (method === 'POST' && url.pathname === '/api/system/payments/upload') {
+      await proxyToN8n(req, res, config, 'POST', '/webhook/cb-payment-upload', true);
+      return true;
+    }
+    if (method === 'POST' && url.pathname === '/api/system/payments/dispatch') {
+      await proxyToN8n(req, res, config, 'POST', '/webhook/cb-payment-dispatch', false);
+      return true;
+    }
+    if (
+      url.pathname === '/api/system/payments/config' &&
+      method !== 'GET' &&
+      userSession &&
+      !isRoleAllowed(userSession, ['SUPER_ADMIN', 'ACCOUNTS_MANAGER'])
+    ) {
+      sendJson(res, 403, { ok: false, error: 'Forbidden: Accounts Manager or Super Admin required.' });
+      return true;
+    }
+    if (url.pathname === '/api/system/payments/enqueue-calls' && method === 'POST') {
+      const body = await readJsonBody(req);
+      if (userSession && userSession.allowedStates.length > 0) {
+        body.state_filter = enforceStateFilter(String(body.state_filter || 'ALL'), userSession);
+      }
+      await proxyToCareEngine(
+        req,
+        res,
+        config,
+        'POST',
+        `/api/payments/enqueue-calls${url.search}`,
+        userSession,
+        Buffer.from(JSON.stringify(body), 'utf8')
+      );
+      return true;
+    }
+    const suffix = url.pathname.replace(/^\/api\/system\/payments/, '/api/payments');
+    await proxyToCareEngine(req, res, config, method, `${suffix}${url.search}`, userSession);
     return true;
   }
 

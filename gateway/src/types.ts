@@ -56,7 +56,7 @@ export interface InteractiveButtonInput {
   title: string;
 }
 
-export type UserRole = 'SUPER_ADMIN' | 'CALLBACK_MANAGER' | 'CALLBACK_OPERATOR' | 'CARE_MANAGER' | 'CARE_AGENT';
+export type UserRole = 'SUPER_ADMIN' | 'CALLBACK_MANAGER' | 'CALLBACK_OPERATOR' | 'CARE_MANAGER' | 'CARE_AGENT' | 'ACCOUNTS_MANAGER' | 'ACCOUNTS_EXEC';
 
 export interface AuthenticatedUserSession {
   userId: string;

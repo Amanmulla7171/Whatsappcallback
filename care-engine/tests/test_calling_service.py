@@ -10,6 +10,7 @@ from app.calling_service import (  # noqa: E402
     build_dograh_run_url,
     build_dograh_trigger_url,
     build_simulated_outcome_payload,
+    extract_payment_call_details,
     fetch_dograh_run_details,
     format_e164_phone,
     initiate_dograh_call,
@@ -205,3 +206,36 @@ def test_greeting_guard_and_call_slots():
     assert compute_available_call_slots(3, 2) == 1
     assert compute_available_call_slots(3, 5) == 0
     assert compute_available_call_slots(0, 0) == 1
+
+
+def test_payment_calling_dispositions_extraction_and_simulation():
+    assert normalize_call_disposition("ALREADY_PAID_UTR") == "ALREADY_PAID_UTR"
+    assert normalize_call_disposition("", "I will pay tomorrow NEFT") == "WILL_PAY_PTP"
+    assert normalize_call_disposition("", "We already paid UTR9988776655 yesterday") == "ALREADY_PAID_UTR"
+    assert normalize_call_disposition("", "Wrong rate in invoice need credit note") == "BILLING_DISPUTE"
+
+    now_ref = datetime(2026, 12, 24, 9, 0, tzinfo=timezone.utc)
+    det_utr = extract_payment_call_details("Already transferred UTR 884920192833 yesterday", now_utc=now_ref)
+    assert det_utr["utr_number"] == "884920192833"
+
+    det_ptp = extract_payment_call_details("Will pay tomorrow via RTGS", now_utc=now_ref)
+    assert det_ptp["promise_to_pay_date"] == "2026-12-25"
+
+    sim_ptp = build_simulated_outcome_payload(
+        enterprise_name="Patel Traders",
+        language_code="gu",
+        trigger_reason="PAYMENT_UNPAID",
+        disposition="WILL_PAY_PTP",
+        dispatch_nos="INV-2026-102",
+    )
+    assert sim_ptp["call_disposition"] == "WILL_PAY_PTP"
+    assert sim_ptp["call_status"] == "COMPLETED"
+
+    sim_dispute = build_simulated_outcome_payload(
+        enterprise_name="Patel Traders",
+        language_code="gu",
+        trigger_reason="PAYMENT_UNPAID",
+        disposition="BILLING_DISPUTE",
+        dispatch_nos="INV-2026-102",
+    )
+    assert sim_dispute["call_disposition"] == "BILLING_DISPUTE"

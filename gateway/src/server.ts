@@ -798,7 +798,9 @@ export function createHttpServer(
                 ? '/callback'
                 : user.role === 'CARE_MANAGER' || user.role === 'CARE_AGENT'
                   ? '/care'
-                  : '/';
+                  : user.role === 'ACCOUNTS_MANAGER' || user.role === 'ACCOUNTS_EXEC'
+                    ? '/payments'
+                    : '/';
             res.writeHead(302, {
               Location: targetLoc,
               'Set-Cookie': createUserAuthCookieHeader(userSession, getSessionSigningKey(config)),
@@ -1082,7 +1084,12 @@ export function createHttpServer(
 
     const adminPagePaths = new Set(['/control-plane', '/system', '/api-keys', '/api-key', '/n8n', '/gateway', '/qr']);
     if (adminPagePaths.has(url.pathname) && session && !isRoleAllowed(session, ['SUPER_ADMIN'])) {
-      const dest = session.role === 'CARE_MANAGER' || session.role === 'CARE_AGENT' ? '/care' : '/callback';
+      const dest =
+        session.role === 'CARE_MANAGER' || session.role === 'CARE_AGENT'
+          ? '/care'
+          : session.role === 'ACCOUNTS_MANAGER' || session.role === 'ACCOUNTS_EXEC'
+            ? '/payments'
+            : '/callback';
       res.writeHead(302, { Location: dest });
       res.end();
       return;
@@ -1131,6 +1138,11 @@ export function createHttpServer(
         res.end();
         return;
       }
+      if (session && (session.role === 'ACCOUNTS_MANAGER' || session.role === 'ACCOUNTS_EXEC')) {
+        res.writeHead(302, { Location: '/payments' });
+        res.end();
+        return;
+      }
       if (await serveStaticFile(res, path.join(config.CLIENT_UI_DIR, 'callback.html'), 'text/html; charset=utf-8')) {
         return;
       }
@@ -1142,7 +1154,24 @@ export function createHttpServer(
         res.end();
         return;
       }
+      if (session && (session.role === 'ACCOUNTS_MANAGER' || session.role === 'ACCOUNTS_EXEC')) {
+        res.writeHead(302, { Location: '/payments' });
+        res.end();
+        return;
+      }
       if (await serveStaticFile(res, path.join(config.CLIENT_UI_DIR, 'care.html'), 'text/html; charset=utf-8')) {
+        return;
+      }
+    }
+
+    if (method === 'GET' && (url.pathname === '/payments' || url.pathname === '/payments-portal')) {
+      if (session && !isRoleAllowed(session, ['SUPER_ADMIN', 'ACCOUNTS_MANAGER', 'ACCOUNTS_EXEC'])) {
+        const dest = session.role === 'CARE_MANAGER' || session.role === 'CARE_AGENT' ? '/care' : '/callback';
+        res.writeHead(302, { Location: dest });
+        res.end();
+        return;
+      }
+      if (await serveStaticFile(res, path.join(config.CLIENT_UI_DIR, 'payments.html'), 'text/html; charset=utf-8')) {
         return;
       }
     }
@@ -1155,6 +1184,11 @@ export function createHttpServer(
       }
       if (session && (session.role === 'CARE_MANAGER' || session.role === 'CARE_AGENT')) {
         res.writeHead(302, { Location: '/care' });
+        res.end();
+        return;
+      }
+      if (session && (session.role === 'ACCOUNTS_MANAGER' || session.role === 'ACCOUNTS_EXEC')) {
+        res.writeHead(302, { Location: '/payments' });
         res.end();
         return;
       }

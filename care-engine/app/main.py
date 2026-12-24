@@ -17,6 +17,7 @@ from pydantic import BaseModel, Field
 
 from .calling_service import (
     build_simulated_outcome_payload,
+    extract_payment_call_details,
     fetch_dograh_run_details,
     format_e164_phone,
     initiate_dograh_call,
@@ -51,6 +52,8 @@ async def _send_via_gateway(
     is_support_alert: bool = False,
     use_template_if_expired: bool = False,
     buttons: list[dict[str, str]] | None = None,
+    template_name: str | None = None,
+    template_params: list[str] | None = None,
 ) -> dict[str, Any]:
     headers: dict[str, str] = {"Content-Type": "application/json"}
     if settings.gateway_api_key:
@@ -58,16 +61,17 @@ async def _send_via_gateway(
     if settings.internal_service_secret:
         headers["X-Internal-Token"] = settings.internal_service_secret
 
-    endpoint = "/api/messages/send-template" if use_template_if_expired else "/api/messages/send"
+    use_tmpl = use_template_if_expired or bool(template_name)
+    endpoint = "/api/messages/send-template" if use_tmpl else "/api/messages/send"
     body: dict[str, Any] = (
         {
             "chatId": phone_or_chat_id,
-            "templateName": settings.support_alert_template_name,
+            "templateName": template_name or settings.support_alert_template_name,
             "languageCode": "en",
             "fallbackText": text,
-            "params": [text],
+            "params": template_params if template_params is not None else [text],
         }
-        if use_template_if_expired
+        if use_tmpl
         else {
             "chatId": phone_or_chat_id,
             "text": text,
@@ -1652,8 +1656,12 @@ class CallingConfigPatchRequest(BaseModel):
 
 class CallingEnqueueRequest(BaseModel):
     tenant_slug: str = "default-client"
-    mode: str = Field(default="NO_REPLY_CALLBACK", pattern="^(DISPATCH_ALERT|NO_REPLY_CALLBACK|ZERO_ORDER_15D|SELECTED_GROUPS|SINGLE_VENDOR)$")
+    mode: str = Field(
+        default="NO_REPLY_CALLBACK",
+        pattern="^(DISPATCH_ALERT|NO_REPLY_CALLBACK|ZERO_ORDER_15D|SELECTED_GROUPS|SINGLE_VENDOR|PAYMENT_UNPAID)$",
+    )
     group_ids: list[str] = Field(default_factory=list)
+    payment_invoice_ids: list[str] = Field(default_factory=list)
     rmf_code: str | None = None
     enterprise_name: str | None = None
     whatsapp_no: str | None = None
@@ -1704,7 +1712,14 @@ def _load_dograh_runtime(conn, tenant_slug: str) -> tuple[dict[str, Any], dict[s
                COALESCE(call_start_hour, 10) AS call_start_hour,
                COALESCE(call_end_hour, 19) AS call_end_hour,
                COALESCE(max_call_retries, 1) AS max_call_retries,
-               GREATEST(1, COALESCE(max_concurrent_calls, 3)) AS max_concurrent_calls
+               GREATEST(1, COALESCE(max_concurrent_calls, 3)) AS max_concurrent_calls,
+               COALESCE(auto_wa_on_paid, TRUE) AS auto_wa_on_paid,
+               COALESCE(auto_call_on_unpaid, TRUE) AS auto_call_on_unpaid,
+               COALESCE(NULLIF(TRIM(payment_paid_template_name), ''), 'cb_payment_paid_v1') AS payment_paid_template_name,
+               COALESCE(
+                 NULLIF(TRIM(payment_paid_message_template), ''),
+                 'Namaste {{enterprise_name}} ji! Aapka payment ₹{{amount}} (Invoice {{invoice_no}}) PAID mark ho gaya hai. Dhanyavaad!'
+               ) AS payment_paid_message_template
         FROM cb_tenants
         WHERE tenant_slug = %s
         LIMIT 1
@@ -1741,8 +1756,46 @@ def _db_apply_call_completion_updates(
     duration_sec: int,
     cost_info: dict[str, Any],
     raw_payload: dict[str, Any],
+    payment_details: dict[str, Any] | None = None,
+    created_ticket_id: str | None = None,
 ) -> dict[str, Any] | None:
     with db.connection() as conn:
+        if call_row.get("payment_invoice_id"):
+            pd = payment_details or {}
+            next_inv_status: str | None = None
+            if disp == "ALREADY_PAID_UTR":
+                next_inv_status = "ALREADY_PAID_CLAIMED"
+            elif disp == "WILL_PAY_PTP":
+                next_inv_status = "PTP_PROMISED"
+            elif disp == "BILLING_DISPUTE":
+                next_inv_status = "DISPUTED"
+
+            conn.execute(
+                """
+                UPDATE cb_payment_invoices
+                SET current_status = COALESCE(%s, current_status),
+                    call_status = %s,
+                    call_outcome = %s,
+                    last_called_at = NOW(),
+                    collected_utr = COALESCE(%s, collected_utr),
+                    promise_to_pay_date = COALESCE(%s::date, promise_to_pay_date),
+                    vendor_remark = %s,
+                    care_ticket_id = COALESCE(%s::uuid, care_ticket_id),
+                    updated_at = NOW()
+                WHERE id = %s::uuid
+                """,
+                (
+                    next_inv_status,
+                    final_status,
+                    disp,
+                    pd.get("utr_number"),
+                    pd.get("promise_to_pay_date"),
+                    summary_text[:500],
+                    created_ticket_id,
+                    call_row["payment_invoice_id"],
+                ),
+            )
+
         if call_row.get("group_id"):
             if is_dispatch_alert:
                 conn.execute(
@@ -1882,8 +1935,35 @@ async def _apply_call_completion(
     routed_dept: str | None = None
     created_ticket: dict[str, Any] | None = None
     is_dispatch_alert = str(call_row.get("trigger_reason") or "").upper() == "DISPATCH_ALERT"
+    is_payment_call = bool(call_row.get("payment_invoice_id")) or str(call_row.get("trigger_reason") or "").upper() == "PAYMENT_UNPAID"
+    payment_details = (
+        extract_payment_call_details(
+            transcript_text=transcript_text or summary_text,
+            gathered_context=(raw_payload or {}).get("gathered_context"),
+        )
+        if is_payment_call
+        else {}
+    )
 
-    if not is_dispatch_alert and disp in ("COURIER_DELAY", "SHORTAGE_OR_DAMAGE", "CALLBACK_REQUESTED", "ZERO_ORDER_REENGAGED"):
+    if is_payment_call and disp == "BILLING_DISPUTE":
+        triage_msg = transcript_text.strip() or summary_text
+        triage_out = await triage_issue(
+            TriageRequest(
+                tenant_slug=tenant_slug,
+                call_log_id=str(call_row["id"]),
+                rmf_code=call_row.get("rmf_code"),
+                enterprise_name=call_row.get("enterprise_name"),
+                whatsapp_no=call_row.get("whatsapp_no"),
+                state=call_row.get("state"),
+                city=call_row.get("city"),
+                source_channel="PAYMENT_CALL",
+                message_text=f"[Payment Billing Dispute] {triage_msg}",
+                notify_department=True,
+            )
+        )
+        created_ticket = triage_out.get("ticket")
+        routed_dept = (created_ticket or {}).get("department") or "ACCOUNTS"
+    elif not is_dispatch_alert and not is_payment_call and disp in ("COURIER_DELAY", "SHORTAGE_OR_DAMAGE", "CALLBACK_REQUESTED", "ZERO_ORDER_REENGAGED"):
         triage_msg = transcript_text.strip() or summary_text
         triage_out = await triage_issue(
             TriageRequest(
@@ -1918,6 +1998,8 @@ async def _apply_call_completion(
         duration_sec=duration_sec,
         cost_info=cost_info,
         raw_payload=raw_payload,
+        payment_details=payment_details,
+        created_ticket_id=str(created_ticket["id"]) if created_ticket and created_ticket.get("id") else None,
     )
     if trigger_drain:
         _schedule_calling_drain(tenant_slug)
@@ -2080,11 +2162,16 @@ def _db_reap_stale_calls(conn, tenant_id: Any, stale_minutes: int = 30) -> int:
           AND call_status = 'INITIATED'
           AND completed_at IS NULL
           AND created_at < NOW() - (%s * INTERVAL '1 minute')
-        RETURNING id, group_id, trigger_reason
+        RETURNING id, group_id, payment_invoice_id, trigger_reason
         """,
         (tenant_id, max(5, int(stale_minutes))),
     ).fetchall()
     for r in rows:
+        if r.get("payment_invoice_id"):
+            conn.execute(
+                "UPDATE cb_payment_invoices SET call_status = 'NO_ANSWER', call_outcome = COALESCE(call_outcome, 'NO_ANSWER'), updated_at = NOW() WHERE id = %s::uuid AND call_status = 'INITIATED'",
+                (r["payment_invoice_id"],),
+            )
         if r.get("group_id"):
             if str(r.get("trigger_reason") or "").upper() == "DISPATCH_ALERT":
                 conn.execute(
@@ -2113,6 +2200,8 @@ def _db_prepare_and_enqueue_calling_batch(
                 return {"skip": {"ok": True, "mode": req.mode, "skipped": True, "reason": "auto_call_no_reply disabled", "candidateCount": 0, "initiatedCount": 0, "queuedCount": 0, "failedCount": 0, "calls": []}}
             if req.mode == "ZERO_ORDER_15D" and not tenant["auto_call_zero_order"]:
                 return {"skip": {"ok": True, "mode": req.mode, "skipped": True, "reason": "auto_call_zero_order disabled", "candidateCount": 0, "initiatedCount": 0, "queuedCount": 0, "failedCount": 0, "calls": []}}
+            if req.mode == "PAYMENT_UNPAID" and not tenant["auto_call_on_unpaid"]:
+                return {"skip": {"ok": True, "mode": req.mode, "skipped": True, "reason": "auto_call_on_unpaid disabled", "candidateCount": 0, "initiatedCount": 0, "queuedCount": 0, "failedCount": 0, "calls": []}}
 
         if req.respect_calling_hours and not is_within_ist_hours(int(tenant["call_start_hour"] or 10), int(tenant["call_end_hour"] or 19)):
             return {
@@ -2204,6 +2293,50 @@ def _db_prepare_and_enqueue_calling_batch(
                         **r,
                         "trigger_reason": "NOT_ARRIVED" if r.get("status") == "NO" else ("PARTIAL_ISSUE" if r.get("status") == "PARTIAL_ISSUE" else "NO_REPLY"),
                         "call_topic": f"Delivery verification for dispatch {r.get('dispatch_nos') or '-'}",
+                    }
+                )
+        elif req.mode == "PAYMENT_UNPAID":
+            rows = conn.execute(
+                """
+                SELECT p.id AS payment_invoice_id, p.rmf_code, p.enterprise_name, p.whatsapp_no, p.state, p.city,
+                       p.invoice_no, p.pending_amount, p.invoice_amount, p.due_date, p.current_status
+                FROM cb_payment_invoices p
+                LEFT JOIN cb_franchisee_master fm
+                  ON fm.tenant_id = p.tenant_id AND fm.rmf_code = p.rmf_code
+                WHERE p.tenant_id = %s::uuid
+                  AND COALESCE(fm.voice_opted_out, FALSE) = FALSE
+                  AND p.current_status IN ('UNPAID', 'PARTIAL', 'OVERDUE')
+                  AND p.call_status IN ('NONE', 'NO_ANSWER', 'FAILED')
+                  AND COALESCE(p.call_retries, 0) <= %s::int
+                  AND COALESCE(NULLIF(TRIM(p.whatsapp_no), ''), '') <> ''
+                  AND (COALESCE(ARRAY_LENGTH(%s::text[], 1), 0) = 0 OR p.id = ANY(%s::uuid[]))
+                  AND (%s = 'ALL' OR LOWER(COALESCE(p.state, '')) = LOWER(%s))
+                  AND (COALESCE(ARRAY_LENGTH(%s::text[], 1), 0) = 0 OR LOWER(COALESCE(p.state, '')) = ANY(%s::text[]))
+                ORDER BY COALESCE(p.pending_amount, p.invoice_amount, 0) DESC, p.due_date ASC NULLS LAST, p.created_at DESC
+                LIMIT %s::int
+                """,
+                (
+                    tenant["id"],
+                    int(tenant["max_call_retries"] if tenant.get("max_call_retries") is not None else 1),
+                    req.payment_invoice_ids,
+                    req.payment_invoice_ids or [],
+                    req.state_filter,
+                    req.state_filter,
+                    allowed_states,
+                    allowed_states,
+                    req.limit,
+                ),
+            ).fetchall()
+            for r in rows:
+                amt = float(r.get("pending_amount") or r.get("invoice_amount") or 0)
+                due = str(r.get("due_date") or "overdue")
+                candidates.append(
+                    {
+                        **r,
+                        "group_id": None,
+                        "dispatch_nos": r.get("invoice_no") or "",
+                        "trigger_reason": "PAYMENT_UNPAID",
+                        "call_topic": f"Payment reminder: Invoice {r.get('invoice_no') or '-'} pending ₹{amt:,.2f} (Due: {due}). Collect payment date / UTR or billing issue.",
                     }
                 )
         elif req.mode == "ZERO_ORDER_15D":
@@ -2299,12 +2432,12 @@ def _db_prepare_and_enqueue_calling_batch(
             row = conn.execute(
                 """
                 INSERT INTO cb_call_logs (
-                  tenant_id, group_id, rmf_code, enterprise_name, whatsapp_no, state, city,
+                  tenant_id, group_id, payment_invoice_id, rmf_code, enterprise_name, whatsapp_no, state, city,
                   trigger_reason, language_code, language_label, provider, endpoint_mode,
                   workflow_id, session_id, call_topic, call_status
                 )
                 VALUES (
-                  %s::uuid, %s::uuid, %s, %s, %s, %s, %s,
+                  %s::uuid, %s::uuid, %s::uuid, %s, %s, %s, %s, %s,
                   %s, %s, %s, 'DOGRAH', %s,
                   %s, %s, %s, 'QUEUED'
                 )
@@ -2313,6 +2446,7 @@ def _db_prepare_and_enqueue_calling_batch(
                 (
                     tenant["id"],
                     item.get("group_id"),
+                    item.get("payment_invoice_id"),
                     item.get("rmf_code") or "",
                     item.get("enterprise_name") or "Unknown Vendor",
                     str(item.get("whatsapp_no") or ""),
@@ -2330,6 +2464,19 @@ def _db_prepare_and_enqueue_calling_batch(
             assert row is not None
             row["_dispatch_nos"] = str(item.get("dispatch_nos") or "")
             inserted_rows.append(row)
+
+            if item.get("payment_invoice_id"):
+                conn.execute(
+                    """
+                    UPDATE cb_payment_invoices
+                    SET call_status = 'QUEUED',
+                        call_log_id = %s::uuid,
+                        call_retries = COALESCE(call_retries, 0) + 1,
+                        updated_at = NOW()
+                    WHERE id = %s::uuid
+                    """,
+                    (row["id"], item["payment_invoice_id"]),
+                )
 
             if item.get("group_id"):
                 if (item.get("trigger_reason") or "").upper() == "DISPATCH_ALERT":
@@ -2440,6 +2587,11 @@ def _db_finalize_dispatch_attempt(call_row: dict[str, Any], trig: dict[str, Any]
                 call_row["id"],
             ),
         ).fetchone()
+        if call_row.get("payment_invoice_id"):
+            conn.execute(
+                "UPDATE cb_payment_invoices SET call_status = %s, last_called_at = NOW(), updated_at = NOW() WHERE id = %s::uuid",
+                (call_status, call_row["payment_invoice_id"]),
+            )
         if call_row.get("group_id"):
             if str(call_row.get("trigger_reason") or "").upper() == "DISPATCH_ALERT":
                 conn.execute(
@@ -2860,3 +3012,474 @@ async def proxy_call_recording(call_log_id: str, tenant_slug: str = "default-cli
         raise
     except Exception as exc:
         raise HTTPException(status_code=502, detail=f"Failed to stream recording: {exc}")
+
+
+# ── Module 3: Payment Collection & Accounts Portal Endpoints ────────────────
+
+
+class PaymentConfigPatchRequest(BaseModel):
+    tenant_slug: str = "default-client"
+    auto_wa_on_paid: bool | None = None
+    auto_call_on_unpaid: bool | None = None
+    payment_paid_template_name: str | None = None
+    payment_paid_message_template: str | None = None
+
+
+class PaymentNotifyPaidRequest(BaseModel):
+    tenant_slug: str = "default-client"
+    invoice_ids: list[str] = Field(default_factory=list)
+    only_unsent: bool = True
+    force_template: bool = False
+    limit: int = Field(default=200, ge=1, le=500)
+
+
+class PaymentEnqueueCallsRequest(BaseModel):
+    tenant_slug: str = "default-client"
+    invoice_ids: list[str] = Field(default_factory=list)
+    state_filter: str = "ALL"
+    limit: int = Field(default=50, ge=1, le=200)
+    respect_auto_flag: bool = False
+    respect_calling_hours: bool = False
+    simulate_outcome: str | None = None
+
+
+class PaymentInvoicePatchRequest(BaseModel):
+    tenant_slug: str = "default-client"
+    current_status: str | None = None
+    paid_amount: float | None = None
+    pending_amount: float | None = None
+    collected_utr: str | None = None
+    promise_to_pay_date: str | None = None
+    vendor_remark: str | None = None
+
+
+def _render_payment_paid_message(template_str: str, inv: dict[str, Any]) -> str:
+    amt_val = float(inv.get("paid_amount") or inv.get("invoice_amount") or 0)
+    replacements = {
+        "{{enterprise_name}}": str(inv.get("enterprise_name") or "Vendor"),
+        "{{rmf_code}}": str(inv.get("rmf_code") or "-"),
+        "{{invoice_no}}": str(inv.get("invoice_no") or "-"),
+        "{{amount}}": f"{amt_val:,.2f}",
+        "{{utr_no}}": str(inv.get("collected_utr") or inv.get("utr_no") or "-"),
+        "{{state}}": str(inv.get("state") or "-"),
+        "{{city}}": str(inv.get("city") or "-"),
+    }
+    msg = template_str
+    for token, value in replacements.items():
+        msg = msg.replace(token, value)
+    return msg
+
+
+@app.get("/api/payments/config")
+def get_payment_config(tenant_slug: str = "default-client") -> dict[str, Any]:
+    with db.connection() as conn:
+        tenant, _ = _load_dograh_runtime(conn, tenant_slug)
+    return {
+        "ok": True,
+        "config": {
+            "tenantSlug": tenant["tenant_slug"],
+            "autoWaOnPaid": bool(tenant.get("auto_wa_on_paid", True)),
+            "autoCallOnUnpaid": bool(tenant.get("auto_call_on_unpaid", True)),
+            "paymentPaidTemplateName": tenant.get("payment_paid_template_name") or "cb_payment_paid_v1",
+            "paymentPaidMessageTemplate": tenant.get("payment_paid_message_template") or "",
+        },
+    }
+
+
+@app.patch("/api/payments/config")
+def patch_payment_config(req: PaymentConfigPatchRequest) -> dict[str, Any]:
+    with db.connection() as conn:
+        tenant, _ = _load_dograh_runtime(conn, req.tenant_slug)
+        conn.execute(
+            """
+            UPDATE cb_tenants
+            SET auto_wa_on_paid = COALESCE(%s, auto_wa_on_paid),
+                auto_call_on_unpaid = COALESCE(%s, auto_call_on_unpaid),
+                payment_paid_template_name = COALESCE(NULLIF(TRIM(%s), ''), payment_paid_template_name),
+                payment_paid_message_template = COALESCE(NULLIF(TRIM(%s), ''), payment_paid_message_template),
+                updated_at = NOW()
+            WHERE id = %s::uuid
+            """,
+            (
+                req.auto_wa_on_paid,
+                req.auto_call_on_unpaid,
+                req.payment_paid_template_name,
+                req.payment_paid_message_template,
+                tenant["id"],
+            ),
+        )
+        conn.commit()
+    return get_payment_config(req.tenant_slug)
+
+
+@app.get("/api/payments/invoices")
+def list_payment_invoices(
+    request: Request,
+    tenant_slug: str = "default-client",
+    status: str = "ALL",
+    call_status: str = "ALL",
+    state: str = "ALL",
+    upload_id: str | None = None,
+    ptp_filter: str = "ALL",
+    search: str = "",
+    limit: int = Query(default=200, ge=1, le=1000),
+    offset: int = Query(default=0, ge=0),
+) -> dict[str, Any]:
+    allowed_states = _allowed_states_from_request(request)
+    status_norm = status.strip().upper()
+    call_status_norm = call_status.strip().upper()
+    state_norm = state.strip()
+    ptp_norm = ptp_filter.strip().upper()
+    q_like = f"%{search.strip()}%"
+
+    with db.connection() as conn:
+        tenant, _ = _load_dograh_runtime(conn, tenant_slug)
+        invoices = conn.execute(
+            """
+            SELECT p.*,
+                   c.workflow_run_id,
+                   c.recording_url,
+                   c.transcript_text,
+                   c.ai_summary AS call_ai_summary,
+                   c.language_label AS call_language_label,
+                   c.duration_sec AS call_duration_sec,
+                   t.ticket_number AS care_ticket_number,
+                   t.status AS care_ticket_status
+            FROM cb_payment_invoices p
+            LEFT JOIN cb_call_logs c ON c.id = p.call_log_id
+            LEFT JOIN cb_care_tickets t ON t.id = p.care_ticket_id
+            WHERE p.tenant_id = %s::uuid
+              AND (%s = 'ALL' OR p.current_status = %s)
+              AND (%s = 'ALL' OR p.call_status = %s)
+              AND (%s = 'ALL' OR LOWER(COALESCE(p.state, '')) = LOWER(%s))
+              AND (COALESCE(ARRAY_LENGTH(%s::text[], 1), 0) = 0 OR LOWER(COALESCE(p.state, '')) = ANY(%s::text[]))
+              AND (%s::text IS NULL OR p.upload_id = %s::uuid)
+              AND (
+                %s = 'ALL'
+                OR (%s = 'TODAY' AND p.promise_to_pay_date = (NOW() AT TIME ZONE 'Asia/Kolkata')::date)
+                OR (%s = 'OVERDUE' AND p.promise_to_pay_date < (NOW() AT TIME ZONE 'Asia/Kolkata')::date AND p.current_status <> 'PAID')
+                OR (%s = 'UPCOMING' AND p.promise_to_pay_date >= (NOW() AT TIME ZONE 'Asia/Kolkata')::date)
+              )
+              AND (
+                %s = '%%'
+                OR p.invoice_no ILIKE %s
+                OR p.rmf_code ILIKE %s
+                OR p.enterprise_name ILIKE %s
+                OR p.whatsapp_no ILIKE %s
+                OR COALESCE(p.collected_utr, '') ILIKE %s
+                OR COALESCE(p.state, '') ILIKE %s
+                OR COALESCE(p.city, '') ILIKE %s
+              )
+            ORDER BY
+              CASE p.current_status
+                WHEN 'DISPUTED' THEN 1
+                WHEN 'OVERDUE' THEN 2
+                WHEN 'UNPAID' THEN 3
+                WHEN 'PARTIAL' THEN 4
+                WHEN 'PTP_PROMISED' THEN 5
+                WHEN 'ALREADY_PAID_CLAIMED' THEN 6
+                WHEN 'PAID' THEN 7
+                ELSE 8
+              END,
+              p.updated_at DESC
+            LIMIT %s::int OFFSET %s::int
+            """,
+            (
+                tenant["id"],
+                status_norm,
+                status_norm,
+                call_status_norm,
+                call_status_norm,
+                state_norm,
+                state_norm,
+                allowed_states,
+                allowed_states,
+                upload_id,
+                upload_id,
+                ptp_norm,
+                ptp_norm,
+                ptp_norm,
+                ptp_norm,
+                q_like,
+                q_like,
+                q_like,
+                q_like,
+                q_like,
+                q_like,
+                q_like,
+                q_like,
+                limit,
+                offset,
+            ),
+        ).fetchall()
+
+        kpis = conn.execute(
+            """
+            SELECT
+              COUNT(*)::int AS total_invoices,
+              COALESCE(SUM(invoice_amount), 0)::numeric(14,2) AS total_amount,
+              COUNT(*) FILTER (WHERE current_status = 'PAID')::int AS paid_count,
+              COALESCE(SUM(invoice_amount) FILTER (WHERE current_status = 'PAID'), 0)::numeric(14,2) AS paid_amount,
+              COUNT(*) FILTER (WHERE current_status IN ('UNPAID', 'PARTIAL', 'OVERDUE'))::int AS unpaid_count,
+              COALESCE(SUM(pending_amount) FILTER (WHERE current_status IN ('UNPAID', 'PARTIAL', 'OVERDUE', 'PTP_PROMISED', 'DISPUTED')), 0)::numeric(14,2) AS pending_amount,
+              COUNT(*) FILTER (WHERE wa_paid_notify_status = 'SENT')::int AS wa_notified_count,
+              COUNT(*) FILTER (WHERE wa_paid_notify_status = 'FAILED')::int AS wa_failed_count,
+              COUNT(*) FILTER (WHERE call_status IN ('QUEUED', 'INITIATED', 'COMPLETED', 'NO_ANSWER', 'FAILED'))::int AS called_count,
+              COUNT(*) FILTER (WHERE current_status = 'PTP_PROMISED' OR call_outcome = 'WILL_PAY_PTP')::int AS ptp_count,
+              COUNT(*) FILTER (WHERE current_status = 'ALREADY_PAID_CLAIMED' OR call_outcome = 'ALREADY_PAID_UTR')::int AS utr_claimed_count,
+              COUNT(*) FILTER (WHERE current_status = 'DISPUTED' OR call_outcome = 'BILLING_DISPUTE')::int AS disputed_count,
+              COUNT(*) FILTER (WHERE promise_to_pay_date = (NOW() AT TIME ZONE 'Asia/Kolkata')::date AND current_status <> 'PAID')::int AS ptp_due_today
+            FROM cb_payment_invoices
+            WHERE tenant_id = %s::uuid
+              AND (COALESCE(ARRAY_LENGTH(%s::text[], 1), 0) = 0 OR LOWER(COALESCE(state, '')) = ANY(%s::text[]))
+            """,
+            (tenant["id"], allowed_states, allowed_states),
+        ).fetchone()
+
+        uploads = conn.execute(
+            """
+            SELECT id, filename, total_rows, paid_rows, unpaid_rows, duplicate_rows, created_at
+            FROM cb_payment_uploads
+            WHERE tenant_id = %s::uuid
+            ORDER BY created_at DESC
+            LIMIT 25
+            """,
+            (tenant["id"],),
+        ).fetchall()
+
+    return {"ok": True, "invoices": invoices, "kpis": kpis or {}, "uploads": uploads}
+
+
+@app.post("/api/payments/notify-paid")
+async def notify_paid_payment_invoices(
+    request: Request,
+    req: PaymentNotifyPaidRequest,
+) -> dict[str, Any]:
+    allowed_states = _allowed_states_from_request(request)
+
+    def _load_due() -> tuple[dict[str, Any], list[dict[str, Any]]]:
+        with db.connection() as conn:
+            tenant, _ = _load_dograh_runtime(conn, req.tenant_slug)
+            rows = conn.execute(
+                """
+                SELECT p.*
+                FROM cb_payment_invoices p
+                WHERE p.tenant_id = %s::uuid
+                  AND p.current_status = 'PAID'
+                  AND COALESCE(NULLIF(TRIM(p.whatsapp_no), ''), '') <> ''
+                  AND (COALESCE(ARRAY_LENGTH(%s::text[], 1), 0) = 0 OR p.id = ANY(%s::uuid[]))
+                  AND (NOT %s OR COALESCE(p.wa_paid_notify_status, 'PENDING') IN ('PENDING', 'FAILED'))
+                  AND (COALESCE(ARRAY_LENGTH(%s::text[], 1), 0) = 0 OR LOWER(COALESCE(p.state, '')) = ANY(%s::text[]))
+                ORDER BY p.created_at DESC
+                LIMIT %s::int
+                """,
+                (
+                    tenant["id"],
+                    req.invoice_ids,
+                    req.invoice_ids or [],
+                    req.only_unsent,
+                    allowed_states,
+                    allowed_states,
+                    req.limit,
+                ),
+            ).fetchall()
+            return tenant, rows
+
+    tenant, due_rows = await asyncio.to_thread(_load_due)
+    if not due_rows:
+        return {"ok": True, "candidateCount": 0, "sentCount": 0, "failedCount": 0, "results": []}
+
+    template_name = str(tenant.get("payment_paid_template_name") or "cb_payment_paid_v1")
+    message_tmpl = str(tenant.get("payment_paid_message_template") or "")
+    sent_count = 0
+    failed_count = 0
+    results: list[dict[str, Any]] = []
+
+    for inv in due_rows:
+        rendered_text = _render_payment_paid_message(message_tmpl, inv)
+        send_res = await _send_via_gateway(
+            phone_or_chat_id=str(inv["whatsapp_no"]),
+            text=rendered_text,
+            is_support_alert=False,
+            use_template_if_expired=req.force_template,
+            template_name=template_name if req.force_template else None,
+            template_params=[
+                str(inv.get("enterprise_name") or "Vendor"),
+                f"{float(inv.get('paid_amount') or inv.get('invoice_amount') or 0):,.2f}",
+                str(inv.get("invoice_no") or "-"),
+            ]
+            if req.force_template
+            else None,
+        )
+        ok_sent = bool(send_res.get("ok"))
+        notify_status = "SENT" if ok_sent else "FAILED"
+        if ok_sent:
+            sent_count += 1
+        else:
+            failed_count += 1
+        err_msg = None if ok_sent else str((send_res.get("data") or {}).get("error") or send_res.get("error") or f"HTTP {send_res.get('status')}")
+
+        def _mark_notify(inv_id: Any = inv["id"], st: str = notify_status, err: str | None = err_msg) -> None:
+            with db.connection() as conn:
+                conn.execute(
+                    """
+                    UPDATE cb_payment_invoices
+                    SET wa_paid_notify_status = %s,
+                        wa_paid_notified_at = CASE WHEN %s = 'SENT' THEN NOW() ELSE wa_paid_notified_at END,
+                        vendor_remark = COALESCE(%s, vendor_remark),
+                        updated_at = NOW()
+                    WHERE id = %s::uuid
+                    """,
+                    (st, st, f"WA Failed: {err[:180]}" if err else None, inv_id),
+                )
+                conn.commit()
+
+        await asyncio.to_thread(_mark_notify)
+        results.append(
+            {
+                "invoiceId": str(inv["id"]),
+                "invoiceNo": inv.get("invoice_no"),
+                "enterpriseName": inv.get("enterprise_name"),
+                "whatsappNo": inv.get("whatsapp_no"),
+                "status": notify_status,
+                "error": err_msg,
+            }
+        )
+
+    return {
+        "ok": True,
+        "candidateCount": len(due_rows),
+        "sentCount": sent_count,
+        "failedCount": failed_count,
+        "results": results,
+    }
+
+
+@app.post("/api/payments/enqueue-calls")
+async def enqueue_payment_calls(request: Request, req: PaymentEnqueueCallsRequest) -> dict[str, Any]:
+    return await enqueue_calling_batch(
+        request,
+        CallingEnqueueRequest(
+            tenant_slug=req.tenant_slug,
+            mode="PAYMENT_UNPAID",
+            payment_invoice_ids=req.invoice_ids,
+            state_filter=req.state_filter,
+            limit=req.limit,
+            respect_auto_flag=req.respect_auto_flag,
+            respect_calling_hours=req.respect_calling_hours,
+            simulate_outcome=req.simulate_outcome,
+        ),
+    )
+
+
+@app.patch("/api/payments/invoices/{invoice_id}")
+def patch_payment_invoice(invoice_id: str, req: PaymentInvoicePatchRequest) -> dict[str, Any]:
+    with db.connection() as conn:
+        tenant, _ = _load_dograh_runtime(conn, req.tenant_slug)
+        updated = conn.execute(
+            """
+            UPDATE cb_payment_invoices
+            SET current_status = COALESCE(%s, current_status),
+                paid_amount = COALESCE(%s, paid_amount),
+                pending_amount = COALESCE(%s, pending_amount),
+                collected_utr = COALESCE(NULLIF(TRIM(%s), ''), collected_utr),
+                promise_to_pay_date = COALESCE(NULLIF(TRIM(%s), '')::date, promise_to_pay_date),
+                vendor_remark = COALESCE(%s, vendor_remark),
+                updated_at = NOW()
+            WHERE id = %s::uuid AND tenant_id = %s::uuid
+            RETURNING *
+            """,
+            (
+                req.current_status.strip().upper() if req.current_status else None,
+                req.paid_amount,
+                req.pending_amount,
+                req.collected_utr,
+                req.promise_to_pay_date,
+                req.vendor_remark,
+                invoice_id,
+                tenant["id"],
+            ),
+        ).fetchone()
+        conn.commit()
+    if not updated:
+        raise HTTPException(status_code=404, detail="Payment invoice not found")
+    return {"ok": True, "invoice": updated}
+
+
+@app.get("/api/payments/report-summary")
+def payment_report_summary(
+    request: Request,
+    tenant_slug: str = "default-client",
+    state: str = "ALL",
+    days: int = Query(default=30, ge=1, le=365),
+) -> dict[str, Any]:
+    allowed_states = _allowed_states_from_request(request)
+    state_norm = state.strip()
+    with db.connection() as conn:
+        tenant, _ = _load_dograh_runtime(conn, tenant_slug)
+        summary = conn.execute(
+            """
+            SELECT
+              COUNT(*)::int AS total_invoices,
+              COALESCE(SUM(invoice_amount), 0)::numeric(14,2) AS total_amount,
+              COALESCE(SUM(paid_amount), 0)::numeric(14,2) AS collected_amount,
+              COALESCE(SUM(pending_amount) FILTER (WHERE current_status <> 'PAID'), 0)::numeric(14,2) AS outstanding_amount,
+              COUNT(*) FILTER (WHERE current_status = 'PAID')::int AS paid_count,
+              COUNT(*) FILTER (WHERE wa_paid_notify_status = 'SENT')::int AS wa_sent_count,
+              COUNT(*) FILTER (WHERE current_status IN ('UNPAID', 'PARTIAL', 'OVERDUE'))::int AS unpaid_open_count,
+              COUNT(*) FILTER (WHERE current_status = 'PTP_PROMISED')::int AS ptp_promised_count,
+              COUNT(*) FILTER (WHERE current_status = 'ALREADY_PAID_CLAIMED')::int AS already_paid_claimed_count,
+              COUNT(*) FILTER (WHERE current_status = 'DISPUTED')::int AS disputed_count,
+              COUNT(*) FILTER (WHERE promise_to_pay_date = (NOW() AT TIME ZONE 'Asia/Kolkata')::date AND current_status <> 'PAID')::int AS ptp_due_today,
+              COUNT(*) FILTER (WHERE promise_to_pay_date < (NOW() AT TIME ZONE 'Asia/Kolkata')::date AND current_status <> 'PAID')::int AS ptp_overdue
+            FROM cb_payment_invoices
+            WHERE tenant_id = %s::uuid
+              AND created_at >= NOW() - (%s * INTERVAL '1 day')
+              AND (%s = 'ALL' OR LOWER(COALESCE(state, '')) = LOWER(%s))
+              AND (COALESCE(ARRAY_LENGTH(%s::text[], 1), 0) = 0 OR LOWER(COALESCE(state, '')) = ANY(%s::text[]))
+            """,
+            (tenant["id"], days, state_norm, state_norm, allowed_states, allowed_states),
+        ).fetchone()
+        by_state = conn.execute(
+            """
+            SELECT
+              COALESCE(NULLIF(TRIM(state), ''), 'Unspecified') AS state,
+              COUNT(*)::int AS total_invoices,
+              COUNT(*) FILTER (WHERE current_status = 'PAID')::int AS paid_count,
+              COUNT(*) FILTER (WHERE current_status IN ('UNPAID', 'PARTIAL', 'OVERDUE'))::int AS unpaid_count,
+              COUNT(*) FILTER (WHERE current_status = 'PTP_PROMISED')::int AS ptp_count,
+              COUNT(*) FILTER (WHERE current_status = 'DISPUTED')::int AS disputed_count,
+              COALESCE(SUM(pending_amount) FILTER (WHERE current_status <> 'PAID'), 0)::numeric(14,2) AS pending_amount
+            FROM cb_payment_invoices
+            WHERE tenant_id = %s::uuid
+              AND created_at >= NOW() - (%s * INTERVAL '1 day')
+              AND (%s = 'ALL' OR LOWER(COALESCE(state, '')) = LOWER(%s))
+              AND (COALESCE(ARRAY_LENGTH(%s::text[], 1), 0) = 0 OR LOWER(COALESCE(state, '')) = ANY(%s::text[]))
+            GROUP BY COALESCE(NULLIF(TRIM(state), ''), 'Unspecified')
+            ORDER BY pending_amount DESC, total_invoices DESC
+            """,
+            (tenant["id"], days, state_norm, state_norm, allowed_states, allowed_states),
+        ).fetchall()
+        ptp_due = conn.execute(
+            """
+            SELECT id, invoice_no, rmf_code, enterprise_name, whatsapp_no, state, city,
+                   pending_amount, promise_to_pay_date, collected_utr, current_status, call_outcome
+            FROM cb_payment_invoices
+            WHERE tenant_id = %s::uuid
+              AND promise_to_pay_date IS NOT NULL
+              AND current_status <> 'PAID'
+              AND (%s = 'ALL' OR LOWER(COALESCE(state, '')) = LOWER(%s))
+              AND (COALESCE(ARRAY_LENGTH(%s::text[], 1), 0) = 0 OR LOWER(COALESCE(state, '')) = ANY(%s::text[]))
+            ORDER BY promise_to_pay_date ASC
+            LIMIT 100
+            """,
+            (tenant["id"], state_norm, state_norm, allowed_states, allowed_states),
+        ).fetchall()
+    return {
+        "ok": True,
+        "days": days,
+        "state": state_norm,
+        "summary": summary or {},
+        "byState": by_state,
+        "ptpCalendar": ptp_due,
+    }

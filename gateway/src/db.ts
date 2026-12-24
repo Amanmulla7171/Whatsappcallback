@@ -52,7 +52,7 @@ export interface CbUserRow {
   username: string;
   full_name: string;
   password_hash: string;
-  role: 'SUPER_ADMIN' | 'CALLBACK_MANAGER' | 'CALLBACK_OPERATOR' | 'CARE_MANAGER' | 'CARE_AGENT';
+  role: 'SUPER_ADMIN' | 'CALLBACK_MANAGER' | 'CALLBACK_OPERATOR' | 'CARE_MANAGER' | 'CARE_AGENT' | 'ACCOUNTS_MANAGER' | 'ACCOUNTS_EXEC';
   allowed_states: string[];
   assigned_department: string;
   is_active: boolean;

@@ -788,3 +788,75 @@ ON CONFLICT (tenant_id, title) DO NOTHING;
 INSERT INTO cb_schema_migrations (version, description)
 VALUES ('v6_langgraph_care_dept_and_reports', 'Resilient LangGraph triage, Care Manager/macros/CSAT/human-takeover fields, and FAQ/report analytics columns')
 ON CONFLICT (version) DO NOTHING;
+
+-- 6i. Module 3: Payment Section (Excel Payment Status -> PAID WhatsApp Inform / UNPAID Dograh Calling -> Report)
+ALTER TABLE cb_tenants
+  ADD COLUMN IF NOT EXISTS auto_wa_on_paid BOOLEAN NOT NULL DEFAULT TRUE,
+  ADD COLUMN IF NOT EXISTS auto_call_on_unpaid BOOLEAN NOT NULL DEFAULT TRUE,
+  ADD COLUMN IF NOT EXISTS payment_paid_template_name TEXT NOT NULL DEFAULT 'cb_payment_paid_v1',
+  ADD COLUMN IF NOT EXISTS payment_paid_message_template TEXT;
+
+CREATE TABLE IF NOT EXISTS cb_payment_uploads (
+  id UUID PRIMARY KEY DEFAULT gen_random_uuid(),
+  tenant_id UUID NOT NULL REFERENCES cb_tenants(id) ON DELETE CASCADE,
+  file_name TEXT NOT NULL,
+  file_sha256 TEXT NOT NULL,
+  total_rows INT NOT NULL DEFAULT 0,
+  paid_count INT NOT NULL DEFAULT 0,
+  unpaid_count INT NOT NULL DEFAULT 0,
+  skipped_rows INT NOT NULL DEFAULT 0,
+  created_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+  UNIQUE (tenant_id, file_sha256)
+);
+
+CREATE TABLE IF NOT EXISTS cb_payment_invoices (
+  id UUID PRIMARY KEY DEFAULT gen_random_uuid(),
+  tenant_id UUID NOT NULL REFERENCES cb_tenants(id) ON DELETE CASCADE,
+  upload_id UUID REFERENCES cb_payment_uploads(id) ON DELETE SET NULL,
+  row_hash TEXT NOT NULL,
+  rmf_code TEXT,
+  enterprise_name TEXT NOT NULL,
+  whatsapp_no TEXT,
+  state TEXT,
+  city TEXT,
+  invoice_no TEXT NOT NULL,
+  billing_date DATE,
+  due_date DATE,
+  total_amount NUMERIC(14, 2) NOT NULL DEFAULT 0,
+  paid_amount NUMERIC(14, 2) NOT NULL DEFAULT 0,
+  balance_due NUMERIC(14, 2) NOT NULL DEFAULT 0,
+  excel_payment_status TEXT NOT NULL DEFAULT 'UNPAID',
+  current_status TEXT NOT NULL DEFAULT 'UNPAID',
+  wa_paid_notify_status TEXT NOT NULL DEFAULT 'NONE',
+  wa_paid_message_id TEXT,
+  wa_paid_notified_at TIMESTAMPTZ,
+  call_status TEXT NOT NULL DEFAULT 'NONE',
+  call_log_id UUID,
+  call_outcome TEXT,
+  call_retries INT NOT NULL DEFAULT 0,
+  last_called_at TIMESTAMPTZ,
+  collected_utr TEXT,
+  promise_to_pay_date DATE,
+  vendor_remark TEXT,
+  care_ticket_id UUID,
+  raw_row_json JSONB NOT NULL DEFAULT '{}'::jsonb,
+  created_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+  updated_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+  UNIQUE (tenant_id, row_hash)
+);
+
+CREATE INDEX IF NOT EXISTS idx_cb_payment_invoices_status
+  ON cb_payment_invoices (tenant_id, current_status, billing_date DESC);
+
+CREATE INDEX IF NOT EXISTS idx_cb_payment_invoices_state_city
+  ON cb_payment_invoices (tenant_id, state, city);
+
+CREATE INDEX IF NOT EXISTS idx_cb_payment_invoices_phone
+  ON cb_payment_invoices (tenant_id, (REGEXP_REPLACE(COALESCE(whatsapp_no, ''), '\D', '', 'g')));
+
+ALTER TABLE cb_call_logs
+  ADD COLUMN IF NOT EXISTS payment_invoice_id UUID REFERENCES cb_payment_invoices(id) ON DELETE SET NULL;
+
+INSERT INTO cb_schema_migrations (version, description)
+VALUES ('v7_module3_payments', 'Excel-driven Payment Status routing: PAID WhatsApp confirmation, UNPAID Dograh Calling Agent & Payment MIS report')
+ON CONFLICT (version) DO NOTHING;

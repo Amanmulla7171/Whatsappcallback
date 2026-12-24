@@ -1547,11 +1547,11 @@ test('Dedicated /care portal serves care.html and CARE_MANAGER session preserves
   assert.equal(isRoleAllowed(parsed, ['SUPER_ADMIN', 'CALLBACK_MANAGER']), false);
 });
 
-test('All portals (index.html, callback.html, care.html) boot app.js with zero null-DOM crashes & working Dark Mode toggle', async () => {
+test('All portals (index.html, callback.html, care.html, payments.html) boot app.js with zero null-DOM crashes & working Dark Mode toggle', async () => {
   const uiDir = path.resolve(import.meta.dirname, '../../client-ui');
   const appJs = fs.readFileSync(path.join(uiDir, 'app.js'), 'utf8');
 
-  for (const pageFile of ['index.html', 'callback.html', 'care.html']) {
+  for (const pageFile of ['index.html', 'callback.html', 'care.html', 'payments.html']) {
     const html = fs.readFileSync(path.join(uiDir, pageFile), 'utf8');
     const idSet = new Set<string>();
     for (const m of html.matchAll(/\bid="([^"]+)"/g)) {
@@ -1744,4 +1744,78 @@ test('Meta Cloud API preserves captionless damaged-goods images/documents/audio 
   const groups = JSON.parse(out[0].json.groupsJson as string) as Array<{ rmf_code: string; whatsapp_no: string }>;
   assert.equal(groups.find(g => g.rmf_code === 'RMF101')?.whatsapp_no, '919876543210');
   assert.equal(groups.find(g => g.rmf_code === 'RMF102')?.whatsapp_no, '919876543210');
+});
+
+test('Module 3 Payments: RBAC role tokens + CB-07 Payment Excel parser PAID vs UNPAID classification', () => {
+  const acctSession = createSignedSessionToken(
+    {
+      userId: 'u-acct-1',
+      username: 'accounts_lead',
+      fullName: 'Accounts Lead',
+      role: 'ACCOUNTS_MANAGER',
+      tenantSlug: 'default-client',
+      allowedStates: ['Maharashtra'],
+      assignedDepartment: 'ACCOUNTS',
+    },
+    'pay-secret'
+  );
+  const parsed = verifySignedSessionToken(acctSession, 'pay-secret');
+  assert.ok(parsed);
+  assert.equal(parsed.role, 'ACCOUNTS_MANAGER');
+  assert.equal(isRoleAllowed(parsed, ['SUPER_ADMIN', 'ACCOUNTS_MANAGER', 'ACCOUNTS_EXEC']), true);
+  assert.equal(isRoleAllowed(parsed, ['SUPER_ADMIN', 'CALLBACK_MANAGER']), false);
+
+  const cb07 = JSON.parse(
+    fs.readFileSync(path.resolve(import.meta.dirname, '../../workflows/CB-07-payment-upload.json'), 'utf8')
+  ) as { nodes: Array<{ name: string; parameters?: { jsCode?: string } }> };
+  const valNode = cb07.nodes.find(n => n.name === 'Code: Validate & Classify Payment Rows');
+  assert.ok(valNode?.parameters?.jsCode);
+  const valFn = new Function('$', '$input', valNode.parameters.jsCode);
+  const out = valFn(
+    (name: string) => ({
+      first: () => ({
+        json: name.includes('Inspect')
+          ? {
+              fileName: 'payments.xlsx',
+              fileHash: 'h_pay',
+              tenantSlug: 'default-client',
+              autoNotifyPaid: true,
+              autoCallUnpaid: true,
+              forceTemplate: false,
+            }
+          : { tenant_id: 't1', auto_wa_on_paid: true, auto_call_on_unpaid: true, phone_map: {}, state_map: {} },
+      }),
+      all: () => [
+        {
+          json: {
+            'Invoice No': 'INV-101',
+            'Vendor Name': 'Ganesh Stores (RMF101)',
+            'WhatsApp No': '9822001122',
+            State: 'Maharashtra',
+            'Invoice Amount': 45000,
+            'Payment Status': 'PAID',
+          },
+        },
+        {
+          json: {
+            'Invoice No': 'INV-102',
+            'Vendor Name': 'Patel Traders (RMF102)',
+            'WhatsApp No': '9825003344',
+            State: 'Gujarat',
+            'Invoice Amount': 60000,
+            'Payment Status': 'NOT PAID',
+          },
+        },
+      ],
+    }),
+    { all: () => [] }
+  );
+  assert.equal(out[0].json.gatesPassed, true);
+  assert.equal(out[0].json.paidRows, 1);
+  assert.equal(out[0].json.unpaidRows, 1);
+  const invs = JSON.parse(out[0].json.invoicesJson as string) as Array<{ invoice_no: string; current_status: string; pending_amount: number }>;
+  assert.equal(invs.find(i => i.invoice_no === 'INV-101')?.current_status, 'PAID');
+  assert.equal(invs.find(i => i.invoice_no === 'INV-101')?.pending_amount, 0);
+  assert.equal(invs.find(i => i.invoice_no === 'INV-102')?.current_status, 'UNPAID');
+  assert.equal(invs.find(i => i.invoice_no === 'INV-102')?.pending_amount, 60000);
 });
