@@ -269,6 +269,7 @@
   async function refreshLiveDashboard() {
     const n8nPill = document.getElementById('n8nStatusPill');
     const n8nTxt = document.getElementById('n8nStatusText');
+    if (!n8nPill && !document.getElementById('vendorTableBody')) return;
 
     try {
       const resp = await postEndpoint('report', {
@@ -683,6 +684,7 @@
   }
 
   async function fetchIndustryReportAnalytics() {
+    if (!document.getElementById('anaTableBody')) return null;
     try {
       const tenantSlug = (document.getElementById('repTenantSlug')?.value || state.config.tenantSlug || 'default-client').trim();
       const filters = activeReportFilters();

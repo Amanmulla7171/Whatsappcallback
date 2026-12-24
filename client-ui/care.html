@@ -496,10 +496,27 @@
                 </div>
                 <button id="callRefreshBtn" class="btn btn-ghost btn-sm" type="button">Refresh</button>
               </div>
+              <div class="multi-filter-bar">
+                <select id="callStatusFilter" class="compact-select">
+                  <option value="ALL">All Call Records</option>
+                  <option value="COMPLETED">Completed Calls</option>
+                  <option value="INITIATED">Queued / Live</option>
+                  <option value="NO_ANSWER">No Answer</option>
+                </select>
+                <select id="callFilterState" class="compact-select"><option value="ALL">All States</option></select>
+                <select id="callFilterLang" class="compact-select">
+                  <option value="ALL">All Languages</option>
+                  <option value="hi">Hindi</option>
+                  <option value="mr">Marathi</option>
+                  <option value="gu">Gujarati</option>
+                  <option value="en">English</option>
+                </select>
+                <input id="callSearchInput" class="compact-date" type="search" placeholder="Search vendor, run..." />
+              </div>
               <div class="table-wrap">
                 <table class="data-table">
-                  <thead><tr><th>Vendor / Location</th><th>Trigger &amp; Lang</th><th>Status</th><th>Summary</th><th>Audio</th></tr></thead>
-                  <tbody id="callLogsBody"><tr><td colspan="5" class="empty-cell">Loading calls...</td></tr></tbody>
+                  <thead><tr><th>Vendor &amp; Run</th><th>Location &amp; Language</th><th>Reason &amp; Phone</th><th>Disposition</th></tr></thead>
+                  <tbody id="callTableBody"><tr><td colspan="4" class="empty-cell">Loading calls...</td></tr></tbody>
                 </table>
               </div>
             </div>
@@ -518,6 +535,9 @@
               </div>
               <div id="callDetailPanel" class="hidden">
                 <div class="ai-summary-strip" id="callSummaryBox">-</div>
+                <div class="actions-row" style="margin:10px 0;">
+                  <button id="callSyncRunBtn" class="btn btn-primary btn-sm" type="button">Sync Status &amp; Recording from Dograh</button>
+                </div>
                 <div class="call-audio-card">
                   <div class="call-audio-meta">
                     <span id="callAudioStatus" class="muted">No audio loaded</span>
