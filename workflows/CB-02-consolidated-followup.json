@@ -684,7 +684,7 @@
   "settings": {
     "executionOrder": "v1",
     "binaryMode": "separate",
-    "availableInMCP": false
+    "availableInMCP": true
   },
   "id": "Z1vu6mh31C9fdxoA",
   "tags": []

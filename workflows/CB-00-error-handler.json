@@ -51,6 +51,7 @@
     }
   },
   "active": true,
-  "settings": { "executionOrder": "v1", "binaryMode": "separate", "availableInMCP": false },
+  "settings": { "executionOrder": "v1", "binaryMode": "separate", "availableInMCP": true },
+  "id": "cb00GlobalErr001",
   "tags": []
 }

@@ -134,7 +134,7 @@
     }
   },
   "active": true,
-  "settings": { "executionOrder": "v1", "binaryMode": "separate", "availableInMCP": false },
+  "settings": { "executionOrder": "v1", "binaryMode": "separate", "availableInMCP": true },
   "id": "cb05ClientSettings01",
   "tags": []
 }

@@ -161,8 +161,11 @@ WF_IDS=(
   "CB06CallingAgent01"
 )
 for wfid in "${WF_IDS[@]}"; do
-  docker exec -u node "$N8N_CONTAINER" n8n publish:workflow --id="$wfid" >/dev/null 2>&1 || \
+  echo "Publishing workflow $wfid..."
+  if ! docker exec -u node "$N8N_CONTAINER" n8n publish:workflow --id="$wfid"; then
+    echo "Fallback activating workflow $wfid..."
     docker exec -u node "$N8N_CONTAINER" n8n update:workflow --id="$wfid" --active=true
+  fi
 done
 
 echo "Restarting ${N8N_CONTAINER} so production webhooks register cleanly..."

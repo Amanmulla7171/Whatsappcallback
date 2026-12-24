@@ -601,7 +601,7 @@
   "settings": {
     "executionOrder": "v1",
     "binaryMode": "separate",
-    "availableInMCP": false
+    "availableInMCP": true
   },
   "id": "0NmCqbmJVVXI121x",
   "tags": []

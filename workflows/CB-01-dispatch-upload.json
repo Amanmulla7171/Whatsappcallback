@@ -827,7 +827,7 @@
   "settings": {
     "executionOrder": "v1",
     "binaryMode": "separate",
-    "availableInMCP": false
+    "availableInMCP": true
   },
   "id": "tCnVyCMyQlBWw7Ym",
   "tags": []
