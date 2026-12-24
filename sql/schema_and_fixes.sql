@@ -724,3 +724,67 @@ BEGIN
   LEFT JOIN fallback_rule fr ON TRUE;
 END;
 $$;
+
+-- 6h. LangGraph Resilience, Dedicated Customer Care Department (/care) & Industry Reporting
+ALTER TABLE cb_users
+  ADD COLUMN IF NOT EXISTS assigned_department TEXT NOT NULL DEFAULT 'ALL';
+
+ALTER TABLE cb_support_tickets
+  ADD COLUMN IF NOT EXISTS csat_score INT,
+  ADD COLUMN IF NOT EXISTS csat_feedback TEXT,
+  ADD COLUMN IF NOT EXISTS csat_sent_at TIMESTAMPTZ,
+  ADD COLUMN IF NOT EXISTS csat_responded_at TIMESTAMPTZ,
+  ADD COLUMN IF NOT EXISTS reopened_count INT NOT NULL DEFAULT 0,
+  ADD COLUMN IF NOT EXISTS human_takeover_until TIMESTAMPTZ,
+  ADD COLUMN IF NOT EXISTS viewing_by TEXT,
+  ADD COLUMN IF NOT EXISTS viewing_at TIMESTAMPTZ,
+  ADD COLUMN IF NOT EXISTS clarification_count INT NOT NULL DEFAULT 0,
+  ADD COLUMN IF NOT EXISTS last_bot_state_json JSONB NOT NULL DEFAULT '{}'::jsonb;
+
+CREATE INDEX IF NOT EXISTS idx_cb_support_tickets_phone_open
+  ON cb_support_tickets (tenant_id, (REGEXP_REPLACE(COALESCE(whatsapp_no, ''), '\D', '', 'g')), created_at DESC)
+  WHERE status IN ('OPEN', 'IN_PROGRESS', 'WAITING_VENDOR');
+
+ALTER TABLE cb_message_logs
+  ADD COLUMN IF NOT EXISTS bot_intent TEXT,
+  ADD COLUMN IF NOT EXISTS bot_confidence NUMERIC(4, 3),
+  ADD COLUMN IF NOT EXISTS faq_id UUID,
+  ADD COLUMN IF NOT EXISTS helpful_vote TEXT;
+
+CREATE INDEX IF NOT EXISTS idx_cb_message_logs_bot_analytics
+  ON cb_message_logs (tenant_id, resolved_by, created_at DESC)
+  WHERE resolved_by IS NOT NULL;
+
+CREATE TABLE IF NOT EXISTS cb_care_macros (
+  id UUID PRIMARY KEY DEFAULT gen_random_uuid(),
+  tenant_id UUID NOT NULL REFERENCES cb_tenants(id) ON DELETE CASCADE,
+  title TEXT NOT NULL,
+  department TEXT NOT NULL DEFAULT 'ALL',
+  language_code TEXT NOT NULL DEFAULT 'en',
+  body_text TEXT NOT NULL,
+  resolution_code TEXT,
+  is_active BOOLEAN NOT NULL DEFAULT TRUE,
+  usage_count INT NOT NULL DEFAULT 0,
+  created_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+  updated_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+  UNIQUE (tenant_id, title)
+);
+
+CREATE INDEX IF NOT EXISTS idx_cb_care_macros_tenant_active
+  ON cb_care_macros (tenant_id, is_active, department);
+
+INSERT INTO cb_care_macros (tenant_id, title, department, language_code, body_text, resolution_code)
+SELECT t.id, m.title, m.department, m.language_code, m.body_text, m.resolution_code
+FROM cb_tenants t
+CROSS JOIN (
+  VALUES
+    ('Courier Tracking Shared', 'LOGISTICS', 'en', 'We have escalated your shipment with our courier partner and shared live tracking priority. Delivery is expected within 24-48 hours.', 'COURIER_FOLLOWUP'),
+    ('Shortage / Replacement Initiated', 'WAREHOUSE', 'en', 'Your shortage/damage claim has been verified by our Warehouse team. Replacement stock will ship in the next dispatch cycle.', 'REPLACEMENT_SENT'),
+    ('Credit Note Under Accounts Review', 'ACCOUNTS', 'en', 'Your billing/rate adjustment request has been forwarded to Accounts. Credit Note confirmation will be updated shortly.', 'CREDIT_NOTE_ISSUED'),
+    ('Confirmed Material Delivered', 'SUPPORT', 'en', 'Thank you for confirming delivery! We have marked this dispatch as Arrived and closed your support ticket.', 'DELIVERED_CONFIRMED')
+) AS m(title, department, language_code, body_text, resolution_code)
+ON CONFLICT (tenant_id, title) DO NOTHING;
+
+INSERT INTO cb_schema_migrations (version, description)
+VALUES ('v6_langgraph_care_dept_and_reports', 'Resilient LangGraph triage, Care Manager/macros/CSAT/human-takeover fields, and FAQ/report analytics columns')
+ON CONFLICT (version) DO NOTHING;

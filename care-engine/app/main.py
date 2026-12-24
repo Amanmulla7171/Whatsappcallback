@@ -6,7 +6,7 @@ import random
 import re
 import secrets
 from contextlib import asynccontextmanager
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 from typing import Any
 
 import httpx
@@ -26,12 +26,13 @@ from .calling_service import (
 )
 from .config import CareSettings, load_settings
 from .db import CareDatabase
-from .triage_graph import build_triage_graph
+from .triage_graph import _detect_language, build_triage_graph, classify_bot_intent
 from .utils import care_window_status as _care_window_status
 from .utils import compute_available_call_slots as _compute_available_call_slots
 from .utils import compute_sla_due as _compute_sla_due
 from .utils import is_small_talk_greeting as _is_small_talk_greeting
 from .utils import match_best_faq as _match_best_faq
+from .utils import match_best_faq_scored as _match_best_faq_scored
 from .zero_orders import fetch_zero_order_franchisees
 
 logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(name)s %(message)s")
@@ -49,6 +50,7 @@ async def _send_via_gateway(
     text: str,
     is_support_alert: bool = False,
     use_template_if_expired: bool = False,
+    buttons: list[dict[str, str]] | None = None,
 ) -> dict[str, Any]:
     headers: dict[str, str] = {"Content-Type": "application/json"}
     if settings.gateway_api_key:
@@ -70,6 +72,7 @@ async def _send_via_gateway(
             "chatId": phone_or_chat_id,
             "text": text,
             "isSupportAlert": is_support_alert,
+            **({"buttons": buttons} if buttons else {}),
         }
     )
 
@@ -128,6 +131,8 @@ class TriageRequest(BaseModel):
     source_channel: str = "WHATSAPP_CUSTOM"
     message_text: str = Field(..., min_length=1)
     conversation_history: list[str] = Field(default_factory=list)
+    has_media: bool = False
+    clarification_count: int = 0
     notify_department: bool = True
 
 
@@ -137,6 +142,7 @@ class TicketReplyRequest(BaseModel):
     actor: str = "Support Agent"
     next_status: str | None = "WAITING_VENDOR"
     force_template: bool = False
+    human_takeover_hours: int = Field(default=12, ge=0, le=72)
 
 
 class TicketPatchRequest(BaseModel):
@@ -149,6 +155,35 @@ class TicketPatchRequest(BaseModel):
     note: str | None = None
     actor: str = "Support Agent"
     sync_group_yes: bool = False
+    send_csat: bool = False
+
+
+class InternalNoteRequest(BaseModel):
+    tenant_slug: str = "default-client"
+    note: str = Field(..., min_length=1)
+    actor: str = "Support Agent"
+
+
+class ViewingRequest(BaseModel):
+    tenant_slug: str = "default-client"
+    actor: str = Field(..., min_length=1)
+
+
+class AutoAssignRequest(BaseModel):
+    tenant_slug: str = "default-client"
+    department: str = "ALL"
+    limit: int = Field(default=50, ge=1, le=200)
+
+
+class MacroUpsertRequest(BaseModel):
+    tenant_slug: str = "default-client"
+    id: str | None = None
+    title: str = Field(..., min_length=2)
+    department: str = "ALL"
+    language_code: str = "en"
+    body_text: str = Field(..., min_length=2)
+    resolution_code: str | None = None
+    is_active: bool = True
 
 
 class ItemPatchRequest(BaseModel):
@@ -248,22 +283,53 @@ def _db_persist_triage_ticket(
                 """,
                 (tenant_id, resolved_group_id),
             ).fetchone()
+        if not existing:
+            digits = "".join(ch for ch in str(whatsapp_no or "") if ch.isdigit())
+            if len(digits) >= 10:
+                existing = conn.execute(
+                    """
+                    SELECT * FROM cb_support_tickets
+                    WHERE tenant_id = %s::uuid
+                      AND REGEXP_REPLACE(COALESCE(whatsapp_no, ''), '\\D', '', 'g') LIKE '%%' || %s
+                      AND status IN ('OPEN', 'IN_PROGRESS', 'WAITING_VENDOR')
+                      AND created_at > NOW() - INTERVAL '24 hours'
+                    ORDER BY created_at DESC
+                    LIMIT 1
+                    """,
+                    (tenant_id, digits[-10:]),
+                ).fetchone()
 
         deduplicated = False
+        dept_changed = False
         if existing:
             deduplicated = True
+            prev_dept = str(existing.get("department") or "SUPPORT").upper()
+            new_dept = department
+            if prev_dept in ("SUPPORT", "LOGISTICS") and new_dept == "WAREHOUSE":
+                dept_changed = True
+            elif prev_dept == "SUPPORT" and new_dept != "SUPPORT":
+                dept_changed = True
+            else:
+                new_dept = prev_dept
+            new_cat = category if (dept_changed or existing.get("issue_category") == "GENERAL_INQUIRY") else existing.get("issue_category")
             ticket = conn.execute(
                 """
                 UPDATE cb_support_tickets
                 SET
-                  priority = CASE WHEN %s = 'URGENT' THEN 'URGENT' ELSE priority END,
+                  department = %s,
+                  issue_category = %s,
+                  priority = CASE
+                    WHEN %s = 'URGENT' THEN 'URGENT'
+                    WHEN %s = 'HIGH' AND priority IN ('LOW', 'MEDIUM') THEN 'HIGH'
+                    ELSE priority
+                  END,
                   ai_summary = %s,
-                  original_message = COALESCE(original_message, '') || E'\n' || %s,
+                  original_message = COALESCE(original_message, '') || E'\\n' || %s,
                   updated_at = NOW()
                 WHERE id = %s::uuid
                 RETURNING *
                 """,
-                (priority, ai_summary, req.message_text.strip(), existing["id"]),
+                (new_dept, new_cat, priority, priority, ai_summary, req.message_text.strip(), existing["id"]),
             ).fetchone()
         else:
             ticket_num = f"TKT-{datetime.now(timezone.utc).strftime('%Y%m%d')}-{random.randint(1000, 9999)}"
@@ -273,13 +339,13 @@ def _db_persist_triage_ticket(
                   tenant_id, ticket_number, group_id, call_log_id, rmf_code, enterprise_name, whatsapp_no,
                   state, city, distributor_name, source_channel, issue_category, department,
                   priority, status, language_code, original_message, ai_summary, suggested_reply,
-                  triage_mode, sla_due_at
+                  triage_mode, sla_due_at, human_takeover_until
                 )
                 VALUES (
                   %s::uuid, %s, %s::uuid, %s::uuid, %s, %s, %s,
                   %s, %s, %s, %s, %s, %s,
                   %s, 'OPEN', %s, %s, %s, %s,
-                  %s, %s
+                  %s, %s, NOW() + INTERVAL '6 hours'
                 )
                 RETURNING *
                 """,
@@ -386,6 +452,8 @@ async def triage_issue(req: TriageRequest) -> dict[str, Any]:
             "total_amount": total_amount,
             "source_channel": req.source_channel,
             "conversation_history": req.conversation_history,
+            "has_media": req.has_media,
+            "clarification_count": req.clarification_count,
         }
     )
 
@@ -430,6 +498,7 @@ async def triage_issue(req: TriageRequest) -> dict[str, Any]:
     )
 
     alert_sent = False
+    should_notify = bool(req.notify_department and (not deduplicated or ticket.get("department") == department))
     if req.notify_department and not deduplicated:
         dept_contacts = tenant.get("department_contacts_json") or {}
         target_phone = str(dept_contacts.get(department) or tenant.get("support_whatsapp_no") or "").strip()
@@ -449,6 +518,7 @@ async def triage_issue(req: TriageRequest) -> dict[str, Any]:
                 phone_or_chat_id=f"{digits}@c.us",
                 text=alert_text,
                 is_support_alert=True,
+                use_template_if_expired=True,
             )
             alert_sent = bool(send_res.get("ok"))
             if alert_sent:
@@ -458,6 +528,9 @@ async def triage_issue(req: TriageRequest) -> dict[str, Any]:
         "ok": True,
         "deduplicated": deduplicated,
         "alertSent": alert_sent,
+        "confidence": graph_out.get("confidence", 0.85),
+        "extractedItems": graph_out.get("extracted_items") or [],
+        "retriesUsed": int(graph_out.get("retries_used") or 0),
         "ticket": ticket,
     }
 
@@ -471,6 +544,7 @@ def list_tickets(
     state: str = "ALL",
     city: str = "ALL",
     sla_breached: str = "ALL",
+    assigned_agent: str = "ALL",
     search: str = "",
     limit: int = Query(default=100, ge=1, le=500),
 ) -> dict[str, Any]:
@@ -494,7 +568,13 @@ def list_tickets(
               COUNT(*) FILTER (WHERE department = 'LOGISTICS' AND status NOT IN ('RESOLVED', 'CLOSED'))::int AS logistics_open,
               COUNT(*) FILTER (WHERE department = 'WAREHOUSE' AND status NOT IN ('RESOLVED', 'CLOSED'))::int AS warehouse_open,
               COUNT(*) FILTER (WHERE department = 'SUPPORT' AND status NOT IN ('RESOLVED', 'CLOSED'))::int AS support_open,
-              COUNT(*) FILTER (WHERE department = 'ACCOUNTS' AND status NOT IN ('RESOLVED', 'CLOSED'))::int AS accounts_open
+              COUNT(*) FILTER (WHERE department = 'ACCOUNTS' AND status NOT IN ('RESOLVED', 'CLOSED'))::int AS accounts_open,
+              COUNT(*) FILTER (WHERE COALESCE(TRIM(assigned_agent), '') = '' AND status NOT IN ('RESOLVED', 'CLOSED'))::int AS unassigned_open,
+              ROUND(AVG(EXTRACT(EPOCH FROM (first_response_at - created_at)) / 60.0) FILTER (WHERE first_response_at IS NOT NULL), 1) AS avg_frt_min,
+              ROUND(AVG(EXTRACT(EPOCH FROM (resolved_at - created_at)) / 3600.0) FILTER (WHERE resolved_at IS NOT NULL), 1) AS avg_mttr_hours,
+              ROUND(AVG(csat_score)::numeric, 2) FILTER (WHERE csat_score IS NOT NULL) AS csat_avg,
+              COUNT(*) FILTER (WHERE csat_score IS NOT NULL)::int AS csat_count,
+              COALESCE(SUM(reopened_count), 0)::int AS reopened_total
             FROM cb_support_tickets
             WHERE tenant_id = %s::uuid
             """,
@@ -519,6 +599,11 @@ def list_tickets(
               AND (%s = 'ALL' OR LOWER(COALESCE(t.state, '')) = LOWER(%s))
               AND (%s = 'ALL' OR LOWER(COALESCE(t.city, '')) = LOWER(%s))
               AND (%s = 'ALL' OR (%s = 'TRUE' AND t.sla_breached = TRUE) OR (%s = 'FALSE' AND t.sla_breached = FALSE))
+              AND (
+                %s = 'ALL'
+                OR (%s = 'UNASSIGNED' AND COALESCE(TRIM(t.assigned_agent), '') = '')
+                OR LOWER(COALESCE(t.assigned_agent, '')) = LOWER(%s)
+              )
               AND (
                 %s = ''
                 OR t.ticket_number ILIKE '%%' || %s || '%%'
@@ -547,6 +632,9 @@ def list_tickets(
                 sla_breached.upper(),
                 sla_breached.upper(),
                 sla_breached.upper(),
+                assigned_agent,
+                assigned_agent.upper(),
+                assigned_agent,
                 search,
                 search,
                 search,
@@ -646,6 +734,7 @@ def _db_commit_ticket_reply(
     window_active: bool,
     digits: str,
     full_text: str,
+    human_takeover_hours: int = 12,
 ) -> dict[str, Any]:
     with db.connection() as conn:
         updated = conn.execute(
@@ -653,13 +742,19 @@ def _db_commit_ticket_reply(
             UPDATE cb_support_tickets
             SET
               status = %s,
+              assigned_agent = COALESCE(NULLIF(TRIM(assigned_agent), ''), %s),
+              human_takeover_until = CASE
+                WHEN %s IN ('RESOLVED', 'CLOSED') THEN NULL
+                WHEN %s::int > 0 THEN NOW() + (%s::int * INTERVAL '1 hour')
+                ELSE human_takeover_until
+              END,
               first_response_at = COALESCE(first_response_at, NOW()),
               resolved_at = CASE WHEN %s IN ('RESOLVED', 'CLOSED') THEN COALESCE(resolved_at, NOW()) ELSE resolved_at END,
               updated_at = NOW()
             WHERE id = %s::uuid
             RETURNING *
             """,
-            (new_status, new_status, ticket_id),
+            (new_status, actor, new_status, human_takeover_hours, human_takeover_hours, new_status, ticket_id),
         ).fetchone()
         conn.execute(
             """
@@ -729,19 +824,21 @@ async def reply_to_ticket(ticket_id: str, req: TicketReplyRequest) -> dict[str, 
         window_active=window_active,
         digits=digits,
         full_text=full_text,
+        human_takeover_hours=req.human_takeover_hours,
     )
 
     return {"ok": True, "usedTemplateFallback": used_template, "careWindowActive": window_active, "ticket": updated}
 
 
-@app.patch("/api/care/tickets/{ticket_id}")
-def update_ticket(ticket_id: str, req: TicketPatchRequest) -> dict[str, Any]:
+def _db_patch_ticket(ticket_id: str, req: TicketPatchRequest) -> tuple[dict[str, Any], dict[str, Any], bool]:
     with db.connection() as conn:
         current = conn.execute(
             """
-            SELECT t.*
+            SELECT t.*, COALESCE(g.last_inbound_wa_at, fm.last_inbound_wa_at) AS last_inbound_wa_at
             FROM cb_support_tickets t
             JOIN cb_tenants tn ON tn.id = t.tenant_id AND tn.tenant_slug = %s
+            LEFT JOIN cb_vendor_groups g ON g.id = t.group_id
+            LEFT JOIN cb_franchisee_master fm ON fm.tenant_id = t.tenant_id AND fm.rmf_code = t.rmf_code
             WHERE t.id = %s::uuid
             LIMIT 1
             """,
@@ -755,6 +852,7 @@ def update_ticket(ticket_id: str, req: TicketPatchRequest) -> dict[str, Any]:
         prio_val = req.priority.upper() if req.priority else current["priority"]
         agent_val = req.assigned_agent if req.assigned_agent is not None else current.get("assigned_agent")
         res_code = req.resolution_code if req.resolution_code is not None else current.get("resolution_code")
+        reopened_inc = 1 if current["status"] in ("RESOLVED", "CLOSED") and status_val in ("OPEN", "IN_PROGRESS") else 0
 
         updated = conn.execute(
             """
@@ -765,13 +863,15 @@ def update_ticket(ticket_id: str, req: TicketPatchRequest) -> dict[str, Any]:
               priority = %s,
               assigned_agent = %s,
               resolution_code = %s,
+              reopened_count = COALESCE(reopened_count, 0) + %s,
+              human_takeover_until = CASE WHEN %s IN ('RESOLVED', 'CLOSED') THEN NULL ELSE human_takeover_until END,
               first_response_at = COALESCE(first_response_at, NOW()),
               resolved_at = CASE WHEN %s IN ('RESOLVED', 'CLOSED') THEN COALESCE(resolved_at, NOW()) ELSE NULL END,
               updated_at = NOW()
             WHERE id = %s::uuid
             RETURNING *
             """,
-            (status_val, dept_val, prio_val, agent_val, res_code, status_val, ticket_id),
+            (status_val, dept_val, prio_val, agent_val, res_code, reopened_inc, status_val, status_val, ticket_id),
         ).fetchone()
 
         change_note = req.note or f"Status={status_val}, Dept={dept_val}, Priority={prio_val}" + (f", Resolution={res_code}" if res_code else "")
@@ -803,8 +903,226 @@ def update_ticket(ticket_id: str, req: TicketPatchRequest) -> dict[str, Any]:
                 (f"Resolved ({res_code or 'CARE'}): {change_note[:120]}", current["group_id"]),
             )
         conn.commit()
+        assert updated is not None
+        newly_resolved = status_val in ("RESOLVED", "CLOSED") and current["status"] not in ("RESOLVED", "CLOSED")
+        return current, updated, newly_resolved
 
-    return {"ok": True, "ticket": updated}
+
+@app.patch("/api/care/tickets/{ticket_id}")
+async def update_ticket(ticket_id: str, req: TicketPatchRequest) -> dict[str, Any]:
+    current, updated, newly_resolved = await asyncio.to_thread(_db_patch_ticket, ticket_id, req)
+    csat_sent = False
+    if req.send_csat and newly_resolved:
+        digits = "".join(ch for ch in str(updated.get("whatsapp_no") or "") if ch.isdigit())
+        if len(digits) == 10:
+            digits = f"91{digits}"
+        window_active, _, _ = _care_window_status(current.get("last_inbound_wa_at"))
+        if len(digits) >= 10 and window_active:
+            csat_text = (
+                f"✅ *Ticket {updated['ticket_number']} Resolved*\n"
+                f"Was your concern resolved satisfactorily?"
+            )
+            csat_res = await _send_via_gateway(
+                phone_or_chat_id=f"{digits}@c.us",
+                text=csat_text,
+                buttons=[
+                    {"id": f"CSAT_YES:{ticket_id}", "title": "Yes, Resolved"},
+                    {"id": f"CSAT_REOPEN:{ticket_id}", "title": "Reopen Issue"},
+                ],
+            )
+            csat_sent = bool(csat_res.get("ok"))
+            if csat_sent:
+                with db.connection() as conn:
+                    conn.execute("UPDATE cb_support_tickets SET csat_sent_at = NOW() WHERE id = %s::uuid", (ticket_id,))
+                    conn.commit()
+
+    return {"ok": True, "csatSent": csat_sent, "ticket": updated}
+
+
+@app.post("/api/care/tickets/{ticket_id}/note")
+def add_internal_note(ticket_id: str, req: InternalNoteRequest) -> dict[str, Any]:
+    """Private internal agent note — logged on ticket timeline only, never sent to vendor."""
+    with db.connection() as conn:
+        tkt = conn.execute(
+            """
+            SELECT t.id, t.tenant_id FROM cb_support_tickets t
+            JOIN cb_tenants tn ON tn.id = t.tenant_id AND tn.tenant_slug = %s
+            WHERE t.id = %s::uuid LIMIT 1
+            """,
+            (req.tenant_slug, ticket_id),
+        ).fetchone()
+        if not tkt:
+            raise HTTPException(status_code=404, detail="Ticket not found")
+        ev = conn.execute(
+            """
+            INSERT INTO cb_ticket_events (ticket_id, tenant_id, event_type, actor, body, metadata_json)
+            VALUES (%s::uuid, %s::uuid, 'INTERNAL_NOTE', %s, %s, %s)
+            RETURNING *
+            """,
+            (ticket_id, tkt["tenant_id"], req.actor, req.note.strip(), Jsonb({"private": True})),
+        ).fetchone()
+        conn.execute("UPDATE cb_support_tickets SET updated_at = NOW() WHERE id = %s::uuid", (ticket_id,))
+        conn.commit()
+    return {"ok": True, "event": ev}
+
+
+@app.post("/api/care/tickets/{ticket_id}/viewing")
+def mark_ticket_viewing(ticket_id: str, req: ViewingRequest) -> dict[str, Any]:
+    """Collision guard: records which Care agent is actively viewing this ticket."""
+    with db.connection() as conn:
+        row = conn.execute(
+            """
+            UPDATE cb_support_tickets t
+            SET viewing_by = %s, viewing_at = NOW()
+            FROM cb_tenants tn
+            WHERE t.tenant_id = tn.id AND tn.tenant_slug = %s AND t.id = %s::uuid
+            RETURNING t.id, t.viewing_by, t.viewing_at
+            """,
+            (req.actor.strip()[:64], req.tenant_slug, ticket_id),
+        ).fetchone()
+        conn.commit()
+    if not row:
+        raise HTTPException(status_code=404, detail="Ticket not found")
+    return {"ok": True, **row}
+
+
+@app.post("/api/care/tickets/auto-assign")
+def auto_assign_tickets(req: AutoAssignRequest) -> dict[str, Any]:
+    """Round-robin auto-assignment across active CARE_AGENT and CARE_MANAGER users."""
+    with db.connection() as conn:
+        tenant = conn.execute("SELECT id FROM cb_tenants WHERE tenant_slug = %s LIMIT 1", (req.tenant_slug,)).fetchone()
+        if not tenant:
+            raise HTTPException(status_code=404, detail=f"Tenant not found: {req.tenant_slug}")
+        agents = conn.execute(
+            """
+            SELECT username, COALESCE(assigned_department, 'ALL') AS assigned_department, allowed_states
+            FROM cb_users
+            WHERE tenant_id = %s::uuid
+              AND is_active = TRUE
+              AND role IN ('CARE_AGENT', 'CARE_MANAGER')
+            ORDER BY username ASC
+            """,
+            (tenant["id"],),
+        ).fetchall()
+        if not agents:
+            return {"ok": True, "assignedCount": 0, "reason": "No active CARE_AGENT / CARE_MANAGER logins configured."}
+
+        dept_upper = req.department.upper()
+        unassigned = conn.execute(
+            """
+            SELECT id, ticket_number, department, state
+            FROM cb_support_tickets
+            WHERE tenant_id = %s::uuid
+              AND status IN ('OPEN', 'IN_PROGRESS', 'WAITING_VENDOR')
+              AND COALESCE(TRIM(assigned_agent), '') = ''
+              AND (%s = 'ALL' OR department = %s)
+            ORDER BY created_at ASC
+            LIMIT %s::int
+            """,
+            (tenant["id"], dept_upper, dept_upper, req.limit),
+        ).fetchall()
+
+        assigned_count = 0
+        idx = 0
+        for t in unassigned:
+            t_dept = str(t.get("department") or "SUPPORT").upper()
+            t_state = str(t.get("state") or "").strip().lower()
+            matching = [
+                a for a in agents
+                if (a["assigned_department"] in ("ALL", t_dept))
+                and (not a["allowed_states"] or not t_state or t_state in [s.lower() for s in a["allowed_states"]])
+            ]
+            pool_agents = matching or agents
+            chosen = pool_agents[idx % len(pool_agents)]
+            idx += 1
+            conn.execute(
+                "UPDATE cb_support_tickets SET assigned_agent = %s, updated_at = NOW() WHERE id = %s::uuid",
+                (chosen["username"], t["id"]),
+            )
+            conn.execute(
+                """
+                INSERT INTO cb_ticket_events (ticket_id, tenant_id, event_type, actor, body)
+                VALUES (%s::uuid, %s::uuid, 'AUTO_ASSIGN', 'care-engine', %s)
+                """,
+                (t["id"], tenant["id"], f"Auto-assigned to {chosen['username']} ({t_dept})"),
+            )
+            assigned_count += 1
+        conn.commit()
+    return {"ok": True, "assignedCount": assigned_count}
+
+
+@app.get("/api/care/macros")
+def list_care_macros(tenant_slug: str = "default-client", department: str = "ALL") -> dict[str, Any]:
+    with db.connection() as conn:
+        tenant = conn.execute("SELECT id FROM cb_tenants WHERE tenant_slug = %s LIMIT 1", (tenant_slug,)).fetchone()
+        if not tenant:
+            raise HTTPException(status_code=404, detail=f"Tenant not found: {tenant_slug}")
+        rows = conn.execute(
+            """
+            SELECT * FROM cb_care_macros
+            WHERE tenant_id = %s::uuid AND is_active = TRUE
+              AND (%s = 'ALL' OR department IN ('ALL', %s))
+            ORDER BY usage_count DESC, title ASC
+            """,
+            (tenant["id"], department.upper(), department.upper()),
+        ).fetchall()
+    return {"ok": True, "macros": rows}
+
+
+@app.post("/api/care/macros")
+def upsert_care_macro(req: MacroUpsertRequest) -> dict[str, Any]:
+    with db.connection() as conn:
+        tenant = conn.execute("SELECT id FROM cb_tenants WHERE tenant_slug = %s LIMIT 1", (req.tenant_slug,)).fetchone()
+        if not tenant:
+            raise HTTPException(status_code=404, detail=f"Tenant not found: {req.tenant_slug}")
+        if req.id:
+            row = conn.execute(
+                """
+                UPDATE cb_care_macros
+                SET title = %s, department = %s, language_code = %s, body_text = %s,
+                    resolution_code = %s, is_active = %s, updated_at = NOW()
+                WHERE id = %s::uuid AND tenant_id = %s::uuid
+                RETURNING *
+                """,
+                (req.title.strip(), req.department.upper(), req.language_code.lower(), req.body_text.strip(), req.resolution_code, req.is_active, req.id, tenant["id"]),
+            ).fetchone()
+            if not row:
+                raise HTTPException(status_code=404, detail="Macro not found")
+        else:
+            row = conn.execute(
+                """
+                INSERT INTO cb_care_macros (tenant_id, title, department, language_code, body_text, resolution_code, is_active)
+                VALUES (%s::uuid, %s, %s, %s, %s, %s, %s)
+                ON CONFLICT (tenant_id, title) DO UPDATE SET
+                  department = EXCLUDED.department,
+                  language_code = EXCLUDED.language_code,
+                  body_text = EXCLUDED.body_text,
+                  resolution_code = EXCLUDED.resolution_code,
+                  is_active = EXCLUDED.is_active,
+                  updated_at = NOW()
+                RETURNING *
+                """,
+                (tenant["id"], req.title.strip(), req.department.upper(), req.language_code.lower(), req.body_text.strip(), req.resolution_code, req.is_active),
+            ).fetchone()
+        conn.commit()
+    return {"ok": True, "macro": row}
+
+
+@app.delete("/api/care/macros/{macro_id}")
+def delete_care_macro(macro_id: str, tenant_slug: str = "default-client") -> dict[str, Any]:
+    with db.connection() as conn:
+        row = conn.execute(
+            """
+            DELETE FROM cb_care_macros m USING cb_tenants t
+            WHERE m.tenant_id = t.id AND t.tenant_slug = %s AND m.id = %s::uuid
+            RETURNING m.id
+            """,
+            (tenant_slug, macro_id),
+        ).fetchone()
+        conn.commit()
+    if not row:
+        raise HTTPException(status_code=404, detail="Macro not found")
+    return {"ok": True, "id": macro_id}
 
 
 @app.patch("/api/care/items/{item_id}")
@@ -893,7 +1211,12 @@ async def check_sla_breaches(tenant_slug: str = "default-client") -> dict[str, A
             lines = [f"⏰ *SLA Breach Alert ({len(breached)} overdue Customer Care tickets)*"]
             for t in breached[:8]:
                 lines.append(f"• *{t['ticket_number']}* [{t['priority']} / {t['department']}] — {t['enterprise_name']}")
-            res = await _send_via_gateway(phone_or_chat_id=f"{digits}@c.us", text="\n".join(lines), is_support_alert=True)
+            res = await _send_via_gateway(
+                phone_or_chat_id=f"{digits}@c.us",
+                text="\n".join(lines),
+                is_support_alert=True,
+                use_template_if_expired=True,
+            )
             alert_sent = bool(res.get("ok"))
 
     return {"ok": True, "breachedCount": len(breached), "alertSent": alert_sent, "breachedTickets": breached}
@@ -946,6 +1269,8 @@ class ChatbotQueryRequest(BaseModel):
     group_id: str | None = None
     whatsapp_no: str | None = None
     message_text: str = Field(..., min_length=1)
+    button_payload: str | None = None
+    has_media: bool = False
     notify_department: bool = True
 
 
@@ -1021,10 +1346,11 @@ def delete_faq(faq_id: str, tenant_slug: str = "default-client") -> dict[str, An
 def _db_chatbot_lookup_and_faq(
     req: ChatbotQueryRequest,
     *,
-    is_complaint: bool,
-    wants_status: bool,
+    intent: str,
+    confidence: float,
 ) -> dict[str, Any]:
     msg = req.message_text.strip()
+    btn = (req.button_payload or "").strip()
     digits = "".join(ch for ch in str(req.whatsapp_no or "") if ch.isdigit())
     with db.connection() as conn:
         tenant = conn.execute("SELECT id FROM cb_tenants WHERE tenant_slug = %s LIMIT 1", (req.tenant_slug,)).fetchone()
@@ -1049,7 +1375,98 @@ def _db_chatbot_lookup_and_faq(
                 (tenant["id"], digits[-10:]),
             ).fetchone()
 
-        # Load last 5 turns for this phone so chatbot & Customer Care triage see conversation context
+        # Check CSAT buttons first: CSAT_YES:<uuid> / CSAT_REOPEN:<uuid>
+        csat_yes = re.match(r"^CSAT_YES:([0-9a-fA-F-]{36})$", btn)
+        csat_reopen = re.match(r"^CSAT_REOPEN:([0-9a-fA-F-]{36})$", btn)
+        if csat_yes:
+            tid = csat_yes.group(1)
+            conn.execute(
+                "UPDATE cb_support_tickets SET csat_score = 5, csat_responded_at = NOW() WHERE id = %s::uuid AND tenant_id = %s::uuid",
+                (tid, tenant["id"]),
+            )
+            reply = "🙏 Thank you for confirming! We appreciate your feedback."
+            conn.execute(
+                """
+                INSERT INTO cb_message_logs (tenant_id, group_id, direction, whatsapp_no, stage, message_body, parsed_intent, resolved_by, bot_intent, bot_confidence)
+                VALUES (%s::uuid, %s::uuid, 'OUTBOUND', %s, 'CSAT_BOT', %s, 'CSAT_YES', 'RESOLVED_BY_BOT', 'CSAT_YES', 1.0)
+                """,
+                (tenant["id"], (group_row or {}).get("id"), digits or req.whatsapp_no or "", reply),
+            )
+            conn.commit()
+            return {"handled": True, "response": {"ok": True, "mode": "CSAT_RECORDED", "escalated": False, "replyText": reply, "alertSent": False}}
+
+        if csat_reopen:
+            tid = csat_reopen.group(1)
+            conn.execute(
+                """
+                UPDATE cb_support_tickets
+                SET status = 'OPEN', csat_score = 1, csat_responded_at = NOW(),
+                    reopened_count = COALESCE(reopened_count, 0) + 1,
+                    sla_due_at = NOW() + INTERVAL '4 hours', updated_at = NOW()
+                WHERE id = %s::uuid AND tenant_id = %s::uuid
+                """,
+                (tid, tenant["id"]),
+            )
+            conn.execute(
+                """
+                INSERT INTO cb_ticket_events (ticket_id, tenant_id, event_type, actor, body)
+                VALUES (%s::uuid, %s::uuid, 'CSAT_REOPEN', 'Vendor', 'Vendor clicked Reopen Issue from WhatsApp CSAT survey.')
+                """,
+                (tid, tenant["id"]),
+            )
+            reply = "🔄 We have *reopened* your support ticket with priority. Our Customer Care team will follow up right away."
+            conn.commit()
+            return {"handled": True, "response": {"ok": True, "mode": "CSAT_REOPENED", "escalated": True, "replyText": reply, "alertSent": False}}
+
+        if btn.startswith("FAQ_HELPFUL"):
+            faq_id_match = re.match(r"^FAQ_HELPFUL:([0-9a-fA-F-]{36})$", btn)
+            if faq_id_match:
+                conn.execute("UPDATE cb_message_logs SET helpful_vote = 'HELPFUL' WHERE tenant_id = %s::uuid AND faq_id = %s::uuid", (tenant["id"], faq_id_match.group(1)))
+            reply = "👍 Glad that helped! Message here anytime if you need dispatch status or support."
+            conn.commit()
+            return {"handled": True, "response": {"ok": True, "mode": "FAQ_FEEDBACK", "escalated": False, "replyText": reply, "alertSent": False}}
+
+        # Check active Human Agent Takeover lock (mute bot while agent handles ticket)
+        active_ticket = None
+        if digits and btn not in ("TALK_TO_AGENT", "BOT_STATUS", "BOT_FAQ"):
+            active_ticket = conn.execute(
+                """
+                SELECT * FROM cb_support_tickets
+                WHERE tenant_id = %s::uuid
+                  AND REGEXP_REPLACE(COALESCE(whatsapp_no, ''), '\\D', '', 'g') LIKE '%%' || %s
+                  AND status IN ('OPEN', 'IN_PROGRESS', 'WAITING_VENDOR')
+                ORDER BY created_at DESC
+                LIMIT 1
+                """,
+                (tenant["id"], digits[-10:]),
+            ).fetchone()
+            if active_ticket and active_ticket.get("human_takeover_until"):
+                ht_until = active_ticket["human_takeover_until"]
+                if ht_until.tzinfo is None:
+                    ht_until = ht_until.replace(tzinfo=timezone.utc)
+                if ht_until > datetime.now(timezone.utc) and intent not in ("DELIVERY_COMPLAINT", "PAYMENT_OR_BILLING"):
+                    conn.execute(
+                        """
+                        INSERT INTO cb_ticket_events (ticket_id, tenant_id, event_type, actor, body)
+                        VALUES (%s::uuid, %s::uuid, 'VENDOR_MSG', 'Vendor', %s)
+                        """,
+                        (active_ticket["id"], tenant["id"], msg),
+                    )
+                    conn.execute("UPDATE cb_support_tickets SET updated_at = NOW() WHERE id = %s::uuid", (active_ticket["id"],))
+                    conn.commit()
+                    return {
+                        "handled": True,
+                        "response": {
+                            "ok": True,
+                            "mode": "HUMAN_HANDOVER_MUTED",
+                            "escalated": False,
+                            "ticketId": str(active_ticket["id"]),
+                            "replyText": "",
+                            "alertSent": False,
+                        },
+                    }
+
+        # Load last 5 turns for conversation context
         recent_history: list[str] = []
         if digits:
             hist_rows = conn.execute(
@@ -1068,27 +1485,41 @@ def _db_chatbot_lookup_and_faq(
                 role_label = "Vendor" if str(hr.get("direction") or "").upper() == "INBOUND" else "Bot"
                 recent_history.append(f"{role_label}: {str(hr.get('message_body') or '')[:140]}")
 
-        if not is_complaint and not wants_status and _is_small_talk_greeting(msg):
+        lang_hint = _detect_language(msg, (group_row or {}).get("state") or "")
+
+        if (btn == "BOT_MENU" or (_is_small_talk_greeting(msg) and intent not in ("DELIVERY_COMPLAINT", "ORDER_STATUS_LOOKUP", "REQUEST_HUMAN_AGENT"))):
             vendor_name = (group_row or {}).get("enterprise_name") or "Partner"
             reply = (
                 f"🙏 Namaste *{vendor_name}*!\n"
-                f"You can ask here anytime:\n"
-                f"• Reply *1* if your material has arrived\n"
-                f"• Reply *2* if delivery is delayed\n"
+                f"How can we assist you today?\n"
                 f"• Send *status* to check your latest dispatch & courier\n"
-                f"• Or describe any shortage / damage / billing issue to open a support ticket."
+                f"• Ask any *FAQ* (invoice copy, damage claim policy, courier timelines)\n"
+                f"• Or describe any *shortage / damage / billing issue* to reach Customer Care."
             )
             conn.execute(
                 """
-                INSERT INTO cb_message_logs (tenant_id, group_id, direction, whatsapp_no, stage, message_body, parsed_intent, resolved_by)
-                VALUES (%s::uuid, %s::uuid, 'OUTBOUND', %s, 'GREETING_BOT', %s, 'GREETING', 'RESOLVED_BY_BOT')
+                INSERT INTO cb_message_logs (tenant_id, group_id, direction, whatsapp_no, stage, message_body, parsed_intent, resolved_by, bot_intent, bot_confidence)
+                VALUES (%s::uuid, %s::uuid, 'OUTBOUND', %s, 'GREETING_BOT', %s, 'GREETING', 'RESOLVED_BY_BOT', 'GREETING', 0.95)
                 """,
                 (tenant["id"], (group_row or {}).get("id"), digits or req.whatsapp_no or "", reply),
             )
             conn.commit()
-            return {"handled": True, "response": {"ok": True, "mode": "GREETING_BOT", "escalated": False, "replyText": reply, "alertSent": False}}
+            return {
+                "handled": True,
+                "response": {
+                    "ok": True,
+                    "mode": "GREETING_BOT",
+                    "escalated": False,
+                    "replyText": reply,
+                    "replyButtons": [
+                        {"id": "BOT_STATUS", "title": "Check Dispatch Status"},
+                        {"id": "TALK_TO_AGENT", "title": "Talk to Support"},
+                    ],
+                    "alertSent": False,
+                },
+            }
 
-        if wants_status and not is_complaint and group_row:
+        if (btn == "BOT_STATUS" or intent == "ORDER_STATUS_LOOKUP") and group_row:
             bdate = group_row["billing_date"].strftime("%d-%m-%Y") if hasattr(group_row["billing_date"], "strftime") else str(group_row["billing_date"])
             reply = (
                 f"📦 *Live Dispatch Status — {group_row['enterprise_name']}*\n"
@@ -1101,29 +1532,29 @@ def _db_chatbot_lookup_and_faq(
             )
             conn.execute(
                 """
-                INSERT INTO cb_message_logs (tenant_id, group_id, direction, whatsapp_no, stage, message_body, parsed_intent, resolved_by)
-                VALUES (%s::uuid, %s::uuid, 'OUTBOUND', %s, 'CHATBOT_LOOKUP', %s, 'ORDER_STATUS', 'RESOLVED_BY_BOT')
+                INSERT INTO cb_message_logs (tenant_id, group_id, direction, whatsapp_no, stage, message_body, parsed_intent, resolved_by, bot_intent, bot_confidence)
+                VALUES (%s::uuid, %s::uuid, 'OUTBOUND', %s, 'CHATBOT_LOOKUP', %s, 'ORDER_STATUS', 'RESOLVED_BY_BOT', %s, %s)
                 """,
-                (tenant["id"], group_row["id"], group_row.get("whatsapp_no") or req.whatsapp_no or "", reply),
+                (tenant["id"], group_row["id"], group_row.get("whatsapp_no") or req.whatsapp_no or "", reply, intent, confidence),
             )
             conn.commit()
             return {"handled": True, "response": {"ok": True, "mode": "ORDER_STATUS_BOT", "escalated": False, "replyText": reply, "alertSent": False}}
 
-        if not is_complaint:
+        if btn != "TALK_TO_AGENT" and intent in ("FAQ_POLICY_QUESTION", "PAYMENT_OR_BILLING", "ORDER_STATUS_LOOKUP", "UNCLEAR"):
             faqs = conn.execute(
                 "SELECT * FROM cb_faqs WHERE tenant_id = %s::uuid AND is_active = TRUE",
                 (tenant["id"],),
             ).fetchall()
-            matched_faq = _match_best_faq(msg, faqs)
+            matched_faq, faq_score = _match_best_faq_scored(msg, faqs, language_code=lang_hint)
             if matched_faq:
                 conn.execute("UPDATE cb_faqs SET hit_count = hit_count + 1 WHERE id = %s::uuid", (matched_faq["id"],))
-                reply = f"💡 *{matched_faq['question']}*\n{matched_faq['answer_text']}\n\n_(If you still need our team, reply with your issue and we will open a support ticket.)_"
+                reply = f"💡 *{matched_faq['question']}*\n{matched_faq['answer_text']}\n\n_(Still need help? Tap *Talk to Agent* below.)_"
                 conn.execute(
                     """
-                    INSERT INTO cb_message_logs (tenant_id, group_id, direction, whatsapp_no, stage, message_body, parsed_intent, resolved_by)
-                    VALUES (%s::uuid, %s::uuid, 'OUTBOUND', %s, 'FAQ_BOT', %s, 'FAQ_MATCH', 'RESOLVED_BY_BOT')
+                    INSERT INTO cb_message_logs (tenant_id, group_id, direction, whatsapp_no, stage, message_body, parsed_intent, resolved_by, bot_intent, bot_confidence, faq_id)
+                    VALUES (%s::uuid, %s::uuid, 'OUTBOUND', %s, 'FAQ_BOT', %s, 'FAQ_MATCH', 'RESOLVED_BY_BOT', %s, %s, %s::uuid)
                     """,
-                    (tenant["id"], (group_row or {}).get("id"), req.whatsapp_no or "", reply),
+                    (tenant["id"], (group_row or {}).get("id"), req.whatsapp_no or "", reply, intent, min(1.0, faq_score / 10.0), matched_faq["id"]),
                 )
                 conn.commit()
                 return {
@@ -1133,7 +1564,12 @@ def _db_chatbot_lookup_and_faq(
                         "mode": "FAQ_BOT",
                         "escalated": False,
                         "faqId": str(matched_faq["id"]),
+                        "faqScore": faq_score,
                         "replyText": reply,
+                        "replyButtons": [
+                            {"id": f"FAQ_HELPFUL:{matched_faq['id']}", "title": "Helpful"},
+                            {"id": "TALK_TO_AGENT", "title": "Talk to Agent"},
+                        ],
                         "alertSent": False,
                     },
                 }
@@ -1142,38 +1578,31 @@ def _db_chatbot_lookup_and_faq(
             "handled": False,
             "resolvedGroupId": str(group_row["id"]) if group_row else req.group_id,
             "conversationHistory": recent_history,
+            "clarificationCount": int((active_ticket or {}).get("clarification_count") or 0),
         }
 
 
 @app.post("/api/care/chatbot")
 async def resolve_whatsapp_chatbot(req: ChatbotQueryRequest) -> dict[str, Any]:
-    """3-Tier WhatsApp Bot: (1) Greeting Guard / Order Status / FAQ, (2) Multi-turn Context, (3) Care Ticket Escalation."""
+    """3-Tier WhatsApp Bot: (1) Interactive/CSAT/Human-Mute Guard, (2) Intent + Semantic FAQ, (3) Resilient LangGraph Care Escalation."""
     msg = req.message_text.strip()
-    low = msg.lower()
-    is_complaint = bool(
-        re.search(
-            r"\b(damag|broken|short|missing|wrong item|defective|leak|crush|not arrived|not received|delay|late|complain|issue|problem|agent|human|helpdesk|support)\b"
-            r"|(tut|toot|kharab|kam hai|nahi mila|nahi aaya|galat|milala nahi|नुकसान|खराब|कमी|मिळाले नाही)",
-            low,
-        )
-    )
-    wants_status = bool(
-        re.search(
-            r"\b(status|track|tracking|docket|lr number|lr no|awb|courier|dispatch|dispatched|invoice|bill copy|when will|kab aayega|kahan hai|kuthe)\b",
-            low,
-        )
-    )
+    btn = (req.button_payload or "").strip()
+
+    if btn == "TALK_TO_AGENT":
+        intent_info = {"intent": "REQUEST_HUMAN_AGENT", "confidence": 1.0}
+    else:
+        intent_info = await classify_bot_intent(msg, settings, has_media=req.has_media)
 
     bot_outcome = await asyncio.to_thread(
         _db_chatbot_lookup_and_faq,
         req,
-        is_complaint=is_complaint,
-        wants_status=wants_status,
+        intent=intent_info["intent"],
+        confidence=float(intent_info.get("confidence") or 0.75),
     )
     if bot_outcome.get("handled"):
         return bot_outcome["response"]
 
-    # Tier 2: Escalate real delivery complaints or unknown questions to Customer Care LangGraph Triage
+    # Tier 3: Escalate to Resilient Multi-Node LangGraph Care Triage
     triage_out = await triage_issue(
         TriageRequest(
             tenant_slug=req.tenant_slug,
@@ -1181,6 +1610,8 @@ async def resolve_whatsapp_chatbot(req: ChatbotQueryRequest) -> dict[str, Any]:
             whatsapp_no=req.whatsapp_no,
             message_text=msg,
             conversation_history=bot_outcome.get("conversationHistory") or [],
+            has_media=req.has_media,
+            clarification_count=int(bot_outcome.get("clarificationCount") or 0),
             source_channel="WHATSAPP_CUSTOM",
             notify_department=req.notify_department,
         )
@@ -1190,6 +1621,8 @@ async def resolve_whatsapp_chatbot(req: ChatbotQueryRequest) -> dict[str, Any]:
         "ok": True,
         "mode": "CARE_ESCALATION",
         "escalated": True,
+        "botIntent": intent_info["intent"],
+        "confidence": triage_out.get("confidence", 0.85),
         "alertSent": bool(triage_out.get("alertSent")),
         "ticket": ticket,
         "replyText": ticket.get("suggested_reply") or f"Your message has been logged under Ticket {ticket.get('ticket_number', '')}.",

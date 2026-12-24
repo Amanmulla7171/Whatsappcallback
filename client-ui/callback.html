@@ -624,6 +624,38 @@
               <div id="repChannelStatus" class="muted" style="margin-top:10px;"></div>
             </div>
           </div>
+
+          <div class="card" id="repAnalyticsSection" style="margin-top:16px;">
+            <div class="card-head">
+              <div>
+                <h2>Industry MIS Scorecards</h2>
+                <p class="muted">Live Courier, State Risk, Bot Deflection, Care SLA &amp; Calling Analytics</p>
+              </div>
+              <button id="repRefreshAnalyticsBtn" class="btn btn-ghost btn-sm" type="button">Refresh Scorecards</button>
+            </div>
+            <div class="kpi-grid" style="margin-bottom:12px;">
+              <div class="kpi-card kpi-blue"><div class="kpi-top"><span class="kpi-label">Total Batches</span></div><strong class="kpi-value tabular" id="anaTotalBatches">-</strong></div>
+              <div class="kpi-card kpi-green"><div class="kpi-top"><span class="kpi-label">Confirm Rate</span></div><strong class="kpi-value tabular" id="anaConfirmRate">-</strong></div>
+              <div class="kpi-card kpi-red"><div class="kpi-top"><span class="kpi-label">Value At Risk</span></div><strong class="kpi-value tabular" id="anaValueAtRisk">-</strong></div>
+              <div class="kpi-card kpi-green"><div class="kpi-top"><span class="kpi-label">Bot Deflection</span></div><strong class="kpi-value tabular" id="anaBotDeflectRate">-</strong></div>
+              <div class="kpi-card kpi-blue"><div class="kpi-top"><span class="kpi-label">Care Avg FRT</span></div><strong class="kpi-value tabular" id="anaCareAvgFrt">-</strong></div>
+              <div class="kpi-card kpi-green"><div class="kpi-top"><span class="kpi-label">Care CSAT</span></div><strong class="kpi-value tabular" id="anaCareCsat">-</strong></div>
+            </div>
+            <div class="multi-filter-bar" id="anaSubTabs" style="margin-bottom:10px;">
+              <button type="button" class="btn btn-primary btn-sm ana-sub-btn active" data-ana="courier">Courier Scorecard</button>
+              <button type="button" class="btn btn-ghost btn-sm ana-sub-btn" data-ana="state">State &amp; Risk</button>
+              <button type="button" class="btn btn-ghost btn-sm ana-sub-btn" data-ana="care">Care SLA &amp; CSAT</button>
+              <button type="button" class="btn btn-ghost btn-sm ana-sub-btn" data-ana="faq">Top FAQs</button>
+              <button type="button" class="btn btn-ghost btn-sm ana-sub-btn" data-ana="unmatched">Unmatched Bot Queries</button>
+              <button type="button" class="btn btn-ghost btn-sm ana-sub-btn" data-ana="calling">Calling Funnel</button>
+            </div>
+            <div class="table-wrap">
+              <table class="data-table">
+                <thead id="anaTableHead"></thead>
+                <tbody id="anaTableBody"><tr><td class="empty-cell">Click "Refresh Scorecards" to load analytics.</td></tr></tbody>
+              </table>
+            </div>
+          </div>
         </section>
 
         <!-- TAB 6: STATE TIMING & CALLBACK RULES -->

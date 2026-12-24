@@ -480,10 +480,10 @@ test('Scale Benchmark: CB-01 validator/consolidator handles 5,000 dispatch rows 
   assert.ok(elapsedMs < 3000, `5,000 rows consolidation took ${elapsedMs}ms`);
 });
 
-test('All 5 n8n Workflows (CB-01..CB-05): valid JSON, syntax-valid Code nodes, env API keys, Cloud API fast pacing, & CB-03/CB-04 logic', () => {
+test('All 7 n8n Workflows (CB-00..CB-06): valid JSON, syntax-valid Code nodes, env API keys, Cloud API fast pacing, & CB-03/CB-04 logic', () => {
   const wfDir = path.resolve(import.meta.dirname, '../../workflows');
   const files = fs.readdirSync(wfDir).filter(f => f.endsWith('.json')).sort();
-  assert.equal(files.length, 5);
+  assert.equal(files.length, 7);
 
   let codeCount = 0;
   let pgCount = 0;

@@ -791,12 +791,13 @@ export function createHttpServer(
               role: user.role,
               tenantSlug: user.tenant_slug || 'default-client',
               allowedStates: Array.isArray(user.allowed_states) ? user.allowed_states : [],
+              assignedDepartment: user.assigned_department || 'ALL',
             };
             const targetLoc =
               user.role === 'CALLBACK_MANAGER' || user.role === 'CALLBACK_OPERATOR'
                 ? '/callback'
-                : user.role === 'CARE_AGENT'
-                  ? '/#care'
+                : user.role === 'CARE_MANAGER' || user.role === 'CARE_AGENT'
+                  ? '/care'
                   : '/';
             res.writeHead(302, {
               Location: targetLoc,
@@ -1081,7 +1082,8 @@ export function createHttpServer(
 
     const adminPagePaths = new Set(['/control-plane', '/system', '/api-keys', '/api-key', '/n8n', '/gateway', '/qr']);
     if (adminPagePaths.has(url.pathname) && session && !isRoleAllowed(session, ['SUPER_ADMIN'])) {
-      res.writeHead(302, { Location: '/callback' });
+      const dest = session.role === 'CARE_MANAGER' || session.role === 'CARE_AGENT' ? '/care' : '/callback';
+      res.writeHead(302, { Location: dest });
       res.end();
       return;
     }
@@ -1124,7 +1126,23 @@ export function createHttpServer(
     }
 
     if (method === 'GET' && (url.pathname === '/callback' || url.pathname === '/callback-portal')) {
+      if (session && (session.role === 'CARE_MANAGER' || session.role === 'CARE_AGENT')) {
+        res.writeHead(302, { Location: '/care' });
+        res.end();
+        return;
+      }
       if (await serveStaticFile(res, path.join(config.CLIENT_UI_DIR, 'callback.html'), 'text/html; charset=utf-8')) {
+        return;
+      }
+    }
+
+    if (method === 'GET' && (url.pathname === '/care' || url.pathname === '/care-portal')) {
+      if (session && (session.role === 'CALLBACK_MANAGER' || session.role === 'CALLBACK_OPERATOR')) {
+        res.writeHead(302, { Location: '/callback' });
+        res.end();
+        return;
+      }
+      if (await serveStaticFile(res, path.join(config.CLIENT_UI_DIR, 'care.html'), 'text/html; charset=utf-8')) {
         return;
       }
     }
@@ -1132,6 +1150,11 @@ export function createHttpServer(
     if (method === 'GET' && (url.pathname === '/' || url.pathname === '/portal')) {
       if (session && (session.role === 'CALLBACK_MANAGER' || session.role === 'CALLBACK_OPERATOR')) {
         res.writeHead(302, { Location: '/callback' });
+        res.end();
+        return;
+      }
+      if (session && (session.role === 'CARE_MANAGER' || session.role === 'CARE_AGENT')) {
+        res.writeHead(302, { Location: '/care' });
         res.end();
         return;
       }

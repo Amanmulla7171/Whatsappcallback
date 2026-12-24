@@ -1,0 +1,587 @@
+<!DOCTYPE html>
+<html lang="en" data-theme="light">
+
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>Customer Care Department &mdash; Omnichannel SLA Workspace</title>
+  <script>
+    (function () {
+      try {
+        var saved = localStorage.getItem('cb_portal_theme_v1');
+        var theme = saved === 'dark' || saved === 'light'
+          ? saved
+          : (window.matchMedia && window.matchMedia('(prefers-color-scheme: dark)').matches ? 'dark' : 'light');
+        document.documentElement.setAttribute('data-theme', theme);
+      } catch (e) { }
+    })();
+  </script>
+  <link rel="stylesheet" href="./styles.css" />
+</head>
+
+<body>
+  <div id="sidebarBackdrop" class="sidebar-backdrop hidden" aria-hidden="true"></div>
+
+  <div class="saas-layout" id="saasLayout">
+    <aside class="sidebar" id="appSidebar" aria-label="Customer Care Navigation">
+      <div class="sidebar-header">
+        <div class="brand-lockup">
+          <div class="brand-mark" aria-hidden="true">CC</div>
+          <div class="brand-text">
+            <span class="brand-name">Care Desk</span>
+            <span class="brand-sub">Customer Care Dept</span>
+          </div>
+        </div>
+        <button id="sidebarCollapseBtn" class="icon-btn sidebar-collapse-btn" type="button" title="Collapse sidebar"
+          aria-label="Collapse sidebar">
+          <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"
+            stroke-linecap="round" stroke-linejoin="round">
+            <rect width="18" height="18" x="3" y="3" rx="2" />
+            <path d="M9 3v18" />
+            <path d="m15 15-3-3 3-3" />
+          </svg>
+        </button>
+      </div>
+
+      <nav class="sidebar-nav tabs" role="tablist" aria-label="Customer Care Modules">
+        <div class="nav-group-label">Care Operations</div>
+
+        <button class="tab nav-item active" data-tab="care" type="button" role="tab" aria-selected="true">
+          <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
+            <path d="M21 15a2 2 0 0 1-2 2H7l-4 4V5a2 2 0 0 1 2-2h14a2 2 0 0 1 2 2z" />
+          </svg>
+          <span class="nav-label">Care Ticket Inbox</span>
+          <span class="nav-pill nav-pill-red" id="navCareCount">0</span>
+        </button>
+
+        <button class="tab nav-item" data-tab="faq" type="button" role="tab" aria-selected="false">
+          <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
+            <circle cx="12" cy="12" r="10" />
+            <path d="M9.09 9a3 3 0 0 1 5.83 1c0 2-3 3-3 3" />
+            <path d="M12 17h.01" />
+          </svg>
+          <span class="nav-label">FAQ Bot &amp; Macros</span>
+        </button>
+
+        <button class="tab nav-item" data-tab="calling" type="button" role="tab" aria-selected="false">
+          <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
+            <path d="M22 16.92v3a2 2 0 0 1-2.18 2 19.79 19.79 0 0 1-8.63-3.07 19.5 19.5 0 0 1-6-6 19.79 19.79 0 0 1-3.07-8.67A2 2 0 0 1 4.11 2h3a2 2 0 0 1 2 1.72 12.84 12.84 0 0 0 .7 2.81 2 2 0 0 1-.45 2.11L8.09 9.91a16 16 0 0 0 6 6l1.27-1.27a2 2 0 0 1 2.11-.45 12.84 12.84 0 0 0 2.81.7A2 2 0 0 1 22 16.92z" />
+          </svg>
+          <span class="nav-label">Voice Call Logs</span>
+          <span class="nav-pill nav-pill-amber" id="navCallingCount">0</span>
+        </button>
+
+        <div class="nav-group-label">MIS &amp; Exports</div>
+
+        <button class="tab nav-item" data-tab="reports" type="button" role="tab" aria-selected="false">
+          <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
+            <path d="M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8z" />
+            <polyline points="14 2 14 8 20 8" />
+          </svg>
+          <span class="nav-label">SLA &amp; Analytics</span>
+        </button>
+      </nav>
+
+      <div class="sidebar-footer">
+        <div class="sidebar-links hidden" id="superAdminLinksWrap">
+          <a href="/portal" class="sidebar-util-link" title="Full Multi-Department Suite">
+            <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
+              <path d="M5 12h14" />
+              <path d="m12 5 7 7-7 7" />
+            </svg>
+            <span class="nav-label">All Departments</span>
+          </a>
+          <a href="/callback" class="sidebar-util-link" title="Callback Service Portal">
+            <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
+              <path d="M16 21v-2a4 4 0 0 0-4-4H6a4 4 0 0 0-4 4v2" />
+              <circle cx="9" cy="7" r="4" />
+            </svg>
+            <span class="nav-label">Callback Portal</span>
+          </a>
+        </div>
+
+        <div class="sidebar-actions-bottom">
+          <button id="themeToggleBtn" class="btn btn-ghost btn-sm sidebar-theme-btn" type="button">
+            <svg id="themeIconSun" class="hidden" width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
+              <circle cx="12" cy="12" r="4" />
+            </svg>
+            <svg id="themeIconMoon" width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
+              <path d="M12 3a6 6 0 0 0 9 9 9 9 0 1 1-9-9Z" />
+            </svg>
+            <span id="themeToggleLabel" class="nav-label">Dark Mode</span>
+          </button>
+
+          <form id="portalLogoutForm" method="POST" action="/logout" style="margin:0; width:100%;">
+            <button class="btn btn-ghost btn-sm sidebar-lock-btn" type="submit" title="Sign Out">
+              <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
+                <rect width="18" height="11" x="3" y="11" rx="2" ry="2" />
+                <path d="M7 11V7a5 5 0 0 1 10 0v4" />
+              </svg>
+              <span class="nav-label">Sign Out</span>
+            </button>
+          </form>
+        </div>
+      </div>
+    </aside>
+
+    <div class="workspace-main">
+      <header class="topbar">
+        <div class="topbar-left">
+          <button id="mobileMenuBtn" class="icon-btn mobile-only" type="button" aria-label="Open menu">
+            <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
+              <line x1="4" x2="20" y1="12" y2="12" />
+              <line x1="4" x2="20" y1="6" y2="6" />
+              <line x1="4" x2="20" y1="18" y2="18" />
+            </svg>
+          </button>
+          <div>
+            <div class="page-breadcrumb">
+              <span id="activeDeptCrumb">Customer Care Department</span>
+              <span class="crumb-sep">/</span>
+              <span id="activeTenantCrumb">default-client</span>
+            </div>
+            <h1 id="activePageTitle">Customer Care Ticket Inbox</h1>
+          </div>
+        </div>
+
+        <div class="status-bar">
+          <span id="userIdentityBar" class="role-chip">
+            <span id="userDisplayName">Care Agent</span>
+            <span class="muted" id="userRoleBadge">CARE</span>
+            <span class="muted" id="userStateScopeBadge">• ALL States</span>
+          </span>
+          <button id="waStatusBtn" class="pill pill-warn" type="button">
+            <span class="dot"></span>
+            <span id="waStatusText">WhatsApp: Checking...</span>
+          </button>
+          <button id="exportXlsxTopBtn" class="btn btn-primary btn-sm" type="button">
+            <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
+              <path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4" />
+              <polyline points="7 10 12 15 17 10" />
+              <line x1="12" x2="12" y1="15" y2="3" />
+            </svg>
+            Export MIS (.xlsx)
+          </button>
+        </div>
+      </header>
+
+      <main class="container">
+        <!-- TAB 1: CUSTOMER CARE OMNICHANNEL INBOX -->
+        <section id="tab-care" class="tab-panel active">
+          <div class="kpi-grid">
+            <div class="kpi-card kpi-blue">
+              <div class="kpi-top"><span class="kpi-label">Open Tickets</span><span class="kpi-dot dot-blue"></span></div>
+              <strong class="kpi-value tabular" id="careKpiOpen">-</strong>
+              <span class="kpi-sub">Active care queue</span>
+            </div>
+            <div class="kpi-card kpi-red">
+              <div class="kpi-top"><span class="kpi-label">Urgent Open</span><span class="kpi-dot dot-red"></span></div>
+              <strong class="kpi-value tabular" id="careKpiUrgent">-</strong>
+              <span class="kpi-sub">2h SLA priority</span>
+            </div>
+            <div class="kpi-card kpi-amber">
+              <div class="kpi-top"><span class="kpi-label">SLA Breached</span><span class="kpi-dot dot-amber"></span></div>
+              <strong class="kpi-value tabular" id="careKpiBreached">-</strong>
+              <span class="kpi-sub">Overdue tickets</span>
+            </div>
+            <div class="kpi-card kpi-blue">
+              <div class="kpi-top"><span class="kpi-label">Logistics / Whse</span><span class="kpi-dot dot-blue"></span></div>
+              <strong class="kpi-value tabular"><span id="careKpiLogistics">-</span> / <span id="careKpiWarehouse">-</span></strong>
+              <span class="kpi-sub">Delay vs Stock claims</span>
+            </div>
+            <div class="kpi-card kpi-green">
+              <div class="kpi-top"><span class="kpi-label">Avg FRT / Resolved</span><span class="kpi-dot dot-green"></span></div>
+              <strong class="kpi-value tabular"><span id="careKpiFrt">-</span>m / <span id="careKpiResolved">-</span></strong>
+              <span class="kpi-sub">First response &amp; closed</span>
+            </div>
+            <div class="kpi-card kpi-green">
+              <div class="kpi-top"><span class="kpi-label">CSAT Rating</span><span class="kpi-dot dot-green"></span></div>
+              <strong class="kpi-value tabular" id="careKpiCsat">-</strong>
+              <span class="kpi-sub">Vendor satisfaction</span>
+            </div>
+          </div>
+
+          <div class="split-pane">
+            <div class="card pane-master">
+              <div class="card-head">
+                <div>
+                  <h2>Omnichannel Ticket Queue</h2>
+                  <p class="muted">Resilient LangGraph triage with auto-assign &amp; human takeover lock</p>
+                </div>
+                <div class="actions-row">
+                  <button id="careAutoAssignBtn" class="btn btn-primary btn-sm" type="button">Auto-Assign</button>
+                  <button id="careCheckSlaBtn" class="btn btn-ghost btn-sm" type="button">Run SLA Check</button>
+                  <button id="careRefreshBtn" class="btn btn-ghost btn-sm" type="button">Refresh</button>
+                </div>
+              </div>
+
+              <div class="multi-filter-bar">
+                <select id="careFilterDept" class="compact-select">
+                  <option value="ALL">All Departments</option>
+                  <option value="LOGISTICS">LOGISTICS</option>
+                  <option value="WAREHOUSE">WAREHOUSE</option>
+                  <option value="SUPPORT">SUPPORT</option>
+                  <option value="ACCOUNTS">ACCOUNTS</option>
+                </select>
+                <select id="careFilterStatus" class="compact-select">
+                  <option value="ALL">All Statuses</option>
+                  <option value="OPEN">OPEN</option>
+                  <option value="IN_PROGRESS">IN_PROGRESS</option>
+                  <option value="WAITING_VENDOR">WAITING_VENDOR</option>
+                  <option value="RESOLVED">RESOLVED</option>
+                  <option value="CLOSED">CLOSED</option>
+                </select>
+                <select id="careFilterPriority" class="compact-select">
+                  <option value="ALL">All Priorities</option>
+                  <option value="URGENT">URGENT</option>
+                  <option value="HIGH">HIGH</option>
+                  <option value="MEDIUM">MEDIUM</option>
+                  <option value="LOW">LOW</option>
+                </select>
+                <select id="careFilterSla" class="compact-select">
+                  <option value="ALL">All SLA</option>
+                  <option value="TRUE">SLA Breached</option>
+                  <option value="FALSE">Within SLA</option>
+                </select>
+                <select id="careFilterAgent" class="compact-select">
+                  <option value="ALL">All Assignees</option>
+                  <option value="UNASSIGNED">Unassigned Only</option>
+                  <option value="MINE">My Assigned</option>
+                </select>
+                <input id="careFilterSearch" class="compact-date" type="search" placeholder="Search ticket #, vendor..." style="min-width:150px;" />
+              </div>
+
+              <div class="table-wrap">
+                <table class="data-table">
+                  <thead>
+                    <tr>
+                      <th>Ticket &amp; Dept</th>
+                      <th>Vendor / Location</th>
+                      <th>Quoted Issue</th>
+                      <th>Priority / SLA</th>
+                      <th>Status</th>
+                    </tr>
+                  </thead>
+                  <tbody id="careTicketsBody">
+                    <tr><td colspan="5" class="empty-cell">Loading Customer Care queue...</td></tr>
+                  </tbody>
+                </table>
+              </div>
+            </div>
+
+            <div class="card pane-detail">
+              <div class="card-head care-sticky-head">
+                <div>
+                  <h2 id="careDetailTitle">Select a Ticket to Inspect &amp; Reply</h2>
+                  <p class="muted" id="careDetailMeta">Click any ticket row on the left to inspect issue timeline, item claims &amp; reply via WhatsApp.</p>
+                </div>
+                <div class="actions-row">
+                  <span id="careCollisionBanner" class="pill pill-warn hidden"></span>
+                  <span id="careWindowBadge" class="care-window-exp hidden">Checking 24h Window</span>
+                </div>
+              </div>
+
+              <div id="careDetailEmpty" class="empty-state-box">
+                <div class="empty-title">No Ticket Selected</div>
+                <p class="muted">Select a ticket to inspect WhatsApp history, add private internal notes, apply canned macros, or send a reply.</p>
+              </div>
+
+              <div id="careDetailPanel" class="hidden">
+                <blockquote id="careDetailMsg" class="quote-box" style="margin-bottom:10px;"></blockquote>
+                <div class="ai-summary-strip">
+                  <strong>AI Triage Summary:</strong> <span id="careDetailSummary">-</span>
+                </div>
+
+                <div class="form-grid-3">
+                  <div>
+                    <label for="careEditDept">Department</label>
+                    <select id="careEditDept">
+                      <option value="LOGISTICS">LOGISTICS</option>
+                      <option value="WAREHOUSE">WAREHOUSE</option>
+                      <option value="SUPPORT">SUPPORT</option>
+                      <option value="ACCOUNTS">ACCOUNTS</option>
+                    </select>
+                  </div>
+                  <div>
+                    <label for="careEditPriority">Priority</label>
+                    <select id="careEditPriority">
+                      <option value="URGENT">URGENT</option>
+                      <option value="HIGH">HIGH</option>
+                      <option value="MEDIUM">MEDIUM</option>
+                      <option value="LOW">LOW</option>
+                    </select>
+                  </div>
+                  <div>
+                    <label for="careEditStatus">Status</label>
+                    <select id="careEditStatus">
+                      <option value="OPEN">OPEN</option>
+                      <option value="IN_PROGRESS">IN_PROGRESS</option>
+                      <option value="WAITING_VENDOR">WAITING_VENDOR</option>
+                      <option value="RESOLVED">RESOLVED</option>
+                      <option value="CLOSED">CLOSED</option>
+                    </select>
+                  </div>
+                </div>
+
+                <div class="form-grid-2">
+                  <div>
+                    <label for="careEditAgent">Assigned Agent</label>
+                    <input id="careEditAgent" type="text" placeholder="Agent username" />
+                  </div>
+                  <div>
+                    <label for="careEditResolution">Resolution Code</label>
+                    <select id="careEditResolution">
+                      <option value="">(None / Pending)</option>
+                      <option value="RESOLVED_DELIVERED">RESOLVED_DELIVERED</option>
+                      <option value="DELIVERED_CONFIRMED">DELIVERED_CONFIRMED</option>
+                      <option value="REPLACEMENT_DISPATCHED">REPLACEMENT_DISPATCHED</option>
+                      <option value="REPLACEMENT_SENT">REPLACEMENT_SENT</option>
+                      <option value="CREDIT_NOTE_RAISED">CREDIT_NOTE_RAISED</option>
+                      <option value="CREDIT_NOTE_ISSUED">CREDIT_NOTE_ISSUED</option>
+                      <option value="COURIER_FOLLOWUP_DONE">COURIER_FOLLOWUP_DONE</option>
+                      <option value="COURIER_FOLLOWUP">COURIER_FOLLOWUP</option>
+                      <option value="CLOSED_UNREACHABLE">CLOSED_UNREACHABLE</option>
+                    </select>
+                  </div>
+                </div>
+
+                <div class="actions-row" style="justify-content:space-between; margin-bottom:12px;">
+                  <div>
+                    <label class="checkbox-row" style="margin-bottom:4px;">
+                      <input id="careSyncGroupYes" type="checkbox" />
+                      <span>Close-loop mark dispatch batch as <strong>YES (Arrived)</strong> when resolved</span>
+                    </label>
+                    <label class="checkbox-row" style="margin-bottom:0;">
+                      <input id="careSendCsat" type="checkbox" checked />
+                      <span>Send <strong>WhatsApp CSAT Check</strong> (Yes / Reopen) when marked RESOLVED</span>
+                    </label>
+                  </div>
+                  <button id="careSaveTicketBtn" class="btn btn-primary btn-sm" type="button">Save Ticket Update</button>
+                </div>
+
+                <div class="composer-box">
+                  <div class="actions-row" style="justify-content:space-between; margin-bottom:6px;">
+                    <label for="careReplyText" style="margin-bottom:0;">WhatsApp Reply Composer (auto-switches to Utility Template if &gt; 24h)</label>
+                    <select id="careMacroSelect" class="compact-select" title="Insert Canned Macro">
+                      <option value="">Insert Canned Macro...</option>
+                    </select>
+                  </div>
+                  <textarea id="careReplyText" rows="3" placeholder="Type WhatsApp message to vendor..."></textarea>
+                  <div class="actions-row" style="justify-content:space-between;">
+                    <select id="careReplyStatusSelect" class="compact-select">
+                      <option value="WAITING_VENDOR">Set Status: WAITING_VENDOR</option>
+                      <option value="IN_PROGRESS">Set Status: IN_PROGRESS</option>
+                      <option value="RESOLVED">Set Status: RESOLVED</option>
+                    </select>
+                    <button id="careSendReplyBtn" class="btn btn-green btn-sm" type="button">Send WhatsApp Reply</button>
+                  </div>
+                </div>
+
+                <div class="composer-box" style="margin-top:10px; border-color:rgba(217,119,6,.35);">
+                  <label for="careInternalNoteText">Private Internal Department Note (never sent to vendor)</label>
+                  <div class="actions-row">
+                    <input id="careInternalNoteText" type="text" placeholder="e.g. Checked with BlueDart hub — replacement approved by Warehouse..." style="flex:1;" />
+                    <button id="careAddNoteBtn" class="btn btn-ghost btn-sm" type="button">Add Private Note</button>
+                  </div>
+                </div>
+
+                <div id="careItemsSection" class="hidden" style="margin-bottom:14px; margin-top:12px;">
+                  <label>Dispatch Line Items (Flag Short / Damaged / Wrong Item)</label>
+                  <div class="table-wrap">
+                    <table class="data-table">
+                      <thead>
+                        <tr><th>Product</th><th>Qty</th><th>Exception</th><th>Issue Qty</th><th>Action</th></tr>
+                      </thead>
+                      <tbody id="careItemsBody"></tbody>
+                    </table>
+                  </div>
+                </div>
+
+                <label style="margin-top:12px;">Conversation &amp; Audit Timeline</label>
+                <div id="careTimelineBody" class="ticket-timeline"></div>
+              </div>
+            </div>
+          </div>
+        </section>
+
+        <!-- TAB 2: FAQ KNOWLEDGE BASE & CANNED MACROS -->
+        <section id="tab-faq" class="tab-panel">
+          <div class="two-col">
+            <div class="card">
+              <h2>WhatsApp FAQ Knowledge Base</h2>
+              <p class="muted" style="margin-bottom:12px;">Vendors texting policy/invoice/tracking questions on WhatsApp are answered automatically with Helpful / Talk-to-Agent buttons.</p>
+              <input id="faqEditId" type="hidden" />
+              <div class="form-grid-2">
+                <div>
+                  <label for="faqCategory">Category</label>
+                  <select id="faqCategory">
+                    <option value="GENERAL">GENERAL</option>
+                    <option value="TRACKING">TRACKING / COURIER</option>
+                    <option value="RETURNS">RETURNS / DAMAGE</option>
+                    <option value="BILLING">INVOICE / GST</option>
+                  </select>
+                </div>
+                <div>
+                  <label for="faqLang">Language</label>
+                  <select id="faqLang">
+                    <option value="en">English (en)</option>
+                    <option value="hi">Hindi (hi)</option>
+                    <option value="mr">Marathi (mr)</option>
+                    <option value="gu">Gujarati (gu)</option>
+                  </select>
+                </div>
+              </div>
+              <label for="faqQuestion">Question / Topic Title</label>
+              <input id="faqQuestion" type="text" placeholder="How do I report a damaged or short box?" />
+              <label for="faqKeywords">Trigger Keywords (comma-separated)</label>
+              <input id="faqKeywords" type="text" placeholder="policy, damaged, broken, claim, shortage" />
+              <label for="faqAnswer">WhatsApp Bot Reply Answer</label>
+              <textarea id="faqAnswer" rows="3" placeholder="Share photo & invoice number here within 48 hours..."></textarea>
+              <div class="actions-row" style="margin-top:10px;">
+                <button id="faqSaveBtn" class="btn btn-green btn-sm" type="button">Save FAQ</button>
+                <button id="faqResetFormBtn" class="btn btn-ghost btn-sm" type="button">Clear Form</button>
+              </div>
+              <hr style="border:none;border-top:1px solid var(--border);margin:14px 0;" />
+              <h3 style="margin:0 0 6px;">Test WhatsApp Bot Reply</h3>
+              <div class="actions-row">
+                <input id="faqTestPhone" type="text" placeholder="Optional phone (9198...)" style="max-width:170px;" />
+                <input id="faqTestInput" type="text" placeholder="e.g. What is your damaged goods policy?" style="flex:1;" />
+                <button id="faqTestBtn" class="btn btn-primary btn-sm" type="button">Simulate Bot</button>
+              </div>
+              <pre id="faqTestOut" class="wa-bubble hidden" style="margin-top:10px;white-space:pre-wrap;"></pre>
+            </div>
+
+            <div class="card">
+              <div class="card-head">
+                <div><h2>Active FAQs &amp; Canned Care Macros</h2></div>
+                <button id="faqRefreshBtn" class="btn btn-ghost btn-sm" type="button">Refresh</button>
+              </div>
+              <div class="table-wrap" style="margin-bottom:14px;">
+                <table class="data-table">
+                  <thead><tr><th>Category &amp; Lang</th><th>Question &amp; Answer</th><th>Hits</th><th>Action</th></tr></thead>
+                  <tbody id="faqTableBody"><tr><td colspan="4" class="empty-cell">Loading FAQs...</td></tr></tbody>
+                </table>
+              </div>
+
+              <h3 style="margin:12px 0 6px;">Quick Add Care Reply Macro</h3>
+              <div class="form-grid-2">
+                <div><label for="macroTitle">Macro Title</label><input id="macroTitle" type="text" placeholder="e.g. E-Way Bill Shared" /></div>
+                <div>
+                  <label for="macroDept">Department</label>
+                  <select id="macroDept">
+                    <option value="ALL">ALL</option>
+                    <option value="LOGISTICS">LOGISTICS</option>
+                    <option value="WAREHOUSE">WAREHOUSE</option>
+                    <option value="ACCOUNTS">ACCOUNTS</option>
+                    <option value="SUPPORT">SUPPORT</option>
+                  </select>
+                </div>
+              </div>
+              <label for="macroBody">Macro Message</label>
+              <textarea id="macroBody" rows="2" placeholder="We have attached/verified your document..."></textarea>
+              <button id="macroSaveBtn" class="btn btn-primary btn-sm" type="button" style="margin-top:8px;">Save Canned Macro</button>
+              <div id="macroListWrap" class="muted" style="margin-top:10px;"></div>
+            </div>
+          </div>
+        </section>
+
+        <!-- TAB 3: VOICE CALL LOGS (READ-ONLY REFERENCE FOR CARE) -->
+        <section id="tab-calling" class="tab-panel">
+          <div class="card">
+            <div class="card-head">
+              <div>
+                <h2>Dograh Voice Call Records &amp; Recordings</h2>
+                <p class="muted">Listen to vendor call recordings &amp; transcripts linked to escalated tickets.</p>
+              </div>
+              <button id="callRefreshBtn" class="btn btn-ghost btn-sm" type="button">Refresh</button>
+            </div>
+            <div class="table-wrap">
+              <table class="data-table">
+                <thead><tr><th>Vendor / Location</th><th>Trigger &amp; Lang</th><th>Status</th><th>Summary</th><th>Audio</th></tr></thead>
+                <tbody id="callLogsBody"><tr><td colspan="5" class="empty-cell">Loading calls...</td></tr></tbody>
+              </table>
+            </div>
+          </div>
+        </section>
+
+        <!-- TAB 4: INDUSTRY REPORTS & SLA ANALYTICS -->
+        <section id="tab-reports" class="tab-panel">
+          <div class="card" id="repAnalyticsSection" style="margin-bottom:16px;">
+            <div class="card-head">
+              <div>
+                <h2>Industry MIS &amp; Department SLA Analytics</h2>
+                <p class="muted">Live scorecards across Dispatch Funnel, Couriers, Customer Care FRT/MTTR/CSAT, Bot Deflection &amp; Calling</p>
+              </div>
+              <div class="actions-row">
+                <button id="repRefreshAnalyticsBtn" class="btn btn-ghost btn-sm" type="button">Refresh Scorecards</button>
+                <button id="repDownloadXlsxBtn" class="btn btn-primary btn-sm" type="button">Download Full 9-Sheet MIS (.xlsx)</button>
+                <button id="repDownloadCsvBtn" class="btn btn-ghost btn-sm" type="button">CSV</button>
+              </div>
+            </div>
+            <div class="kpi-grid" style="margin-bottom:12px;">
+              <div class="kpi-card kpi-blue"><div class="kpi-top"><span class="kpi-label">Total Batches</span></div><strong class="kpi-value tabular" id="anaTotalBatches">-</strong></div>
+              <div class="kpi-card kpi-green"><div class="kpi-top"><span class="kpi-label">Confirm Rate</span></div><strong class="kpi-value tabular" id="anaConfirmRate">-</strong></div>
+              <div class="kpi-card kpi-red"><div class="kpi-top"><span class="kpi-label">Value At Risk</span></div><strong class="kpi-value tabular" id="anaValueAtRisk">-</strong></div>
+              <div class="kpi-card kpi-green"><div class="kpi-top"><span class="kpi-label">Bot Deflection</span></div><strong class="kpi-value tabular" id="anaBotDeflectRate">-</strong></div>
+              <div class="kpi-card kpi-blue"><div class="kpi-top"><span class="kpi-label">Care Avg FRT</span></div><strong class="kpi-value tabular" id="anaCareAvgFrt">-</strong></div>
+              <div class="kpi-card kpi-green"><div class="kpi-top"><span class="kpi-label">Care CSAT</span></div><strong class="kpi-value tabular" id="anaCareCsat">-</strong></div>
+            </div>
+            <div class="multi-filter-bar" id="anaSubTabs" style="margin-bottom:10px;">
+              <button type="button" class="btn btn-primary btn-sm ana-sub-btn active" data-ana="care">Care SLA &amp; CSAT</button>
+              <button type="button" class="btn btn-ghost btn-sm ana-sub-btn" data-ana="courier">Courier Scorecard</button>
+              <button type="button" class="btn btn-ghost btn-sm ana-sub-btn" data-ana="state">State &amp; Risk</button>
+              <button type="button" class="btn btn-ghost btn-sm ana-sub-btn" data-ana="faq">Top FAQs</button>
+              <button type="button" class="btn btn-ghost btn-sm ana-sub-btn" data-ana="unmatched">Unmatched Bot Queries</button>
+              <button type="button" class="btn btn-ghost btn-sm ana-sub-btn" data-ana="calling">Calling Funnel</button>
+            </div>
+            <div class="table-wrap">
+              <table class="data-table">
+                <thead id="anaTableHead"></thead>
+                <tbody id="anaTableBody"><tr><td class="empty-cell">Loading analytics...</td></tr></tbody>
+              </table>
+            </div>
+          </div>
+
+          <div class="card">
+            <h2>Filter Controls for MIS Export</h2>
+            <div class="multi-filter-bar">
+              <select id="repDaysBack" class="compact-select">
+                <option value="7">Last 7 days</option>
+                <option value="15">Last 15 days</option>
+                <option value="30">Last 30 days</option>
+                <option value="60" selected>Last 60 days</option>
+                <option value="90">Last 90 days</option>
+                <option value="365">Last 365 days</option>
+              </select>
+              <input id="repTenantSlug" type="hidden" value="default-client" />
+              <select id="repStatusFilter" class="compact-select"><option value="ALL">All Statuses</option><option value="PENDING">Pending</option><option value="YES">YES</option><option value="NO">NO</option><option value="PARTIAL_ISSUE">Partial Issue</option><option value="NO_REPLY">No Reply</option></select>
+              <select id="repStateFilter" class="compact-select"><option value="ALL">All States</option></select>
+              <select id="repCityFilter" class="compact-select"><option value="ALL">All Locations</option></select>
+              <select id="repCourierFilter" class="compact-select"><option value="ALL">All Couriers</option></select>
+              <select id="repStageFilter" class="compact-select"><option value="ALL">All Stages</option><option value="UPLOADED">Uploaded</option><option value="DAY_3_SENT">Day +3 Sent</option><option value="DAY_5_SENT">Day +5 Sent</option></select>
+              <select id="repWaStatusFilter" class="compact-select"><option value="ALL">All WA Delivery</option><option value="SENT">Sent</option><option value="DELIVERED">Delivered</option><option value="READ">Read</option><option value="FAILED">Failed</option></select>
+              <select id="repDispatchCallFilter" class="compact-select"><option value="ALL">All Day-0 Calls</option></select>
+              <select id="repEscalationCallFilter" class="compact-select"><option value="ALL">All Escalation Calls</option></select>
+              <input id="repDateFrom" class="compact-date" type="date" />
+              <input id="repDateTo" class="compact-date" type="date" />
+              <input id="repSearch" class="compact-date" type="search" placeholder="Search..." />
+              <button id="repResetFiltersBtn" class="btn btn-ghost btn-sm" type="button">Reset</button>
+            </div>
+            <div class="hidden" aria-hidden="true">
+              <input id="repSendWhatsapp" type="checkbox" /><input id="repWaOverride" type="text" />
+              <input id="repSendEmail" type="checkbox" /><input id="repEmailTo" type="email" /><input id="repEmailSubject" type="text" />
+              <button id="repPreviewBtn" type="button"></button><button id="repSendNowBtn" type="button"></button>
+              <div id="repDigestPreview"></div><div id="repChannelStatus"></div>
+            </div>
+          </div>
+        </section>
+      </main>
+    </div>
+  </div>
+
+  <div id="toast" class="toast hidden"></div>
+  <script src="./xlsx-export.js"></script>
+  <script src="./app.js"></script>
+</body>
+
+</html>

@@ -56,7 +56,7 @@ export interface InteractiveButtonInput {
   title: string;
 }
 
-export type UserRole = 'SUPER_ADMIN' | 'CALLBACK_MANAGER' | 'CALLBACK_OPERATOR' | 'CARE_AGENT';
+export type UserRole = 'SUPER_ADMIN' | 'CALLBACK_MANAGER' | 'CALLBACK_OPERATOR' | 'CARE_MANAGER' | 'CARE_AGENT';
 
 export interface AuthenticatedUserSession {
   userId: string;
@@ -65,6 +65,7 @@ export interface AuthenticatedUserSession {
   role: UserRole;
   tenantSlug: string;
   allowedStates: string[];
+  assignedDepartment?: string;
   isLegacySuperAdmin?: boolean;
 }
 

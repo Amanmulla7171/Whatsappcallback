@@ -49,6 +49,7 @@ export function createSignedSessionToken(
     role: session.role,
     tenant: session.tenantSlug || 'default-client',
     states: Array.isArray(session.allowedStates) ? session.allowedStates : [],
+    dept: session.assignedDepartment || 'ALL',
     exp: Math.floor(Date.now() / 1000) + ttlSeconds,
   };
   const payloadB64 = Buffer.from(JSON.stringify(payload), 'utf8').toString('base64url');
@@ -87,6 +88,7 @@ export function verifySignedSessionToken(
       role?: UserRole;
       tenant?: string;
       states?: string[];
+      dept?: string;
       exp?: number;
     };
     if (!parsed.usr || !parsed.role || (parsed.exp && parsed.exp < Math.floor(Date.now() / 1000))) {
@@ -99,6 +101,7 @@ export function verifySignedSessionToken(
       role: parsed.role,
       tenantSlug: String(parsed.tenant || 'default-client'),
       allowedStates: Array.isArray(parsed.states) ? parsed.states.map(s => String(s).trim()).filter(Boolean) : [],
+      assignedDepartment: String(parsed.dept || 'ALL').toUpperCase(),
     };
   } catch {
     return null;

@@ -453,7 +453,10 @@ export async function handleSystemRoutes(
         const fullName = String(body.full_name || username).trim() || username;
         const password = String(body.password || '');
         const roleRaw = String(body.role || 'CALLBACK_OPERATOR').trim().toUpperCase();
-        const allowedRoles = ['SUPER_ADMIN', 'CALLBACK_MANAGER', 'CALLBACK_OPERATOR', 'CARE_AGENT'];
+        const allowedRoles = ['SUPER_ADMIN', 'CALLBACK_MANAGER', 'CALLBACK_OPERATOR', 'CARE_MANAGER', 'CARE_AGENT'];
+        const assignedDeptRaw = String(body.assigned_department || 'ALL').trim().toUpperCase() || 'ALL';
+        const allowedDepts = ['ALL', 'LOGISTICS', 'WAREHOUSE', 'ACCOUNTS', 'SUPPORT'];
+        const assignedDept = allowedDepts.includes(assignedDeptRaw) ? assignedDeptRaw : 'ALL';
         if (!username || !/^[a-z0-9_.-]{3,40}$/.test(username)) {
           sendJson(res, 400, { ok: false, error: 'Username must be 3-40 lowercase characters (a-z, 0-9, _, ., -).' });
           return true;
@@ -482,8 +485,9 @@ export async function handleSystemRoutes(
           username,
           full_name: fullName,
           ...(password ? { password_hash: hashPassword(password) } : {}),
-          role: roleRaw as 'SUPER_ADMIN' | 'CALLBACK_MANAGER' | 'CALLBACK_OPERATOR' | 'CARE_AGENT',
+          role: roleRaw as 'SUPER_ADMIN' | 'CALLBACK_MANAGER' | 'CALLBACK_OPERATOR' | 'CARE_MANAGER' | 'CARE_AGENT',
           allowed_states: allowedStates,
+          assigned_department: assignedDept,
           is_active: body.is_active !== false,
         });
         if (!user) {
@@ -806,12 +810,48 @@ export async function handleSystemRoutes(
     return true;
   }
 
-  // Customer Care (Module 2) -> Super Admin, Care Agent, or Callback Manager (plus GET ticket visibility)
+  // Industry Reporting & Analytics Aggregator (Executive, Courier, State, Care SLA, FAQ Deflection, Calling)
+  if (method === 'GET' && url.pathname === '/api/system/reports/analytics') {
+    if (!db?.isConfigured()) {
+      sendJson(res, 503, { ok: false, error: 'Database pool not configured on gateway.' });
+      return true;
+    }
+    try {
+      const tenantSlug = (url.searchParams.get('tenant_slug') || 'default-client').trim() || 'default-client';
+      const analytics = await db.fetchIndustryReportAnalytics({
+        tenantSlug,
+        daysBack: Math.min(Math.max(Number(url.searchParams.get('days_back')) || 60, 1), 365),
+        statusFilter: (url.searchParams.get('status') || 'ALL').trim().toUpperCase(),
+        stateFilter: enforceStateFilter((url.searchParams.get('state') || 'ALL').trim(), userSession),
+        cityFilter: (url.searchParams.get('city') || 'ALL').trim() || 'ALL',
+        courierFilter: (url.searchParams.get('courier') || 'ALL').trim() || 'ALL',
+        stageFilter: (url.searchParams.get('stage') || 'ALL').trim().toUpperCase(),
+        waStatusFilter: (url.searchParams.get('wa_status') || 'ALL').trim().toUpperCase(),
+        dispatchCallFilter: (url.searchParams.get('dispatch_call') || 'ALL').trim().toUpperCase(),
+        escalationCallFilter: (url.searchParams.get('escalation_call') || 'ALL').trim().toUpperCase(),
+        allowedStates: userSession?.allowedStates || [],
+        dateFrom: /^\d{4}-\d{2}-\d{2}$/.test(url.searchParams.get('date_from') || '')
+          ? String(url.searchParams.get('date_from'))
+          : null,
+        dateTo: /^\d{4}-\d{2}-\d{2}$/.test(url.searchParams.get('date_to') || '')
+          ? String(url.searchParams.get('date_to'))
+          : null,
+        search: (url.searchParams.get('search') || '').trim(),
+        exportLimit: 25000,
+      });
+      sendJson(res, 200, analytics);
+    } catch (err) {
+      sendJson(res, 500, { ok: false, error: err instanceof Error ? err.message : String(err) });
+    }
+    return true;
+  }
+
+  // Customer Care (Module 2) -> Super Admin, Care Manager, Care Agent, or Callback Manager (plus GET ticket visibility)
   if (url.pathname.startsWith('/api/system/care/') || url.pathname === '/api/system/care/tickets') {
     if (
       userSession &&
       method !== 'GET' &&
-      !isRoleAllowed(userSession, ['SUPER_ADMIN', 'CARE_AGENT', 'CALLBACK_MANAGER'])
+      !isRoleAllowed(userSession, ['SUPER_ADMIN', 'CARE_MANAGER', 'CARE_AGENT', 'CALLBACK_MANAGER'])
     ) {
       sendJson(res, 403, { ok: false, error: 'Forbidden: Customer Care write access denied.' });
       return true;

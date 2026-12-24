@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import re
 from datetime import datetime, timedelta, timezone
+from difflib import SequenceMatcher
 from typing import Any
 
 SLA_HOURS_BY_PRIORITY: dict[str, int] = {
@@ -10,6 +11,69 @@ SLA_HOURS_BY_PRIORITY: dict[str, int] = {
     "MEDIUM": 24,
     "LOW": 48,
 }
+
+_SYNONYM_MAP: dict[str, str] = {
+    "bill": "invoice",
+    "bills": "invoice",
+    "billing": "invoice",
+    "gst": "invoice",
+    "tax": "invoice",
+    "inv": "invoice",
+    "docket": "tracking",
+    "awb": "tracking",
+    "lr": "tracking",
+    "track": "tracking",
+    "courier": "tracking",
+    "pod": "tracking",
+    "delivery": "dispatch",
+    "delivered": "dispatch",
+    "dispatched": "dispatch",
+    "shipment": "dispatch",
+    "tut": "damage",
+    "tuta": "damage",
+    "toota": "damage",
+    "broken": "damage",
+    "damaged": "damage",
+    "leak": "damage",
+    "leaked": "damage",
+    "nuksan": "damage",
+    "kharab": "damage",
+    "short": "shortage",
+    "missing": "shortage",
+    "less": "shortage",
+    "kam": "shortage",
+    "ochu": "shortage",
+    "delay": "delayed",
+    "late": "delayed",
+    "ushir": "delayed",
+    "credit": "refund",
+    "ledger": "accounts",
+    "rate": "accounts",
+    "payment": "accounts",
+    "pay": "accounts",
+    "paid": "accounts",
+    "how": "policy",
+    "kaise": "policy",
+    "kasa": "policy",
+    "rules": "policy",
+    "time": "timeline",
+    "days": "timeline",
+    "din": "timeline",
+    "kab": "timeline",
+}
+
+
+def normalize_semantic_tokens(text: str) -> set[str]:
+    raw_tokens = re.findall(r"[a-z0-9\u0900-\u097f\u0a80-\u0aff]{2,}", (text or "").lower())
+    out: set[str] = set()
+    for tok in raw_tokens:
+        out.add(tok)
+        if tok in _SYNONYM_MAP:
+            out.add(_SYNONYM_MAP[tok])
+        for prefix in _SYNONYM_MAP:
+            if len(tok) >= 4 and len(prefix) >= 4 and tok.startswith(prefix):
+                out.add(_SYNONYM_MAP[prefix])
+    return out
 
 
 def compute_sla_due(priority: str, now_utc: datetime | None = None) -> datetime:
@@ -35,31 +99,58 @@ def care_window_status(last_inbound_wa_at: Any) -> tuple[bool, str | None, float
     return (remaining_hrs > 0, expires.isoformat(), round(max(0.0, remaining_hrs), 1))
 
 
-def match_best_faq(message_text: str, faqs: list[dict[str, Any]]) -> dict[str, Any] | None:
+def match_best_faq_scored(
+    message_text: str,
+    faqs: list[dict[str, Any]],
+    language_code: str = "",
+) -> tuple[dict[str, Any] | None, float]:
+    """Multilingual keyword + synonym + fuzzy-ratio matcher returning (faq, score)."""
     low = (message_text or "").lower().strip()
-    tokens = {t for t in re.findall(r"[a-z0-9\u0900-\u097f\u0a80-\u0aff]{2,}", low)}
+    tokens = normalize_semantic_tokens(low)
     if not tokens:
-        return None
+        return (None, 0.0)
     best_faq = None
-    best_score = 0
+    best_score = 0.0
     for faq in faqs:
-        score = 0
+        score = 0.0
         for kw in faq.get("keywords") or []:
             kw_low = str(kw or "").strip().lower()
-            if kw_low and kw_low in low:
-                score += 4
-        q_tokens = {
-            t
-            for t in re.findall(
-                r"[a-z0-9\u0900-\u097f\u0a80-\u0aff]{3,}",
-                str(faq.get("question") or "").lower(),
-            )
-        }
-        score += len(tokens & q_tokens) * 2
+            if not kw_low:
+                continue
+            if kw_low in low:
+                score += 4.5
+            else:
+                kw_toks = normalize_semantic_tokens(kw_low)
+                if kw_toks and kw_toks.issubset(tokens):
+                    score += 3.5
+                elif kw_toks & tokens:
+                    score += 2.0
+
+        q_text = str(faq.get("question") or "").lower()
+        q_tokens = normalize_semantic_tokens(q_text)
+        score += len(tokens & q_tokens) * 2.0
+
+        # Fuzzy sequence boost for minor spelling mistakes ("invocie", "dockt")
+        if q_text:
+            ratio = SequenceMatcher(None, low[:120], q_text[:120]).ratio()
+            if ratio >= 0.52:
+                score += ratio * 3.5
+
+        if language_code and str(faq.get("language_code") or "").lower() == language_code.lower():
+            score += 0.75
+
         if score > best_score:
             best_score = score
             best_faq = faq
-    return best_faq if best_score >= 4 else None
+
+    if best_score >= 4.0 and best_faq is not None:
+        return (best_faq, round(best_score, 2))
+    return (None, round(best_score, 2))
+
+
+def match_best_faq(message_text: str, faqs: list[dict[str, Any]]) -> dict[str, Any] | None:
+    faq, _ = match_best_faq_scored(message_text, faqs)
+    return faq
 
 
 _GREETING_ONLY_TOKENS = {

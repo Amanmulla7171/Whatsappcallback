@@ -589,8 +589,9 @@
           const tickets = Array.isArray(result?.tickets) ? result.tickets : [];
           const zeroOrders = Array.isArray(result?.zeroOrders) ? result.zeroOrders : [];
           const callLogs = Array.isArray(result?.callLogs) ? result.callLogs : [];
+          const conversationLogs = Array.isArray(result?.conversationLogs) ? result.conversationLogs : [];
           state.excelRows = excelRows;
-          return { summaryVendors, excelRows, tickets, zeroOrders, callLogs };
+          return { summaryVendors, excelRows, tickets, zeroOrders, callLogs, conversationLogs };
         }
       }
     }
@@ -611,16 +612,162 @@
       : (Array.isArray(resp.data.vendors) ? resp.data.vendors : []);
     const excelRows = Array.isArray(resp.data.excelRows) ? resp.data.excelRows : [];
     state.excelRows = excelRows;
-    return { summaryVendors, excelRows, tickets: [], zeroOrders: [], callLogs: [] };
+    return { summaryVendors, excelRows, tickets: [], zeroOrders: [], callLogs: [], conversationLogs: [] };
   }
 
-  async function downloadExcelWorkbook() {
-    showToast('Generating multi-filter Excel (.xlsx) report...', 'info');
+  let latestAnalyticsData = null;
+  let activeAnaSubTab = document.querySelector('.ana-sub-btn.active')?.dataset.ana || 'courier';
+
+  function renderAnalyticsSubTable() {
+    const thead = document.getElementById('anaTableHead');
+    const tbody = document.getElementById('anaTableBody');
+    if (!thead || !tbody) return;
+    if (!latestAnalyticsData) {
+      tbody.innerHTML = '<tr><td class="empty-cell">No analytics loaded yet.</td></tr>';
+      return;
+    }
+
+    if (activeAnaSubTab === 'courier') {
+      const rows = Array.isArray(latestAnalyticsData.courierScorecard) ? latestAnalyticsData.courierScorecard : [];
+      thead.innerHTML = '<tr><th>Courier</th><th>Batches</th><th>Orders</th><th>Confirmed (YES)</th><th>Day +5 Delayed</th><th>No Reply</th><th>Issues</th><th>Avg Confirm Days</th><th>Order Value</th></tr>';
+      tbody.innerHTML = rows.length ? rows.map(r => {
+        const pct = r.total_batches ? Math.round((Number(r.yes_count || 0) / Number(r.total_batches)) * 100) : 0;
+        return `<tr><td><strong>${esc(r.courier_name)}</strong></td><td class="tabular">${esc(r.total_batches)}</td><td class="tabular">${esc(r.total_orders)}</td><td class="tabular">${esc(r.yes_count)} (${pct}%)</td><td class="tabular">${esc(r.delayed_day5_count)}</td><td class="tabular">${esc(r.no_reply_count)}</td><td class="tabular">${esc(r.issue_count)}</td><td class="tabular">${esc(r.avg_confirm_days ?? '-')}</td><td class="tabular">Rs.${Number(r.total_value || 0).toLocaleString('en-IN')}</td></tr>`;
+      }).join('') : '<tr><td colspan="9" class="empty-cell">No courier batches in selected filters.</td></tr>';
+    } else if (activeAnaSubTab === 'state') {
+      const rows = Array.isArray(latestAnalyticsData.stateScorecard) ? latestAnalyticsData.stateScorecard : [];
+      thead.innerHTML = '<tr><th>State</th><th>Batches</th><th>YES</th><th>NO</th><th>No Reply</th><th>Partial Issue</th><th>Total Value</th><th>Value At Risk</th></tr>';
+      tbody.innerHTML = rows.length ? rows.map(r => `<tr><td><strong>${esc(r.state_name)}</strong></td><td class="tabular">${esc(r.total_batches)}</td><td class="tabular">${esc(r.yes_count)}</td><td class="tabular">${esc(r.no_count)}</td><td class="tabular">${esc(r.no_reply_count)}</td><td class="tabular">${esc(r.partial_count)}</td><td class="tabular">Rs.${Number(r.total_value || 0).toLocaleString('en-IN')}</td><td class="tabular">Rs.${Number(r.value_at_risk || 0).toLocaleString('en-IN')}</td></tr>`).join('')
+        : '<tr><td colspan="8" class="empty-cell">No state records in selected filters.</td></tr>';
+    } else if (activeAnaSubTab === 'care') {
+      const rows = Array.isArray(latestAnalyticsData.careSla) ? latestAnalyticsData.careSla : [];
+      thead.innerHTML = '<tr><th>Department</th><th>Total Tickets</th><th>Open</th><th>Resolved</th><th>SLA Breached</th><th>Avg FRT (min)</th><th>Avg MTTR (h)</th><th>CSAT</th><th>Reopened</th></tr>';
+      tbody.innerHTML = rows.length ? rows.map(r => `<tr><td><strong>${esc(r.department)}</strong></td><td class="tabular">${esc(r.total_tickets)}</td><td class="tabular">${esc(r.open_tickets)}</td><td class="tabular">${esc(r.resolved_tickets)}</td><td class="tabular">${esc(r.sla_breached_count)}</td><td class="tabular">${esc(r.avg_frt_min ?? '-')}</td><td class="tabular">${esc(r.avg_mttr_hours ?? '-')}</td><td class="tabular">${r.csat_avg != null ? `${esc(r.csat_avg)}/5 (${esc(r.csat_count)})` : '-'}</td><td class="tabular">${esc(r.reopened_total ?? 0)}</td></tr>`).join('')
+        : '<tr><td colspan="9" class="empty-cell">No Customer Care tickets recorded yet.</td></tr>';
+    } else if (activeAnaSubTab === 'faq') {
+      const rows = Array.isArray(latestAnalyticsData.botAnalytics?.topFaqs) ? latestAnalyticsData.botAnalytics.topFaqs : [];
+      thead.innerHTML = '<tr><th>Category</th><th>Lang</th><th>FAQ Question</th><th>Hits</th><th>Updated</th></tr>';
+      tbody.innerHTML = rows.length ? rows.map(r => `<tr><td><span class="badge badge-yes">${esc(r.category)}</span></td><td>${esc(r.language_code)}</td><td>${esc(r.question)}</td><td class="tabular"><strong>${esc(r.hit_count)}</strong></td><td class="muted">${esc(String(r.updated_at || '').slice(0, 10))}</td></tr>`).join('')
+        : '<tr><td colspan="5" class="empty-cell">No FAQ entries configured yet.</td></tr>';
+    } else if (activeAnaSubTab === 'unmatched') {
+      const rows = Array.isArray(latestAnalyticsData.botAnalytics?.unmatchedQueries) ? latestAnalyticsData.botAnalytics.unmatchedQueries : [];
+      thead.innerHTML = '<tr><th>Phone</th><th>Bot Intent</th><th>Resolved By</th><th>Vendor Question / Message</th><th>Time</th></tr>';
+      tbody.innerHTML = rows.length ? rows.map(r => `<tr><td>+${esc(r.whatsapp_no || '-')}</td><td>${esc(r.bot_intent || r.parsed_intent || '-')}</td><td>${esc(r.resolved_by || '-')}</td><td>${esc(String(r.message_body || '').slice(0, 140))}</td><td class="muted">${esc(String(r.created_at || '').replace('T', ' ').slice(0, 16))}</td></tr>`).join('')
+        : '<tr><td colspan="5" class="empty-cell">No unmatched queries recorded!</td></tr>';
+    } else if (activeAnaSubTab === 'calling') {
+      const rows = Array.isArray(latestAnalyticsData.callingSummary) ? latestAnalyticsData.callingSummary : [];
+      thead.innerHTML = '<tr><th>Trigger Reason</th><th>Language</th><th>Total Calls</th><th>Completed</th><th>No Answer</th><th>Failed</th><th>Avg Duration (s)</th></tr>';
+      tbody.innerHTML = rows.length ? rows.map(r => `<tr><td><strong>${esc(r.trigger_reason)}</strong></td><td>${esc(r.language_label || '-')}</td><td class="tabular">${esc(r.total_calls)}</td><td class="tabular">${esc(r.completed_calls)}</td><td class="tabular">${esc(r.no_answer_calls)}</td><td class="tabular">${esc(r.failed_calls)}</td><td class="tabular">${esc(r.avg_duration_sec ?? '-')}</td></tr>`).join('')
+        : '<tr><td colspan="7" class="empty-cell">No voice calls logged yet.</td></tr>';
+    }
+  }
+
+  async function fetchIndustryReportAnalytics() {
     try {
-      const { summaryVendors, excelRows, tickets, zeroOrders, callLogs } = await fetchFilteredExportData();
-      if (!summaryVendors.length && !excelRows.length && !tickets.length) {
+      const tenantSlug = (document.getElementById('repTenantSlug')?.value || state.config.tenantSlug || 'default-client').trim();
+      const filters = activeReportFilters();
+      const qs = new URLSearchParams({
+        tenant_slug: tenantSlug,
+        days_back: String(state.daysBack || 60),
+        status: filters.status_filter,
+        state: filters.state_filter,
+        city: filters.city_filter,
+        courier: filters.courier_filter,
+        stage: filters.stage_filter,
+        wa_status: filters.wa_status_filter,
+        dispatch_call: filters.dispatch_call_filter,
+        escalation_call: filters.escalation_call_filter,
+        ...(filters.date_from ? { date_from: filters.date_from } : {}),
+        ...(filters.date_to ? { date_to: filters.date_to } : {}),
+        search: filters.search || ''
+      });
+      const res = await fetch(`${state.config.gatewayUrl}/api/system/reports/analytics?${qs.toString()}`, {
+        credentials: 'same-origin',
+        headers: gatewayHeaders(false)
+      });
+      if (!res.ok) return null;
+      const data = await res.json();
+      latestAnalyticsData = data;
+      const ex = data.executive || {};
+      const bot = data.botAnalytics || {};
+      const careRows = Array.isArray(data.careSla) ? data.careSla : [];
+
+      const totalB = Number(ex.total_batches || 0);
+      const yesC = Number(ex.yes_count || 0);
+      const confPct = totalB ? `${Math.round((yesC / totalB) * 100)}%` : '0%';
+      const botIn = Number(bot.total_inbound || 0);
+      const botRes = Number(bot.resolved_by_bot || 0);
+      const botPct = botIn ? `${Math.min(100, Math.round((botRes / botIn) * 100))}%` : '0%';
+      const frts = careRows.map(r => Number(r.avg_frt_min)).filter(n => Number.isFinite(n) && n > 0);
+      const avgFrt = frts.length ? `${Math.round(frts.reduce((a, b) => a + b, 0) / frts.length)}m` : '-';
+      const csats = careRows.map(r => Number(r.csat_avg)).filter(n => Number.isFinite(n) && n > 0);
+      const avgCsat = csats.length ? `${(csats.reduce((a, b) => a + b, 0) / csats.length).toFixed(1)}/5` : '-';
+
+      const setTxt = (id, val) => { const el = document.getElementById(id); if (el) el.textContent = val; };
+      setTxt('anaTotalBatches', String(totalB));
+      setTxt('anaConfirmRate', confPct);
+      setTxt('anaValueAtRisk', `Rs.${Number(ex.value_at_risk || 0).toLocaleString('en-IN')}`);
+      setTxt('anaBotDeflectRate', `${botPct} (${botRes})`);
+      setTxt('anaCareAvgFrt', avgFrt);
+      setTxt('anaCareCsat', avgCsat);
+      renderAnalyticsSubTable();
+      return data;
+    } catch {
+      return null;
+    }
+  }
+
+  document.querySelectorAll('.ana-sub-btn').forEach(btn => {
+    btn.addEventListener('click', () => {
+      activeAnaSubTab = btn.dataset.ana || 'courier';
+      document.querySelectorAll('.ana-sub-btn').forEach(b => {
+        const match = b === btn;
+        b.classList.toggle('active', match);
+        b.classList.toggle('btn-primary', match);
+        b.classList.toggle('btn-ghost', !match);
+      });
+      renderAnalyticsSubTable();
+    });
+  });
+  document.getElementById('repRefreshAnalyticsBtn')?.addEventListener('click', fetchIndustryReportAnalytics);
+
+  async function downloadExcelWorkbook() {
+    showToast('Generating multi-sheet Industry MIS (.xlsx) workbook...', 'info');
+    try {
+      const [{ summaryVendors, excelRows, tickets, zeroOrders, callLogs, conversationLogs }, analytics] = await Promise.all([
+        fetchFilteredExportData(),
+        fetchIndustryReportAnalytics()
+      ]);
+      if (!summaryVendors.length && !excelRows.length && !tickets.length && !conversationLogs.length) {
         showToast('No records match your current filters.', 'err');
         return;
+      }
+
+      const sheets = [];
+      if (analytics && analytics.executive) {
+        const ex = analytics.executive;
+        const bot = analytics.botAnalytics || {};
+        const totalB = Number(ex.total_batches || 0);
+        const execHeaders = ['MIS Metric', 'Value', 'Category'];
+        const execRows = [
+          ['Total Dispatch Batches', Number(ex.total_batches || 0), 'Dispatch Funnel'],
+          ['Total Order Line Items', Number(ex.total_orders || 0), 'Dispatch Funnel'],
+          ['Total Dispatch Value (INR)', Number(ex.total_value || 0), 'Financial'],
+          ['Value At Risk (NO / NO_REPLY / PARTIAL)', Number(ex.value_at_risk || 0), 'Financial'],
+          ['Confirmed YES Count', Number(ex.yes_count || 0), 'Confirmation'],
+          ['Confirmation Rate (%)', totalB ? Math.round((Number(ex.yes_count || 0) / totalB) * 100) : 0, 'Confirmation'],
+          ['NO (Not Arrived) Count', Number(ex.no_count || 0), 'Exceptions'],
+          ['NO_REPLY Escalated Count', Number(ex.no_reply_count || 0), 'Exceptions'],
+          ['Partial / Damaged Issue Count', Number(ex.partial_count || 0), 'Exceptions'],
+          ['Average Days To Confirm (billing -> reply)', Number(ex.avg_confirm_days || 0), 'SLA'],
+          ['Bot Inbound Messages', Number(bot.total_inbound || 0), 'WhatsApp Chatbot'],
+          ['Self-Served by Bot / FAQ', Number(bot.resolved_by_bot || 0), 'WhatsApp Chatbot'],
+          ['FAQ Knowledge Base Hits', Number(bot.faq_hits || 0), 'WhatsApp Chatbot'],
+          ['Escalated to Customer Care', Number(bot.escalated_to_care || 0), 'WhatsApp Chatbot'],
+          ['WA Messages Delivered / Read', `${Number(bot.wa_delivered || 0)} / ${Number(bot.wa_read || 0)}`, 'Meta Delivery'],
+          ['WA Messages Failed', Number(bot.wa_failed || 0), 'Meta Delivery']
+        ];
+        sheets.push({ name: 'Executive Summary', headers: execHeaders, rows: execRows });
       }
 
       const summaryHeaders = [
@@ -651,7 +798,9 @@
         v.followup2_text || ''
       ]);
 
-      const sheets = [{ name: 'Vendor Summary', headers: summaryHeaders, rows: summaryRows }];
+      if (summaryRows.length > 0) {
+        sheets.push({ name: 'Vendor Summary', headers: summaryHeaders, rows: summaryRows });
+      }
 
       if (excelRows.length > 0) {
         const detailCols = Array.from(new Set(excelRows.flatMap(r => Object.keys(r || {}))));
@@ -659,18 +808,67 @@
         sheets.push({ name: 'Detailed Dispatch Items', headers: detailCols, rows: detailRows });
       }
 
+      if (analytics && Array.isArray(analytics.courierScorecard) && analytics.courierScorecard.length > 0) {
+        sheets.push({
+          name: 'Courier Scorecard',
+          headers: ['Courier', 'Batches', 'Orders', 'YES', 'Day+5 Delayed', 'No Reply', 'Issues', 'Avg Confirm Days', 'Order Value'],
+          rows: analytics.courierScorecard.map(c => [
+            c.courier_name || '', Number(c.total_batches || 0), Number(c.total_orders || 0),
+            Number(c.yes_count || 0), Number(c.delayed_day5_count || 0), Number(c.no_reply_count || 0),
+            Number(c.issue_count || 0), Number(c.avg_confirm_days || 0), Number(c.total_value || 0)
+          ])
+        });
+      }
+
       if (tickets && tickets.length > 0) {
         const tHeaders = [
           'Ticket #', 'RMF Code', 'Franchisee', 'State', 'City', 'WhatsApp',
-          'Channel', 'Category', 'Department', 'Priority', 'Status', 'Resolution',
+          'Channel', 'Category', 'Department', 'Priority', 'Status', 'Assigned Agent', 'Resolution',
           'SLA Breached', 'AI Summary', 'Original Message'
         ];
         const tRows = tickets.map(t => [
           t.ticket_number || '', t.rmf_code || '', t.enterprise_name || '', t.state || '', t.city || '', t.whatsapp_no || '',
           t.source_channel || '', t.issue_category || '', t.department || '', t.priority || '', t.status || '',
-          t.resolution_code || '', t.sla_breached ? 'YES' : 'NO', t.ai_summary || '', t.original_message || ''
+          t.assigned_agent || '', t.resolution_code || '', t.sla_breached ? 'YES' : 'NO', t.ai_summary || '', t.original_message || ''
         ]);
         sheets.push({ name: 'Customer Care Tickets', headers: tHeaders, rows: tRows });
+      }
+
+      if (analytics && Array.isArray(analytics.careSla) && analytics.careSla.length > 0) {
+        sheets.push({
+          name: 'Care SLA & CSAT',
+          headers: ['Department', 'Total Tickets', 'Open', 'Resolved', 'SLA Breached', 'Avg FRT (min)', 'Avg MTTR (hrs)', 'CSAT Avg', 'CSAT Responses', 'Reopened'],
+          rows: analytics.careSla.map(c => [
+            c.department || '', Number(c.total_tickets || 0), Number(c.open_tickets || 0),
+            Number(c.resolved_tickets || 0), Number(c.sla_breached_count || 0), Number(c.avg_frt_min || 0),
+            Number(c.avg_mttr_hours || 0), Number(c.csat_avg || 0), Number(c.csat_count || 0), Number(c.reopened_total || 0)
+          ])
+        });
+      }
+
+      if (conversationLogs && conversationLogs.length > 0) {
+        sheets.push({
+          name: 'Conversation Transcripts',
+          headers: ['Timestamp', 'Direction', 'WhatsApp', 'RMF Code', 'Vendor', 'State', 'City', 'Dispatch Docs', 'Stage', 'Intent', 'Resolved By', 'Delivery', 'Message'],
+          rows: conversationLogs.map(m => [
+            m.created_at || '', m.direction || '', m.whatsapp_no || '', m.rmf_code || '',
+            m.enterprise_name || '', m.state || '', m.city || '', m.dispatch_nos || '',
+            m.stage || '', m.bot_intent || m.parsed_intent || '', m.resolved_by || '',
+            m.delivery_status || '', m.message_body || ''
+          ])
+        });
+      }
+
+      if (analytics && analytics.botAnalytics && (analytics.botAnalytics.topFaqs?.length || analytics.botAnalytics.unmatchedQueries?.length)) {
+        const botRows = [
+          ...(analytics.botAnalytics.topFaqs || []).map(f => ['FAQ_PERFORMANCE', f.category || '', f.language_code || '', f.question || '', Number(f.hit_count || 0)]),
+          ...(analytics.botAnalytics.unmatchedQueries || []).map(u => ['UNMATCHED_QUERY', u.bot_intent || u.parsed_intent || '', u.whatsapp_no || '', u.message_body || '', 0])
+        ];
+        sheets.push({
+          name: 'FAQ & Bot Analytics',
+          headers: ['Type', 'Category / Intent', 'Lang / Phone', 'Question / Vendor Message', 'Hits'],
+          rows: botRows
+        });
       }
 
       if (zeroOrders && zeroOrders.length > 0) {
@@ -701,8 +899,8 @@
 
       const blob = window.CBXlsxExport.buildXlsxBlob(sheets);
       const stamp = new Date().toISOString().slice(0, 10);
-      triggerBlobDownload(blob, `cb-dispatch-report-${stamp}.xlsx`);
-      showToast(`Downloaded Excel (.xlsx) with ${sheets.length} sheet(s): ${summaryRows.length} vendors, ${excelRows.length} items!`, 'ok');
+      triggerBlobDownload(blob, `cb-mis-report-${stamp}.xlsx`);
+      showToast(`Downloaded MIS Excel (.xlsx) with ${sheets.length} sheet(s): ${summaryRows.length} vendors, ${excelRows.length} items!`, 'ok');
     } catch (err) {
       showToast(`Excel export error: ${err.message}`, 'err');
     }
@@ -1446,14 +1644,16 @@
   function renderCareTickets(tickets, stats) {
     if (stats) {
       const openTotal = (stats.open_count ?? 0) + (stats.in_progress_count ?? 0) + (stats.waiting_vendor_count ?? 0);
-      document.getElementById('careKpiOpen').textContent = String(openTotal);
-      const navCareBadge = document.getElementById('navCareCount');
-      if (navCareBadge) navCareBadge.textContent = String(openTotal);
-      document.getElementById('careKpiUrgent').textContent = String(stats.urgent_open_count ?? 0);
-      document.getElementById('careKpiBreached').textContent = String(stats.sla_breached_count ?? 0);
-      document.getElementById('careKpiLogistics').textContent = String(stats.logistics_open ?? 0);
-      document.getElementById('careKpiWarehouse').textContent = String(stats.warehouse_open ?? 0);
-      document.getElementById('careKpiResolved').textContent = String(stats.resolved_count ?? 0);
+      const setCareTxt = (id, v) => { const el = document.getElementById(id); if (el) el.textContent = v; };
+      setCareTxt('careKpiOpen', String(openTotal));
+      setCareTxt('navCareCount', String(openTotal));
+      setCareTxt('careKpiUrgent', String(stats.urgent_open_count ?? 0));
+      setCareTxt('careKpiBreached', String(stats.sla_breached_count ?? 0));
+      setCareTxt('careKpiLogistics', String(stats.logistics_open ?? 0));
+      setCareTxt('careKpiWarehouse', String(stats.warehouse_open ?? 0));
+      setCareTxt('careKpiResolved', String(stats.resolved_count ?? 0));
+      setCareTxt('careKpiFrt', stats.avg_frt_min != null ? String(Math.round(Number(stats.avg_frt_min))) : '-');
+      setCareTxt('careKpiCsat', stats.csat_avg != null ? `${Number(stats.csat_avg).toFixed(1)}/5` : '-');
     }
 
     const tbody = document.getElementById('careTicketsBody');
@@ -1486,12 +1686,15 @@
     const tbody = document.getElementById('careTicketsBody');
     if (!tbody) return;
     try {
+      const agentFilterRaw = document.getElementById('careFilterAgent')?.value || 'ALL';
+      const agentFilter = agentFilterRaw === 'MINE' ? (state.currentUser?.username || 'ALL') : agentFilterRaw;
       const qs = new URLSearchParams({
         tenant_slug: state.config.tenantSlug,
         department: document.getElementById('careFilterDept')?.value || 'ALL',
         status: document.getElementById('careFilterStatus')?.value || 'ALL',
         priority: document.getElementById('careFilterPriority')?.value || 'ALL',
         sla_breached: document.getElementById('careFilterSla')?.value || 'ALL',
+        assigned_agent: agentFilter,
         search: document.getElementById('careFilterSearch')?.value.trim() || ''
       });
       const res = await fetch(`${state.config.gatewayUrl}/api/system/care/tickets?${qs.toString()}`, {
@@ -1508,6 +1711,71 @@
       tbody.innerHTML = `<tr><td colspan="5" class="empty-cell">Could not load tickets: ${esc(err.message)}</td></tr>`;
     }
   }
+
+  let careMacrosCache = [];
+
+  async function loadCareMacros(dept = 'ALL') {
+    const sel = document.getElementById('careMacroSelect');
+    const wrap = document.getElementById('macroListWrap');
+    if (!sel && !wrap) return;
+    try {
+      const res = await fetch(
+        `${state.config.gatewayUrl}/api/system/care/macros?tenant_slug=${encodeURIComponent(state.config.tenantSlug)}&department=${encodeURIComponent(dept)}`,
+        { credentials: 'same-origin', headers: gatewayHeaders(false) }
+      );
+      if (!res.ok) return;
+      const d = await res.json();
+      careMacrosCache = Array.isArray(d.macros) ? d.macros : [];
+      if (sel) {
+        sel.innerHTML = '<option value="">Insert Canned Macro...</option>' + careMacrosCache.map(m =>
+          `<option value="${esc(m.id)}">[${esc(m.department)}] ${esc(m.title)}</option>`
+        ).join('');
+      }
+      if (wrap) {
+        wrap.innerHTML = careMacrosCache.length
+          ? careMacrosCache.map(m => `<span class="badge badge-pending" style="margin:2px;">[${esc(m.department)}] ${esc(m.title)}</span>`).join(' ')
+          : '<span class="muted">No macros configured yet.</span>';
+      }
+    } catch {
+      // Ignore macro fetch error
+    }
+  }
+
+  document.getElementById('careMacroSelect')?.addEventListener('change', e => {
+    const mid = e.target.value;
+    if (!mid) return;
+    const m = careMacrosCache.find(x => String(x.id) === mid);
+    if (!m) return;
+    const replyEl = document.getElementById('careReplyText');
+    if (replyEl) replyEl.value = m.body_text || '';
+    const resEl = document.getElementById('careEditResolution');
+    if (resEl && m.resolution_code) resEl.value = m.resolution_code;
+    e.target.value = '';
+  });
+
+  document.getElementById('macroSaveBtn')?.addEventListener('click', async () => {
+    const title = document.getElementById('macroTitle')?.value.trim();
+    const dept = document.getElementById('macroDept')?.value || 'ALL';
+    const bodyText = document.getElementById('macroBody')?.value.trim();
+    if (!title || !bodyText) {
+      showToast('Enter Macro Title and Message.', 'err');
+      return;
+    }
+    const res = await fetch(`${state.config.gatewayUrl}/api/system/care/macros`, {
+      method: 'POST',
+      credentials: 'same-origin',
+      headers: gatewayHeaders(true),
+      body: JSON.stringify({ tenant_slug: state.config.tenantSlug, title, department: dept, body_text: bodyText })
+    });
+    if (res.ok) {
+      showToast('Canned Care macro saved!', 'ok');
+      document.getElementById('macroTitle').value = '';
+      document.getElementById('macroBody').value = '';
+      await loadCareMacros('ALL');
+    } else {
+      showToast('Macro save failed', 'err');
+    }
+  });
 
   async function selectCareTicket(ticketId) {
     activeCareTicketId = ticketId;
@@ -1574,9 +1842,28 @@
         itemsBody.innerHTML = '';
       }
 
+      const colEl = document.getElementById('careCollisionBanner');
+      if (colEl) {
+        const currentUser = state.currentUser?.username || 'Support Agent';
+        const recentOther = t.viewing_by && t.viewing_by !== currentUser && t.viewing_at && (Date.now() - new Date(t.viewing_at).getTime() < 300000);
+        if (recentOther) {
+          colEl.textContent = `Viewing: ${t.viewing_by}`;
+          colEl.classList.remove('hidden');
+        } else {
+          colEl.classList.add('hidden');
+        }
+      }
+      fetch(`${state.config.gatewayUrl}/api/system/care/tickets/${encodeURIComponent(ticketId)}/viewing`, {
+        method: 'POST',
+        credentials: 'same-origin',
+        headers: gatewayHeaders(true),
+        body: JSON.stringify({ tenant_slug: state.config.tenantSlug, actor: state.currentUser?.username || 'Support Agent' })
+      }).catch(() => undefined);
+      await loadCareMacros(t.department || 'ALL');
+
       const events = Array.isArray(data.events) ? data.events : [];
       document.getElementById('careTimelineBody').innerHTML = events.length
-        ? events.map(ev => `<div class="timeline-item">
+        ? events.map(ev => `<div class="timeline-item ${ev.event_type === 'INTERNAL_NOTE' ? 'timeline-internal' : ''}">
             <div class="timeline-meta"><strong>${esc(ev.event_type)} (${esc(ev.actor)})</strong><span>${esc(String(ev.created_at || '').replace('T', ' ').slice(0, 19))}</span></div>
             <div>${esc(ev.body)}</div>
           </div>`).join('')
@@ -1629,11 +1916,14 @@
           status: document.getElementById('careEditStatus').value,
           assigned_agent: document.getElementById('careEditAgent').value.trim() || null,
           resolution_code: document.getElementById('careEditResolution').value || null,
-          sync_group_yes: document.getElementById('careSyncGroupYes').checked
+          sync_group_yes: document.getElementById('careSyncGroupYes').checked,
+          send_csat: Boolean(document.getElementById('careSendCsat')?.checked),
+          actor: state.currentUser?.username || document.getElementById('careEditAgent').value.trim() || 'Support Agent'
         })
       });
+      const patchData = await res.json().catch(() => ({}));
       if (res.ok) {
-        showToast('Ticket updated cleanly!', 'ok');
+        showToast(patchData.csatSent ? 'Ticket updated & WhatsApp CSAT sent!' : 'Ticket updated cleanly!', 'ok');
         await selectCareTicket(activeCareTicketId);
         await refreshLiveDashboard();
       } else {
@@ -1641,6 +1931,50 @@
       }
     } catch (err) {
       showToast(`Update error: ${err.message}`, 'err');
+    }
+  });
+
+  document.getElementById('careAddNoteBtn')?.addEventListener('click', async () => {
+    if (!activeCareTicketId) return;
+    const noteEl = document.getElementById('careInternalNoteText');
+    const note = noteEl?.value.trim();
+    if (!note) {
+      showToast('Enter a private internal note first.', 'err');
+      return;
+    }
+    const res = await fetch(`${state.config.gatewayUrl}/api/system/care/tickets/${encodeURIComponent(activeCareTicketId)}/note`, {
+      method: 'POST',
+      credentials: 'same-origin',
+      headers: gatewayHeaders(true),
+      body: JSON.stringify({
+        tenant_slug: state.config.tenantSlug,
+        note,
+        actor: state.currentUser?.username || 'Support Agent'
+      })
+    });
+    if (res.ok) {
+      noteEl.value = '';
+      showToast('Private internal note added.', 'ok');
+      await selectCareTicket(activeCareTicketId);
+    } else {
+      showToast(`Failed to add note (HTTP ${res.status})`, 'err');
+    }
+  });
+
+  document.getElementById('careAutoAssignBtn')?.addEventListener('click', async () => {
+    const dept = document.getElementById('careFilterDept')?.value || 'ALL';
+    const res = await fetch(`${state.config.gatewayUrl}/api/system/care/tickets/auto-assign`, {
+      method: 'POST',
+      credentials: 'same-origin',
+      headers: gatewayHeaders(true),
+      body: JSON.stringify({ tenant_slug: state.config.tenantSlug, department: dept, limit: 50 })
+    });
+    const d = await res.json().catch(() => ({}));
+    if (res.ok && d.ok) {
+      showToast(`Auto-assigned ${d.assignedCount ?? 0} ticket(s) to active Care agents.`, 'ok');
+      await loadCareTickets();
+    } else {
+      showToast(d.detail || d.reason || 'Auto-assign failed', 'err');
     }
   });
 
@@ -1693,7 +2027,7 @@
       showToast(`SLA sweep error: ${err.message}`, 'err');
     }
   });
-  ['careFilterDept', 'careFilterStatus', 'careFilterPriority', 'careFilterSla'].forEach(id => {
+  ['careFilterDept', 'careFilterStatus', 'careFilterPriority', 'careFilterSla', 'careFilterAgent'].forEach(id => {
     document.getElementById(id)?.addEventListener('change', loadCareTickets);
   });
   let careSearchTimer = null;
@@ -1838,8 +2172,12 @@
       if (state.currentUser?.role === 'SUPER_ADMIN') loadUsers();
     } else if (tabName === 'care') {
       loadCareTickets();
+      loadCareMacros();
     } else if (tabName === 'faq') {
       loadFaqs();
+      loadCareMacros();
+    } else if (tabName === 'reports') {
+      fetchIndustryReportAnalytics();
     } else if (tabName === 'zeroorders') {
       loadZeroOrders();
     } else if (tabName === 'calling') {
@@ -2810,7 +3148,7 @@
       tbody.innerHTML = users.map(u => `<tr>
         <td><code>${esc(u.username)}</code></td>
         <td>${esc(u.full_name)}</td>
-        <td><span class="badge badge-yes">${esc(u.role)}</span></td>
+        <td><span class="badge badge-yes">${esc(u.role)}</span> <span class="muted">${esc(u.assigned_department || 'ALL')}</span></td>
         <td>${u.allowed_states?.length ? esc(u.allowed_states.join(', ')) : '<span class="muted">ALL States</span>'}</td>
         <td class="muted">${u.last_login_at ? esc(String(u.last_login_at).slice(0, 16).replace('T', ' ')) : 'Never'}</td>
         <td><button type="button" class="btn btn-ghost btn-sm usr-del-btn" data-id="${esc(u.id)}">Delete</button></td>
@@ -2834,6 +3172,7 @@
     const fullName = document.getElementById('usrFullName')?.value.trim();
     const password = document.getElementById('usrPassword')?.value || '';
     const role = document.getElementById('usrRole')?.value || 'CALLBACK_OPERATOR';
+    const assignedDept = document.getElementById('usrDept')?.value || 'ALL';
     const allowedStates = document.getElementById('usrAllowedStates')?.value.trim() || '';
     if (!username) {
       showToast('Enter a login username (e.g. callback_mh).', 'err');
@@ -2849,6 +3188,7 @@
         full_name: fullName || username,
         ...(password ? { password } : {}),
         role,
+        assigned_department: assignedDept,
         allowed_states: allowedStates
       })
     });
@@ -2874,8 +3214,10 @@
   checkGatewayStatus();
   loadStateRules();
   loadCareTickets();
+  loadCareMacros();
   loadCallingConfig();
   loadCallingLogs();
   loadFaqs();
+  fetchIndustryReportAnalytics();
   refreshLiveDashboard();
 })();

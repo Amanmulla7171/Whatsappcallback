@@ -52,8 +52,9 @@ export interface CbUserRow {
   username: string;
   full_name: string;
   password_hash: string;
-  role: 'SUPER_ADMIN' | 'CALLBACK_MANAGER' | 'CALLBACK_OPERATOR' | 'CARE_AGENT';
+  role: 'SUPER_ADMIN' | 'CALLBACK_MANAGER' | 'CALLBACK_OPERATOR' | 'CARE_MANAGER' | 'CARE_AGENT';
   allowed_states: string[];
+  assigned_department: string;
   is_active: boolean;
   last_login_at: string | null;
   created_at: string;
@@ -295,6 +296,7 @@ export class DatabasePool {
     tickets: Array<Record<string, unknown>>;
     zeroOrders: Array<Record<string, unknown>>;
     callLogs: Array<Record<string, unknown>>;
+    conversationLogs: Array<Record<string, unknown>>;
   }> {
     const limit = Math.min(Math.max(Number(params.exportLimit) || 25000, 1), 50000);
     const pool = this.getPool();
@@ -332,7 +334,7 @@ export class DatabasePool {
       allowedStatesArr,
     ];
 
-    const [vendorsRes, itemsRes, ticketsRes, zeroOrdersRes, callLogsRes] = await Promise.all([
+    const [vendorsRes, itemsRes, ticketsRes, zeroOrdersRes, callLogsRes, convRes] = await Promise.all([
       pool.query<Record<string, unknown>>(
         `SELECT
            g.id AS group_id,
@@ -513,6 +515,43 @@ export class DatabasePool {
          LIMIT 10000;`,
         [tenantId, params.stateFilter, params.cityFilter]
       ).catch(() => ({ rows: [] as Array<Record<string, unknown>> })),
+      pool.query<Record<string, unknown>>(
+        `SELECT
+           ml.id,
+           ml.created_at,
+           ml.direction,
+           ml.whatsapp_no,
+           COALESCE(g.rmf_code, fm.rmf_code, '') AS rmf_code,
+           COALESCE(g.enterprise_name, fm.enterprise_name, '') AS enterprise_name,
+           COALESCE(g.state, fm.state, '') AS state,
+           COALESCE(g.city, fm.city, '') AS city,
+           COALESCE(g.dispatch_nos, '') AS dispatch_nos,
+           ml.stage,
+           ml.parsed_intent,
+           COALESCE(ml.resolved_by, '') AS resolved_by,
+           COALESCE(ml.bot_intent, '') AS bot_intent,
+           COALESCE(ml.delivery_status, '') AS delivery_status,
+           COALESCE(ml.message_body, '') AS message_body
+         FROM cb_message_logs ml
+         LEFT JOIN cb_vendor_groups g ON g.id = ml.group_id
+         LEFT JOIN cb_franchisee_master fm
+           ON fm.tenant_id = ml.tenant_id
+          AND REGEXP_REPLACE(COALESCE(fm.whatsapp_no, ''), '\\D', '', 'g') = REGEXP_REPLACE(COALESCE(ml.whatsapp_no, ''), '\\D', '', 'g')
+         WHERE ml.tenant_id = $1::uuid
+           AND ($2::text = 'ALL' OR LOWER(COALESCE(g.state, fm.state, '')) = LOWER($2::text))
+           AND ($3::text = 'ALL' OR LOWER(COALESCE(g.city, fm.city, '')) = LOWER($3::text))
+           AND (COALESCE(ARRAY_LENGTH($4::text[], 1), 0) = 0 OR LOWER(COALESCE(g.state, fm.state, '')) = ANY($4::text[]))
+           AND (
+             $5::text = ''
+             OR COALESCE(g.enterprise_name, fm.enterprise_name, '') ILIKE '%' || $5::text || '%'
+             OR COALESCE(g.rmf_code, fm.rmf_code, '') ILIKE '%' || $5::text || '%'
+             OR COALESCE(ml.whatsapp_no, '') ILIKE '%' || $5::text || '%'
+             OR COALESCE(ml.message_body, '') ILIKE '%' || $5::text || '%'
+           )
+         ORDER BY ml.created_at DESC
+         LIMIT 10000;`,
+        [tenantId, params.stateFilter, params.cityFilter, allowedStatesArr, params.search]
+      ).catch(() => ({ rows: [] as Array<Record<string, unknown>> })),
     ]);
 
     const excelRows = itemsRes.rows.map(r => ({
@@ -537,6 +576,216 @@ export class DatabasePool {
       tickets: ticketsRes.rows,
       zeroOrders: zeroOrdersRes.rows,
       callLogs: callLogsRes.rows,
+      conversationLogs: convRes.rows,
+    };
+  }
+
+  public async fetchIndustryReportAnalytics(params: ExportFilterParams): Promise<Record<string, unknown>> {
+    const pool = this.getPool();
+    const tenantRes = await pool.query<{ id: string }>(
+      'SELECT id FROM cb_tenants WHERE tenant_slug = $1 LIMIT 1;',
+      [params.tenantSlug]
+    );
+    const tenantId = tenantRes.rows[0]?.id;
+    if (!tenantId) {
+      throw new Error(`Tenant not found: ${params.tenantSlug}`);
+    }
+    const allowedStatesArr = Array.isArray(params.allowedStates)
+      ? params.allowedStates.map(s => String(s).trim().toLowerCase()).filter(Boolean)
+      : [];
+
+    const winArgs = [
+      tenantId,
+      params.daysBack,
+      params.statusFilter,
+      params.stateFilter,
+      params.cityFilter,
+      params.courierFilter,
+      params.stageFilter,
+      params.waStatusFilter,
+      params.search,
+      params.dateFrom,
+      params.dateTo,
+      (params.dispatchCallFilter || 'ALL').trim().toUpperCase(),
+      (params.escalationCallFilter || 'ALL').trim().toUpperCase(),
+      allowedStatesArr,
+    ];
+
+    const windowCte = `
+      WITH scoped_groups AS (
+        SELECT g.*
+        FROM cb_vendor_groups g
+        WHERE g.tenant_id = $1::uuid
+          AND (
+            ($10::date IS NOT NULL AND g.billing_date >= $10::date)
+            OR ($10::date IS NULL AND g.billing_date >= ((NOW() AT TIME ZONE 'Asia/Kolkata')::date - ($2::int)))
+          )
+          AND ($11::date IS NULL OR g.billing_date <= $11::date)
+          AND ($3::text = 'ALL' OR g.status = $3::text)
+          AND ($4::text = 'ALL' OR LOWER(COALESCE(g.state, '')) = LOWER($4::text))
+          AND ($5::text = 'ALL' OR LOWER(COALESCE(g.city, '')) = LOWER($5::text))
+          AND ($6::text = 'ALL' OR LOWER(COALESCE(g.courier_names, '')) LIKE '%' || LOWER($6::text) || '%')
+          AND ($7::text = 'ALL' OR g.followup_stage = $7::text)
+          AND ($8::text = 'ALL' OR COALESCE(g.wa_delivery_status, 'PENDING') = $8::text)
+          AND ($12::text = 'ALL' OR COALESCE(g.dispatch_call_status, 'PENDING') = $12::text)
+          AND ($13::text = 'ALL' OR COALESCE(g.escalation_call_status, 'NONE') = $13::text)
+          AND (COALESCE(ARRAY_LENGTH($14::text[], 1), 0) = 0 OR LOWER(COALESCE(g.state, '')) = ANY($14::text[]))
+          AND (
+            $9::text = ''
+            OR g.enterprise_name ILIKE '%' || $9::text || '%'
+            OR g.rmf_code ILIKE '%' || $9::text || '%'
+            OR COALESCE(g.whatsapp_no, '') ILIKE '%' || $9::text || '%'
+            OR COALESCE(g.dispatch_nos, '') ILIKE '%' || $9::text || '%'
+            OR COALESCE(g.invoice_nos, '') ILIKE '%' || $9::text || '%'
+          )
+      )
+    `;
+
+    const [execRes, courierRes, stateRes, careRes, botRes, topFaqRes, unmatchedRes, callingRes] = await Promise.all([
+      pool.query<Record<string, unknown>>(
+        `${windowCte}
+         SELECT
+           COUNT(*)::int AS total_batches,
+           COALESCE(SUM(item_count), 0)::int AS total_orders,
+           COALESCE(SUM(total_amount), 0)::numeric(14,2) AS total_value,
+           COALESCE(SUM(total_amount) FILTER (WHERE status IN ('NO', 'NO_REPLY', 'PARTIAL_ISSUE')), 0)::numeric(14,2) AS value_at_risk,
+           COUNT(*) FILTER (WHERE status = 'YES')::int AS yes_count,
+           COUNT(*) FILTER (WHERE status = 'NO')::int AS no_count,
+           COUNT(*) FILTER (WHERE status = 'NO_REPLY')::int AS no_reply_count,
+           COUNT(*) FILTER (WHERE status = 'PARTIAL_ISSUE')::int AS partial_count,
+           COUNT(*) FILTER (WHERE status = 'PENDING')::int AS pending_count,
+           COUNT(*) FILTER (WHERE followup_stage IN ('DAY_3_SENT', 'DAY_5_SENT'))::int AS day3_plus_sent,
+           COUNT(*) FILTER (WHERE followup_stage = 'DAY_5_SENT')::int AS day5_sent,
+           COUNT(*) FILTER (WHERE dispatch_call_status IN ('INITIATED', 'COMPLETED'))::int AS dispatch_call_attempted,
+           COUNT(*) FILTER (WHERE escalation_call_status IN ('INITIATED', 'COMPLETED'))::int AS escalation_call_attempted,
+           ROUND(AVG((last_replied_at::date - billing_date)) FILTER (WHERE status = 'YES' AND last_replied_at IS NOT NULL), 2) AS avg_confirm_days
+         FROM scoped_groups;`,
+        winArgs
+      ),
+      pool.query<Record<string, unknown>>(
+        `${windowCte}
+         SELECT
+           COALESCE(NULLIF(TRIM(courier_names), ''), 'Unassigned Courier') AS courier_name,
+           COUNT(*)::int AS total_batches,
+           COALESCE(SUM(item_count), 0)::int AS total_orders,
+           COALESCE(SUM(total_amount), 0)::numeric(14,2) AS total_value,
+           COUNT(*) FILTER (WHERE status = 'YES')::int AS yes_count,
+           COUNT(*) FILTER (WHERE followup_stage = 'DAY_5_SENT')::int AS delayed_day5_count,
+           COUNT(*) FILTER (WHERE status = 'NO_REPLY')::int AS no_reply_count,
+           COUNT(*) FILTER (WHERE status IN ('NO', 'PARTIAL_ISSUE'))::int AS issue_count,
+           ROUND(AVG((last_replied_at::date - billing_date)) FILTER (WHERE status = 'YES' AND last_replied_at IS NOT NULL), 2) AS avg_confirm_days
+         FROM scoped_groups
+         GROUP BY 1
+         ORDER BY total_batches DESC
+         LIMIT 50;`,
+        winArgs
+      ),
+      pool.query<Record<string, unknown>>(
+        `${windowCte}
+         SELECT
+           COALESCE(NULLIF(TRIM(state), ''), 'Unknown State') AS state_name,
+           COUNT(*)::int AS total_batches,
+           COALESCE(SUM(total_amount), 0)::numeric(14,2) AS total_value,
+           COALESCE(SUM(total_amount) FILTER (WHERE status IN ('NO', 'NO_REPLY', 'PARTIAL_ISSUE')), 0)::numeric(14,2) AS value_at_risk,
+           COUNT(*) FILTER (WHERE status = 'YES')::int AS yes_count,
+           COUNT(*) FILTER (WHERE status = 'NO')::int AS no_count,
+           COUNT(*) FILTER (WHERE status = 'NO_REPLY')::int AS no_reply_count,
+           COUNT(*) FILTER (WHERE status = 'PARTIAL_ISSUE')::int AS partial_count
+         FROM scoped_groups
+         GROUP BY 1
+         ORDER BY total_batches DESC
+         LIMIT 50;`,
+        winArgs
+      ),
+      pool.query<Record<string, unknown>>(
+        `SELECT
+           t.department,
+           COUNT(*)::int AS total_tickets,
+           COUNT(*) FILTER (WHERE t.status IN ('OPEN', 'IN_PROGRESS', 'WAITING_VENDOR'))::int AS open_tickets,
+           COUNT(*) FILTER (WHERE t.status IN ('RESOLVED', 'CLOSED'))::int AS resolved_tickets,
+           COUNT(*) FILTER (WHERE t.sla_breached = TRUE)::int AS sla_breached_count,
+           ROUND(AVG(EXTRACT(EPOCH FROM (t.first_response_at - t.created_at)) / 60.0) FILTER (WHERE t.first_response_at IS NOT NULL), 1) AS avg_frt_min,
+           ROUND(AVG(EXTRACT(EPOCH FROM (t.resolved_at - t.created_at)) / 3600.0) FILTER (WHERE t.resolved_at IS NOT NULL), 1) AS avg_mttr_hours,
+           ROUND(AVG(t.csat_score)::numeric, 2) FILTER (WHERE t.csat_score IS NOT NULL) AS csat_avg,
+           COUNT(*) FILTER (WHERE t.csat_score IS NOT NULL)::int AS csat_count,
+           COALESCE(SUM(t.reopened_count), 0)::int AS reopened_total
+         FROM cb_support_tickets t
+         WHERE t.tenant_id = $1::uuid
+           AND ($2::text = 'ALL' OR LOWER(COALESCE(t.state, '')) = LOWER($2::text))
+           AND ($3::text = 'ALL' OR LOWER(COALESCE(t.city, '')) = LOWER($3::text))
+           AND (COALESCE(ARRAY_LENGTH($4::text[], 1), 0) = 0 OR LOWER(COALESCE(t.state, '')) = ANY($4::text[]))
+         GROUP BY t.department
+         ORDER BY total_tickets DESC;`,
+        [tenantId, params.stateFilter, params.cityFilter, allowedStatesArr]
+      ).catch(() => ({ rows: [] as Array<Record<string, unknown>> })),
+      pool.query<Record<string, unknown>>(
+        `SELECT
+           COUNT(*) FILTER (WHERE direction = 'INBOUND')::int AS total_inbound,
+           COUNT(*) FILTER (WHERE resolved_by = 'RESOLVED_BY_BOT')::int AS resolved_by_bot,
+           COUNT(*) FILTER (WHERE stage = 'FAQ_BOT')::int AS faq_hits,
+           COUNT(*) FILTER (WHERE stage = 'CHATBOT_LOOKUP')::int AS order_lookups,
+           COUNT(*) FILTER (WHERE resolved_by = 'ESCALATED_TO_SUPPORT')::int AS escalated_to_care,
+           COUNT(*) FILTER (WHERE helpful_vote = 'HELPFUL')::int AS helpful_votes,
+           COUNT(*) FILTER (WHERE direction = 'OUTBOUND' AND delivery_status = 'SENT')::int AS wa_sent,
+           COUNT(*) FILTER (WHERE direction = 'OUTBOUND' AND delivery_status = 'DELIVERED')::int AS wa_delivered,
+           COUNT(*) FILTER (WHERE direction = 'OUTBOUND' AND delivery_status = 'READ')::int AS wa_read,
+           COUNT(*) FILTER (WHERE direction = 'OUTBOUND' AND delivery_status = 'FAILED')::int AS wa_failed
+         FROM cb_message_logs
+         WHERE tenant_id = $1::uuid
+           AND created_at >= NOW() - ($2::int * INTERVAL '1 day');`,
+        [tenantId, Math.max(1, params.daysBack || 60)]
+      ).catch(() => ({ rows: [{}] })),
+      pool.query<Record<string, unknown>>(
+        `SELECT category, language_code, question, hit_count, updated_at
+         FROM cb_faqs
+         WHERE tenant_id = $1::uuid AND is_active = TRUE
+         ORDER BY hit_count DESC, updated_at DESC
+         LIMIT 15;`,
+        [tenantId]
+      ).catch(() => ({ rows: [] as Array<Record<string, unknown>> })),
+      pool.query<Record<string, unknown>>(
+        `SELECT whatsapp_no, message_body, parsed_intent, bot_intent, created_at
+         FROM cb_message_logs
+         WHERE tenant_id = $1::uuid
+           AND direction = 'INBOUND'
+           AND COALESCE(resolved_by, '') IN ('UNMATCHED_INBOUND', 'ESCALATED_TO_SUPPORT')
+           AND COALESCE(message_body, '') <> ''
+         ORDER BY created_at DESC
+         LIMIT 25;`,
+        [tenantId]
+      ).catch(() => ({ rows: [] as Array<Record<string, unknown>> })),
+      pool.query<Record<string, unknown>>(
+        `SELECT
+           trigger_reason,
+           language_label,
+           COUNT(*)::int AS total_calls,
+           COUNT(*) FILTER (WHERE call_status = 'COMPLETED')::int AS completed_calls,
+           COUNT(*) FILTER (WHERE call_status = 'NO_ANSWER')::int AS no_answer_calls,
+           COUNT(*) FILTER (WHERE call_status = 'FAILED')::int AS failed_calls,
+           ROUND(AVG(duration_sec) FILTER (WHERE duration_sec > 0), 1) AS avg_duration_sec
+         FROM cb_call_logs
+         WHERE tenant_id = $1::uuid
+           AND ($2::text = 'ALL' OR LOWER(COALESCE(state, '')) = LOWER($2::text))
+           AND ($3::text = 'ALL' OR LOWER(COALESCE(city, '')) = LOWER($3::text))
+           AND (COALESCE(ARRAY_LENGTH($4::text[], 1), 0) = 0 OR LOWER(COALESCE(state, '')) = ANY($4::text[]))
+         GROUP BY trigger_reason, language_label
+         ORDER BY total_calls DESC;`,
+        [tenantId, params.stateFilter, params.cityFilter, allowedStatesArr]
+      ).catch(() => ({ rows: [] as Array<Record<string, unknown>> })),
+    ]);
+
+    return {
+      ok: true,
+      executive: execRes.rows[0] || {},
+      courierScorecard: courierRes.rows,
+      stateScorecard: stateRes.rows,
+      careSla: careRes.rows,
+      botAnalytics: {
+        ...(botRes.rows[0] || {}),
+        topFaqs: topFaqRes.rows,
+        unmatchedQueries: unmatchedRes.rows,
+      },
+      callingSummary: callingRes.rows,
     };
   }
 
@@ -589,6 +838,7 @@ export class DatabasePool {
   public async listUsers(tenantSlug: string): Promise<Array<Omit<CbUserRow, 'password_hash'>>> {
     const res = await this.getPool().query<Omit<CbUserRow, 'password_hash'>>(
       `SELECT u.id, u.tenant_id, t.tenant_slug, u.username, u.full_name, u.role, u.allowed_states,
+              COALESCE(u.assigned_department, 'ALL') AS assigned_department,
               u.is_active, u.last_login_at, u.created_at, u.updated_at
        FROM cb_users u
        JOIN cb_tenants t ON t.id = u.tenant_id
@@ -607,25 +857,28 @@ export class DatabasePool {
       password_hash?: string;
       role: CbUserRow['role'];
       allowed_states?: string[];
+      assigned_department?: string;
       is_active?: boolean;
     }
   ): Promise<Omit<CbUserRow, 'password_hash'> | null> {
     const cleanStates = Array.isArray(input.allowed_states)
       ? input.allowed_states.map(s => String(s).trim()).filter(Boolean)
       : [];
+    const cleanDept = String(input.assigned_department || 'ALL').trim().toUpperCase() || 'ALL';
     const res = await this.getPool().query<Omit<CbUserRow, 'password_hash'>>(
       `WITH t AS (SELECT id FROM cb_tenants WHERE tenant_slug = $1 LIMIT 1)
-       INSERT INTO cb_users (tenant_id, username, full_name, password_hash, role, allowed_states, is_active)
-       SELECT t.id, LOWER(TRIM($2)), TRIM($3), COALESCE($4, ''), $5, $6::text[], COALESCE($7::boolean, TRUE)
+       INSERT INTO cb_users (tenant_id, username, full_name, password_hash, role, allowed_states, assigned_department, is_active)
+       SELECT t.id, LOWER(TRIM($2)), TRIM($3), COALESCE($4, ''), $5, $6::text[], $7, COALESCE($8::boolean, TRUE)
        FROM t
        ON CONFLICT (username) DO UPDATE SET
          full_name = COALESCE(NULLIF(TRIM(EXCLUDED.full_name), ''), cb_users.full_name),
          password_hash = CASE WHEN COALESCE($4, '') <> '' THEN $4 ELSE cb_users.password_hash END,
          role = EXCLUDED.role,
          allowed_states = EXCLUDED.allowed_states,
+         assigned_department = EXCLUDED.assigned_department,
          is_active = EXCLUDED.is_active,
          updated_at = NOW()
-       RETURNING id, tenant_id, $1 AS tenant_slug, username, full_name, role, allowed_states, is_active, last_login_at, created_at, updated_at;`,
+       RETURNING id, tenant_id, $1 AS tenant_slug, username, full_name, role, allowed_states, assigned_department, is_active, last_login_at, created_at, updated_at;`,
       [
         tenantSlug,
         input.username,
@@ -633,6 +886,7 @@ export class DatabasePool {
         input.password_hash || '',
         input.role,
         cleanStates,
+        cleanDept,
         input.is_active !== false,
       ]
     );

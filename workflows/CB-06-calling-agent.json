@@ -88,6 +88,33 @@
     {
       "parameters": {
         "method": "POST",
+        "url": "={{ 'http://care-engine:8000/api/care/check-sla?tenant_slug=' + encodeURIComponent($('Code: Normalize Calling Params').first().json.tenant_slug || 'default-client') }}",
+        "sendHeaders": true,
+        "headerParameters": {
+          "parameters": [
+            {
+              "name": "X-Internal-Token",
+              "value": "={{ $env.INTERNAL_SERVICE_SECRET || '' }}"
+            }
+          ]
+        },
+        "options": {
+          "timeout": 8000
+        }
+      },
+      "id": "cb06-http-check-sla",
+      "name": "HTTP: Check Care SLA Breaches",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [
+        -740,
+        260
+      ],
+      "onError": "continueRegularOutput"
+    },
+    {
+      "parameters": {
+        "method": "POST",
         "url": "http://care-engine:8000/api/calling/enqueue",
         "sendHeaders": true,
         "headerParameters": {
@@ -355,6 +382,17 @@
       ]
     },
     "HTTP: Mark State NO_REPLY Escalations": {
+      "main": [
+        [
+          {
+            "node": "HTTP: Check Care SLA Breaches",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "HTTP: Check Care SLA Breaches": {
       "main": [
         [
           {

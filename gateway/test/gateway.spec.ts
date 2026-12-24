@@ -36,9 +36,11 @@ import {
 } from '../src/forwarder.ts';
 import { JobManager } from '../src/jobs.ts';
 import {
+  createSignedSessionToken,
   createUserAuthCookieHeader,
   enforceStateFilter,
   hashPassword,
+  isRoleAllowed,
   verifyPasswordHash,
   verifySignedSessionToken,
 } from '../src/auth.ts';
@@ -1498,4 +1500,47 @@ test('enqueueInboundReplyForward caps concurrent forwards to n8n at maxConcurren
   assert.ok(results.every(r => r.success === true));
   assert.ok(maxInFlight <= 3, `Expected maxInFlight <= 3, got ${maxInFlight}`);
   assert.ok(maxInFlight >= 2, `Expected concurrent execution (>=2), got ${maxInFlight}`);
+});
+
+test('Dedicated /care portal serves care.html and CARE_MANAGER session preserves assignedDepartment', async t => {
+  const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'cb-care-portal-'));
+  const config = loadConfig({
+    PORT: '0',
+    PROVIDER_MODE: 'simulator',
+    JOURNAL_DIR: tmpDir,
+    CLIENT_UI_DIR: path.resolve(import.meta.dirname, '../../client-ui'),
+  });
+  const journal = new RecoveryJournal(tmpDir);
+  const metrics = createMetrics();
+  const { sender } = createMockSender(true);
+  const server = createHttpServer(config, sender, journal, metrics);
+  const baseUrl = await startServer(server);
+
+  t.after(() => {
+    server.close();
+    fs.rmSync(tmpDir, { recursive: true, force: true });
+  });
+
+  const careRes = await fetch(`${baseUrl}/care`);
+  assert.equal(careRes.status, 200);
+  const careHtml = await careRes.text();
+  assert.match(careHtml, /Customer Care Department/);
+  assert.match(careHtml, /careAutoAssignBtn/);
+
+  const session = {
+    userId: 'usr-care-1',
+    username: 'care_lead',
+    fullName: 'Care Lead',
+    role: 'CARE_MANAGER' as const,
+    tenantSlug: 'default-client',
+    allowedStates: ['Maharashtra'],
+    assignedDepartment: 'WAREHOUSE',
+  };
+  const tok = createSignedSessionToken(session, 'test-secret');
+  const parsed = verifySignedSessionToken(tok, 'test-secret');
+  assert.ok(parsed);
+  assert.equal(parsed.role, 'CARE_MANAGER');
+  assert.equal(parsed.assignedDepartment, 'WAREHOUSE');
+  assert.equal(isRoleAllowed(parsed, ['SUPER_ADMIN', 'CARE_MANAGER', 'CARE_AGENT']), true);
+  assert.equal(isRoleAllowed(parsed, ['SUPER_ADMIN', 'CALLBACK_MANAGER']), false);
 });

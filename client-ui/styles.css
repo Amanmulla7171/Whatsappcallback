@@ -1157,6 +1157,11 @@ input::placeholder, textarea::placeholder {
   font-size: 12px;
 }
 
+.timeline-internal {
+  background: var(--amber-soft);
+  border-color: rgba(217, 119, 6, 0.35);
+}
+
 .timeline-meta {
   display: flex;
   justify-content: space-between;

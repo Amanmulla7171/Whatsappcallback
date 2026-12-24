@@ -163,6 +163,12 @@
             </svg>
             <span class="nav-label">Callback Portal</span>
           </a>
+          <a href="/care" class="sidebar-util-link" title="Dedicated Customer Care Dept View">
+            <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
+              <path d="M21 15a2 2 0 0 1-2 2H7l-4 4V5a2 2 0 0 1 2-2h14a2 2 0 0 1 2 2z" />
+            </svg>
+            <span class="nav-label">Care Portal</span>
+          </a>
           <a href="/gateway" class="sidebar-util-link" title="Gateway QR & Direct Test">
             <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
               <path d="M5 12h14" />
@@ -802,9 +808,14 @@
               <span class="kpi-sub">Shortage / damage / wrong</span>
             </div>
             <div class="kpi-card kpi-green">
-              <div class="kpi-top"><span class="kpi-label">Resolved</span><span class="kpi-dot dot-green"></span></div>
-              <strong class="kpi-value tabular" id="careKpiResolved">-</strong>
-              <span class="kpi-sub">Closed tickets</span>
+              <div class="kpi-top"><span class="kpi-label">Avg FRT / Resolved</span><span class="kpi-dot dot-green"></span></div>
+              <strong class="kpi-value tabular"><span id="careKpiFrt">-</span>m / <span id="careKpiResolved">-</span></strong>
+              <span class="kpi-sub">First response &amp; closed</span>
+            </div>
+            <div class="kpi-card kpi-green">
+              <div class="kpi-top"><span class="kpi-label">CSAT Rating</span><span class="kpi-dot dot-green"></span></div>
+              <strong class="kpi-value tabular" id="careKpiCsat">-</strong>
+              <span class="kpi-sub">Vendor satisfaction</span>
             </div>
           </div>
 
@@ -816,6 +827,7 @@
                   <p class="muted">LangGraph multilingual triage routed by department</p>
                 </div>
                 <div class="actions-row">
+                  <button id="careAutoAssignBtn" class="btn btn-primary btn-sm" type="button">Auto-Assign</button>
                   <button id="careRefreshBtn" class="btn btn-ghost btn-sm" type="button">Refresh</button>
                   <button id="careCheckSlaBtn" class="btn btn-ghost btn-sm" type="button">Run SLA Check</button>
                 </div>
@@ -849,6 +861,11 @@
                   <option value="TRUE">SLA Breached</option>
                   <option value="FALSE">Within SLA</option>
                 </select>
+                <select id="careFilterAgent" class="compact-select">
+                  <option value="ALL">All Assignees</option>
+                  <option value="UNASSIGNED">Unassigned Only</option>
+                  <option value="MINE">My Assigned</option>
+                </select>
                 <input id="careFilterSearch" class="compact-date" type="search" placeholder="Search ticket #, vendor..."
                   style="min-width:150px;" />
               </div>
@@ -880,7 +897,10 @@
                   <p class="muted" id="careDetailMeta">Click any ticket row on the left to inspect quoted concern, line
                     items, SLA &amp; send WhatsApp replies.</p>
                 </div>
-                <span id="careWindowBadge" class="care-window-exp hidden">Checking 24h Window</span>
+                <div class="actions-row">
+                  <span id="careCollisionBanner" class="pill pill-warn hidden"></span>
+                  <span id="careWindowBadge" class="care-window-exp hidden">Checking 24h Window</span>
+                </div>
               </div>
 
               <div id="careDetailEmpty" class="empty-state-box">
@@ -948,17 +968,28 @@
                 </div>
 
                 <div class="actions-row" style="justify-content:space-between; margin-bottom:12px;">
-                  <label class="checkbox-row" style="margin-bottom:0;">
-                    <input id="careSyncGroupYes" type="checkbox" />
-                    <span>Close-loop mark dispatch batch as <strong>YES (Arrived)</strong> when resolved</span>
-                  </label>
+                  <div>
+                    <label class="checkbox-row" style="margin-bottom:4px;">
+                      <input id="careSyncGroupYes" type="checkbox" />
+                      <span>Close-loop mark dispatch batch as <strong>YES (Arrived)</strong> when resolved</span>
+                    </label>
+                    <label class="checkbox-row" style="margin-bottom:0;">
+                      <input id="careSendCsat" type="checkbox" checked />
+                      <span>Send <strong>WhatsApp CSAT Check</strong> (Yes / Reopen) when marked RESOLVED</span>
+                    </label>
+                  </div>
                   <button id="careSaveTicketBtn" class="btn btn-primary btn-sm" type="button">Save Ticket
                     Update</button>
                 </div>
 
                 <div class="composer-box">
-                  <label for="careReplyText">WhatsApp Reply Composer (auto-switches to Utility Template if &gt;
-                    24h)</label>
+                  <div class="actions-row" style="justify-content:space-between; margin-bottom:6px;">
+                    <label for="careReplyText" style="margin-bottom:0;">WhatsApp Reply Composer (auto-switches to Utility Template if &gt;
+                      24h)</label>
+                    <select id="careMacroSelect" class="compact-select" title="Insert Canned Macro">
+                      <option value="">Insert Canned Macro...</option>
+                    </select>
+                  </div>
                   <textarea id="careReplyText" rows="3" placeholder="Type WhatsApp message to franchisee..."></textarea>
                   <div class="actions-row" style="justify-content:space-between;">
                     <select id="careReplyStatusSelect" class="compact-select">
@@ -968,6 +999,14 @@
                     </select>
                     <button id="careSendReplyBtn" class="btn btn-green btn-sm" type="button">Send WhatsApp
                       Reply</button>
+                  </div>
+                </div>
+
+                <div class="composer-box" style="margin-top:10px; border-color:rgba(217,119,6,.35);">
+                  <label for="careInternalNoteText">Private Internal Note (never sent to vendor)</label>
+                  <div class="actions-row">
+                    <input id="careInternalNoteText" type="text" placeholder="Private coordination note for Care/Warehouse..." style="flex:1;" />
+                    <button id="careAddNoteBtn" class="btn btn-ghost btn-sm" type="button">Add Private Note</button>
                   </div>
                 </div>
 
@@ -1219,6 +1258,38 @@
                   latest report.</div>
               </div>
               <div id="repChannelStatus" class="muted" style="margin-top:10px;"></div>
+            </div>
+          </div>
+
+          <div class="card" id="repAnalyticsSection" style="margin-top:16px;">
+            <div class="card-head">
+              <div>
+                <h2>Industry MIS Scorecards &amp; Multi-Report Viewer</h2>
+                <p class="muted">Aggregated KPIs across Dispatch Funnel, Couriers, State Risk, Care FRT/MTTR/CSAT, Bot Deflection &amp; Calling</p>
+              </div>
+              <button id="repRefreshAnalyticsBtn" class="btn btn-ghost btn-sm" type="button">Refresh Scorecards</button>
+            </div>
+            <div class="kpi-grid" style="margin-bottom:12px;">
+              <div class="kpi-card kpi-blue"><div class="kpi-top"><span class="kpi-label">Total Batches</span></div><strong class="kpi-value tabular" id="anaTotalBatches">-</strong></div>
+              <div class="kpi-card kpi-green"><div class="kpi-top"><span class="kpi-label">Confirm Rate</span></div><strong class="kpi-value tabular" id="anaConfirmRate">-</strong></div>
+              <div class="kpi-card kpi-red"><div class="kpi-top"><span class="kpi-label">Value At Risk</span></div><strong class="kpi-value tabular" id="anaValueAtRisk">-</strong></div>
+              <div class="kpi-card kpi-green"><div class="kpi-top"><span class="kpi-label">Bot Deflection</span></div><strong class="kpi-value tabular" id="anaBotDeflectRate">-</strong></div>
+              <div class="kpi-card kpi-blue"><div class="kpi-top"><span class="kpi-label">Care Avg FRT</span></div><strong class="kpi-value tabular" id="anaCareAvgFrt">-</strong></div>
+              <div class="kpi-card kpi-green"><div class="kpi-top"><span class="kpi-label">Care CSAT</span></div><strong class="kpi-value tabular" id="anaCareCsat">-</strong></div>
+            </div>
+            <div class="multi-filter-bar" id="anaSubTabs" style="margin-bottom:10px;">
+              <button type="button" class="btn btn-primary btn-sm ana-sub-btn active" data-ana="courier">Courier Scorecard</button>
+              <button type="button" class="btn btn-ghost btn-sm ana-sub-btn" data-ana="state">State &amp; Risk</button>
+              <button type="button" class="btn btn-ghost btn-sm ana-sub-btn" data-ana="care">Care SLA &amp; CSAT</button>
+              <button type="button" class="btn btn-ghost btn-sm ana-sub-btn" data-ana="faq">Top FAQs</button>
+              <button type="button" class="btn btn-ghost btn-sm ana-sub-btn" data-ana="unmatched">Unmatched Bot Queries</button>
+              <button type="button" class="btn btn-ghost btn-sm ana-sub-btn" data-ana="calling">Calling Funnel</button>
+            </div>
+            <div class="table-wrap">
+              <table class="data-table">
+                <thead id="anaTableHead"></thead>
+                <tbody id="anaTableBody"><tr><td class="empty-cell">Click "Refresh Scorecards" or open Reports to load analytics.</td></tr></tbody>
+              </table>
             </div>
           </div>
         </section>
@@ -1508,8 +1579,19 @@
                 <select id="usrRole">
                   <option value="CALLBACK_OPERATOR">CALLBACK_OPERATOR (/callback Workspace)</option>
                   <option value="CALLBACK_MANAGER">CALLBACK_MANAGER (/callback + Rules)</option>
-                  <option value="CARE_AGENT">CARE_AGENT (Customer Care Inbox)</option>
+                  <option value="CARE_AGENT">CARE_AGENT (/care Inbox)</option>
+                  <option value="CARE_MANAGER">CARE_MANAGER (/care Lead + Rules)</option>
                   <option value="SUPER_ADMIN">SUPER_ADMIN (Full Access)</option>
+                </select>
+              </div>
+              <div>
+                <label for="usrDept">Assigned Dept (for Care roles)</label>
+                <select id="usrDept">
+                  <option value="ALL">ALL Departments</option>
+                  <option value="LOGISTICS">LOGISTICS</option>
+                  <option value="WAREHOUSE">WAREHOUSE</option>
+                  <option value="ACCOUNTS">ACCOUNTS</option>
+                  <option value="SUPPORT">SUPPORT</option>
                 </select>
               </div>
               <div>
