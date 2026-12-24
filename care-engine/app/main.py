@@ -2067,7 +2067,7 @@ def list_calling_logs(
     return {"ok": True, "calls": rows, "stats": stats or {}}
 
 
-def _db_reap_stale_calls(conn, tenant_id: Any, stale_minutes: int = 15) -> int:
+def _db_reap_stale_calls(conn, tenant_id: Any, stale_minutes: int = 30) -> int:
     rows = conn.execute(
         """
         UPDATE cb_call_logs
@@ -2287,7 +2287,7 @@ def _db_prepare_and_enqueue_calling_batch(
                 )
 
         conn.execute("SELECT pg_advisory_xact_lock(hashtext(%s::text))", (str(tenant["id"]),))
-        _db_reap_stale_calls(conn, tenant["id"], stale_minutes=15)
+        _db_reap_stale_calls(conn, tenant["id"], stale_minutes=30)
 
         inserted_rows: list[dict[str, Any]] = []
         base_ts = int(datetime.now(timezone.utc).timestamp())
@@ -2362,7 +2362,7 @@ def _db_claim_queued_calls_for_dispatch(
     with db.connection() as conn:
         tenant, _ = _load_dograh_runtime(conn, tenant_slug)
         conn.execute("SELECT pg_advisory_xact_lock(hashtext(%s::text))", (str(tenant["id"]),))
-        _db_reap_stale_calls(conn, tenant["id"], stale_minutes=15)
+        _db_reap_stale_calls(conn, tenant["id"], stale_minutes=30)
 
         active_row = conn.execute(
             "SELECT COUNT(*)::int AS active_cnt FROM cb_call_logs WHERE tenant_id = %s::uuid AND call_status = 'INITIATED'",
@@ -2660,6 +2660,73 @@ async def sync_dograh_call_run(
         cost_info=details.get("cost_info") or {},
         raw_payload=details.get("data") or {},
     )
+
+
+def _db_load_initiated_calls_for_reconcile(tenant_slug: str, min_age_minutes: int = 5, limit: int = 15) -> tuple[dict[str, Any], list[dict[str, Any]], int]:
+    with db.connection() as conn:
+        tenant, _ = _load_dograh_runtime(conn, tenant_slug)
+        stale_candidates = conn.execute(
+            """
+            SELECT * FROM cb_call_logs
+            WHERE tenant_id = %s::uuid
+              AND provider = 'DOGRAH'
+              AND call_status = 'INITIATED'
+              AND workflow_run_id IS NOT NULL
+              AND created_at < NOW() - (%s * INTERVAL '1 minute')
+            ORDER BY created_at ASC
+            LIMIT %s::int
+            """,
+            (tenant["id"], max(1, int(min_age_minutes)), max(1, min(int(limit), 50))),
+        ).fetchall()
+        reaped = _db_reap_stale_calls(conn, tenant["id"], stale_minutes=30)
+        conn.commit()
+        return tenant, stale_candidates, reaped
+
+
+@app.post("/api/calling/reconcile")
+async def reconcile_initiated_dograh_calls(
+    tenant_slug: str = "default-client",
+    min_age_minutes: int = 5,
+    limit: int = 15,
+) -> dict[str, Any]:
+    """Actively polls Dograh run status for missed/delayed post-call webhooks before reaping stale calls."""
+    tenant, candidates, reaped = await asyncio.to_thread(
+        _db_load_initiated_calls_for_reconcile,
+        tenant_slug,
+        min_age_minutes,
+        limit,
+    )
+    recovered = 0
+    if settings.dograh_api_key:
+        for row in candidates:
+            details = await fetch_dograh_run_details(
+                base_url=tenant["dograh_base_url"],
+                workflow_id=int(row.get("workflow_id") or tenant["dograh_workflow_id"] or 1),
+                run_id=int(row["workflow_run_id"]),
+                api_key=settings.dograh_api_key,
+            )
+            if not details.get("ok"):
+                continue
+            status_upper = str(details.get("status") or "").upper()
+            if status_upper in ("COMPLETED", "FAILED", "ERROR", "CANCELLED", "NO_ANSWER"):
+                gathered = details.get("gathered_context") or {}
+                disp = str(gathered.get("call_disposition") or gathered.get("outcome") or status_upper)
+                await _apply_call_completion(
+                    tenant_slug=tenant_slug,
+                    call_row=row,
+                    call_status=status_upper,
+                    raw_disposition=disp,
+                    recording_url=details.get("recording_url") or "",
+                    transcript_url=details.get("transcript_url") or "",
+                    transcript_text=details.get("transcript_text") or "",
+                    ai_summary=str(gathered.get("concern_summary") or gathered.get("summary") or ""),
+                    duration_sec=int((details.get("data") or {}).get("duration_sec") or 0),
+                    cost_info=details.get("cost_info") or {},
+                    raw_payload=details.get("data") or {},
+                    trigger_drain=False,
+                )
+                recovered += 1
+    return {"ok": True, "checkedCount": len(candidates), "recoveredCount": recovered, "reapedStaleCount": reaped}
 
 
 def _db_resolve_or_create_webhook_call(req: CallingWebhookRequest, run_id_num: int | None) -> tuple[dict[str, Any], dict[str, Any]]:

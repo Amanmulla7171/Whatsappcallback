@@ -390,6 +390,7 @@ export function extractCloudApiReplyEvents(
           messages?: Array<{
             id?: string;
             from?: string;
+            type?: string;
             timestamp?: string;
             context?: { id?: string; from?: string };
             text?: { body?: string };
@@ -398,6 +399,11 @@ export function extractCloudApiReplyEvents(
               button_reply?: { id?: string; title?: string };
               list_reply?: { id?: string; title?: string };
             };
+            image?: { id?: string; caption?: string; mime_type?: string };
+            document?: { id?: string; caption?: string; filename?: string; mime_type?: string };
+            video?: { id?: string; caption?: string; mime_type?: string };
+            audio?: { id?: string; voice?: boolean; mime_type?: string };
+            location?: { latitude?: number; longitude?: number; name?: string; address?: string };
           }>;
         };
       }>;
@@ -431,6 +437,40 @@ export function extractCloudApiReplyEvents(
           msg.interactive?.list_reply?.id ||
           null;
 
+        const mediaType = msg.image
+          ? 'image'
+          : msg.document
+            ? 'document'
+            : msg.video
+              ? 'video'
+              : msg.audio
+                ? 'audio'
+                : msg.location
+                  ? 'location'
+                  : null;
+        const mediaId = msg.image?.id || msg.document?.id || msg.video?.id || msg.audio?.id || null;
+        const mediaFilename = msg.document?.filename || null;
+        const caption =
+          msg.image?.caption ||
+          msg.document?.caption ||
+          msg.video?.caption ||
+          '';
+
+        let syntheticMediaText = '';
+        if (!caption.trim() && mediaType) {
+          if (mediaType === 'image') {
+            syntheticMediaText = '[Vendor attached photo without caption]';
+          } else if (mediaType === 'document') {
+            syntheticMediaText = `[Vendor attached document${mediaFilename ? `: ${mediaFilename}` : ''}]`;
+          } else if (mediaType === 'audio') {
+            syntheticMediaText = '[Vendor sent voice note audio]';
+          } else if (mediaType === 'video') {
+            syntheticMediaText = '[Vendor attached video without caption]';
+          } else if (mediaType === 'location' && msg.location) {
+            syntheticMediaText = `[Vendor shared location: ${msg.location.name || ''} ${msg.location.address || `${msg.location.latitude ?? ''},${msg.location.longitude ?? ''}`}]`.trim();
+          }
+        }
+
         const text =
           msg.text?.body ||
           msg.button?.text ||
@@ -439,6 +479,8 @@ export function extractCloudApiReplyEvents(
           msg.interactive?.list_reply?.title ||
           msg.interactive?.list_reply?.id ||
           buttonPayload ||
+          caption ||
+          syntheticMediaText ||
           '';
 
         if (!text.trim()) continue;
@@ -454,6 +496,7 @@ export function extractCloudApiReplyEvents(
           text: text.trim(),
           buttonPayload: buttonPayload ? String(buttonPayload).trim() : null,
           replyToMessageId: msg.context?.id ? String(msg.context.id).trim() : null,
+          ...(mediaType ? { hasMedia: true, mediaType, mediaId, mediaFilename } : {}),
           timestamp: new Date(tsSec * 1000).toISOString(),
           provider: 'cloud_api',
           senderName: contactMap.get(phone) || value?.contacts?.[0]?.profile?.name || null,

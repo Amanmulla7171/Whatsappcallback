@@ -22,6 +22,7 @@ import crypto from 'node:crypto';
 import {
   buildTemplateComponents,
   extractCloudApiReplyEvent,
+  extractCloudApiReplyEvents,
   extractCloudApiStatusEvents,
   metaOutboundScheduler,
   sanitizeTemplateParam,
@@ -1685,4 +1686,62 @@ test('All portals (index.html, callback.html, care.html) boot app.js with zero n
       assert.doesNotThrow(() => (tabEl as { click: () => void }).click(), `${pageFile} tab click crashed`);
     }
   }
+});
+
+test('Meta Cloud API preserves captionless damaged-goods images/documents/audio with hasMedia metadata & CB-01 fixes Excel scientific phones', () => {
+  const payload = {
+    entry: [
+      {
+        changes: [
+          {
+            value: {
+              contacts: [{ wa_id: '919822001122', profile: { name: 'Ramesh Medical' } }],
+              messages: [
+                { id: 'wamid.img.1', from: '919822001122', type: 'image', image: { id: 'media_img_1' }, timestamp: '1700000100' },
+                { id: 'wamid.doc.1', from: '919822001122', type: 'document', document: { id: 'media_doc_1', filename: 'POD_Sign.pdf', caption: 'Shortage 2 boxes' }, timestamp: '1700000105' },
+                { id: 'wamid.aud.1', from: '919822001122', type: 'audio', audio: { voice: true }, timestamp: '1700000110' },
+              ],
+            },
+          },
+        ],
+      },
+    ],
+  };
+
+  const events = extractCloudApiReplyEvents(payload, '91');
+  assert.equal(events.length, 3);
+  assert.equal(events[0].hasMedia, true);
+  assert.equal(events[0].mediaType, 'image');
+  assert.equal(events[0].mediaId, 'media_img_1');
+  assert.match(events[0].text, /photo without caption/i);
+
+  assert.equal(events[1].hasMedia, true);
+  assert.equal(events[1].mediaType, 'document');
+  assert.equal(events[1].mediaFilename, 'POD_Sign.pdf');
+  assert.equal(events[1].text, 'Shortage 2 boxes');
+
+  assert.equal(events[2].hasMedia, true);
+  assert.equal(events[2].mediaType, 'audio');
+  assert.match(events[2].text, /voice note/i);
+
+  // Verify CB-01 Validator code handles Tally/Marg scientific & .00 phone numbers cleanly
+  const cb01 = JSON.parse(
+    fs.readFileSync(path.resolve(import.meta.dirname, '../../workflows/CB-01-dispatch-upload.json'), 'utf8')
+  ) as { nodes: Array<{ name: string; parameters?: { jsCode?: string } }> };
+  const valNode = cb01.nodes.find(n => n.name === 'Code: Audited Validator & Vendor Consolidator');
+  assert.ok(valNode?.parameters?.jsCode);
+  const valFn = new Function('$', '$input', valNode.parameters.jsCode);
+  const out = valFn(
+    (name: string) => ({
+      first: () => ({ json: name.includes('Inspect') ? { fileName: 't.csv', fileHash: 'h1', tenantSlug: 'default-client' } : { tenant_id: 't1', exclude_by_hand: true, phone_map: {} } }),
+      all: () => [
+        { json: { 'Franchisee Name': 'Test Store (RMF101)', 'Dispatch Doc No.': 'DSP-99', Date: '2026-12-20', Mobile: '9876543210.00', Qty: 2, Total: 500 } },
+        { json: { 'Franchisee Name': 'Sci Store (RMF102)', 'Dispatch Doc No.': 'DSP-100', Date: '2026-12-20', Mobile: '9.87654321E+09', Qty: 1, Total: 200 } },
+      ],
+    }),
+    { all: () => [] }
+  );
+  const groups = JSON.parse(out[0].json.groupsJson as string) as Array<{ rmf_code: string; whatsapp_no: string }>;
+  assert.equal(groups.find(g => g.rmf_code === 'RMF101')?.whatsapp_no, '919876543210');
+  assert.equal(groups.find(g => g.rmf_code === 'RMF102')?.whatsapp_no, '919876543210');
 });

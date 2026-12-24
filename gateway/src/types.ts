@@ -77,6 +77,10 @@ export interface CbReplyEvent {
   text: string;
   buttonPayload?: string | null;
   replyToMessageId?: string | null;
+  hasMedia?: boolean;
+  mediaType?: string | null;
+  mediaId?: string | null;
+  mediaFilename?: string | null;
   timestamp: string;
   provider: ProviderMode | 'simulator';
   senderName?: string | null;

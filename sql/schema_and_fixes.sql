@@ -636,7 +636,7 @@ BEGIN
     WHERE g.tenant_id = v_tenant_id
       AND g.send_lock = 'IDLE'
       AND COALESCE(fm.is_opted_out, FALSE) = FALSE
-      AND COALESCE(NULLIF(TRIM(g.whatsapp_no), ''), '') <> ''
+      AND LENGTH(REGEXP_REPLACE(COALESCE(g.whatsapp_no, ''), '\D', '', 'g')) >= 10
       AND (
         (
           p_force_group_id IS NOT NULL
