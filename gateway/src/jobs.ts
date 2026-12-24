@@ -19,12 +19,28 @@ export interface JobContext {
   updateProgress(progress: Record<string, unknown>): void;
 }
 
+export interface JobPersistenceAdapter {
+  upsertJob(job: BackgroundJobRecord): Promise<void>;
+  getJob?(id: string): Promise<BackgroundJobRecord | null>;
+  listJobs?(): Promise<BackgroundJobRecord[]>;
+}
+
 export class JobManager {
   private jobs = new Map<string, BackgroundJobRecord>();
   private maxEntries: number;
+  private persistence: JobPersistenceAdapter | null = null;
 
   constructor(maxEntries = 100) {
     this.maxEntries = maxEntries;
+  }
+
+  public attachPersistence(adapter: JobPersistenceAdapter): void {
+    this.persistence = adapter;
+  }
+
+  private persistAsync(record: BackgroundJobRecord): void {
+    if (!this.persistence) return;
+    this.persistence.upsertJob({ ...record }).catch(() => undefined);
   }
 
   public startJob(
@@ -45,11 +61,13 @@ export class JobManager {
 
     this.jobs.set(id, record);
     this.pruneOld();
+    this.persistAsync(record);
 
     const ctx: JobContext = {
       updateProgress: progress => {
         record.progress = { ...record.progress, ...progress };
         record.updatedAt = new Date().toISOString();
+        this.persistAsync(record);
       },
     };
 
@@ -60,6 +78,7 @@ export class JobManager {
         record.result = result;
         record.updatedAt = new Date().toISOString();
         record.finishedAt = record.updatedAt;
+        this.persistAsync(record);
       })
       .catch(err => {
         const msg = err instanceof Error ? err.message : String(err);
@@ -67,6 +86,7 @@ export class JobManager {
         record.error = msg;
         record.updatedAt = new Date().toISOString();
         record.finishedAt = record.updatedAt;
+        this.persistAsync(record);
         logger.error('Background job failed', { jobId: id, type, error: msg });
       });
 
@@ -78,10 +98,27 @@ export class JobManager {
     return job ? { ...job } : null;
   }
 
+  public async getJobAsync(id: string): Promise<BackgroundJobRecord | null> {
+    const mem = this.getJob(id);
+    if (mem) return mem;
+    if (this.persistence?.getJob) {
+      return this.persistence.getJob(id).catch(() => null);
+    }
+    return null;
+  }
+
   public listJobs(): BackgroundJobRecord[] {
     return Array.from(this.jobs.values())
       .sort((a, b) => (a.createdAt < b.createdAt ? 1 : -1))
       .slice(0, 30);
+  }
+
+  public async listJobsAsync(): Promise<BackgroundJobRecord[]> {
+    if (this.persistence?.listJobs) {
+      const dbJobs = await this.persistence.listJobs().catch(() => []);
+      if (dbJobs.length > 0) return dbJobs;
+    }
+    return this.listJobs();
   }
 
   private pruneOld(): void {

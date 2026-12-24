@@ -309,19 +309,26 @@ export function isApiRequestAuthorized(
   return false;
 }
 
-export function createAuthCookieHeader(password: string): string {
+export function isHttpsRequest(req: http.IncomingMessage): boolean {
+  const proto = String(req.headers['x-forwarded-proto'] || '').split(',')[0]?.trim().toLowerCase();
+  if (proto === 'https') return true;
+  return Boolean((req.socket as { encrypted?: boolean } | undefined)?.encrypted);
+}
+
+export function createAuthCookieHeader(password: string, secure = false): string {
   const token = computeSessionToken(password);
-  return `${SESSION_COOKIE_NAME}=${token}; Path=/; Max-Age=604800; HttpOnly; SameSite=Lax`;
+  return `${SESSION_COOKIE_NAME}=${token}; Path=/; Max-Age=604800; HttpOnly; SameSite=Lax${secure ? '; Secure' : ''}`;
 }
 
 export function createUserAuthCookieHeader(
   session: AuthenticatedUserSession,
-  signingSecret: string
+  signingSecret: string,
+  secure = false
 ): string {
   const token = createSignedSessionToken(session, signingSecret);
-  return `${SESSION_COOKIE_NAME}=${token}; Path=/; Max-Age=604800; HttpOnly; SameSite=Lax`;
+  return `${SESSION_COOKIE_NAME}=${token}; Path=/; Max-Age=604800; HttpOnly; SameSite=Lax${secure ? '; Secure' : ''}`;
 }
 
-export function createLogoutCookieHeader(): string {
-  return `${SESSION_COOKIE_NAME}=; Path=/; Max-Age=0; HttpOnly; SameSite=Lax`;
+export function createLogoutCookieHeader(secure = false): string {
+  return `${SESSION_COOKIE_NAME}=; Path=/; Max-Age=0; HttpOnly; SameSite=Lax${secure ? '; Secure' : ''}`;
 }

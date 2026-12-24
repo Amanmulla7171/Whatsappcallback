@@ -783,14 +783,15 @@ export async function handleSystemRoutes(
   }
 
   if (method === 'GET' && url.pathname === '/api/system/jobs') {
-    sendJson(res, 200, { ok: true, jobs: jobManager ? jobManager.listJobs() : [] });
+    const jobs = jobManager ? await jobManager.listJobsAsync() : [];
+    sendJson(res, 200, { ok: true, jobs });
     return true;
   }
 
   const jobMatch = url.pathname.match(/^\/api\/system\/jobs\/([^/]+)$/);
   if (method === 'GET' && jobMatch) {
     const id = decodeURIComponent(jobMatch[1] || '');
-    const job = jobManager ? jobManager.getJob(id) : null;
+    const job = jobManager ? await jobManager.getJobAsync(id) : null;
     if (!job) {
       sendJson(res, 404, { ok: false, error: 'Job not found' });
       return true;
@@ -940,6 +941,168 @@ export async function handleSystemRoutes(
       return true;
     }
     await proxyToCareEngine(req, res, config, 'GET', `/api/analytics/zero-orders${url.search}`, userSession);
+    return true;
+  }
+
+  // Product Go-Live Readiness Checklist & 1-Click Self-Test
+  if (method === 'GET' && url.pathname === '/api/system/readiness') {
+    const tenantSlug = (url.searchParams.get('tenant_slug') || 'default-client').trim() || 'default-client';
+    const n8nBase = config.N8N_WEBHOOK_BASE;
+    const [healthz, dbSummary, careHealth, ...webhooks] = await Promise.all([
+      checkN8nHealthz(n8nBase),
+      db?.isConfigured() ? db.getReadinessSummary(tenantSlug).catch(() => ({ tenantExists: false })) : Promise.resolve({ tenantExists: false }),
+      checkCareHealth(config.CARE_ENGINE_URL),
+      checkWebhookRegistered(n8nBase, 'CB-01', '/webhook/cb-dispatch-upload'),
+      checkWebhookRegistered(n8nBase, 'CB-02', '/webhook/cb-trigger-followup'),
+      checkWebhookRegistered(n8nBase, 'CB-03', getCb03WebhookPath(config)),
+      checkWebhookRegistered(n8nBase, 'CB-04', '/webhook/cb-daily-report'),
+      checkWebhookRegistered(n8nBase, 'CB-05', '/webhook/cb-client-settings'),
+      checkWebhookRegistered(n8nBase, 'CB-07', '/webhook/cb-payment-upload'),
+      checkWebhookRegistered(n8nBase, 'CB-08', '/webhook/cb-payment-dispatch'),
+    ]);
+
+    const waConnected =
+      config.PROVIDER_MODE === 'simulator'
+        ? true
+        : config.WA_CLOUD_ENABLED
+          ? Boolean(config.WA_PHONE_NUMBER_ID && config.WA_ACCESS_TOKEN)
+          : sender.isConnected;
+    const securityWarnings: string[] = [];
+    if (!config.DASHBOARD_PASSWORD || config.DASHBOARD_PASSWORD === 'admin123') {
+      securityWarnings.push('Default DASHBOARD_PASSWORD in use');
+    }
+    if (!config.INTERNAL_SERVICE_SECRET || config.INTERNAL_SERVICE_SECRET === 'cb_internal_service_2026') {
+      securityWarnings.push('Default INTERNAL_SERVICE_SECRET in use');
+    }
+    const dbRec = dbSummary as Record<string, unknown>;
+    const registeredCount = webhooks.filter(w => w.registered).length;
+    const checks = [
+      { key: 'database', label: 'PostgreSQL & v8 Schema', ok: Boolean(dbRec.tenantExists), detail: `${Array.isArray(dbRec.migrations) ? dbRec.migrations.length : 0} migrations` },
+      { key: 'care_engine', label: 'Care & Calling Engine', ok: Boolean(careHealth.healthy), detail: String(careHealth.llmModel || 'unreachable') },
+      { key: 'n8n_webhooks', label: 'n8n Automations (CB-01..08)', ok: healthz.healthy && registeredCount >= 6, detail: `${registeredCount}/${webhooks.length} registered` },
+      { key: 'whatsapp', label: `WhatsApp (${config.PROVIDER_MODE})`, ok: waConnected, detail: waConnected ? 'Ready' : 'Configure Cloud API / QR' },
+      { key: 'state_rules', label: 'State & Language Rules', ok: Number(dbRec.activeStateRules || 0) > 0, detail: `${dbRec.activeStateRules || 0} active rules` },
+      { key: 'dept_users', label: 'Department RBAC Logins', ok: Number(dbRec.activeUsersCount || 0) > 0, detail: `${dbRec.activeUsersCount || 0} active accounts` },
+      { key: 'security', label: 'Production Secrets Hardened', ok: securityWarnings.length === 0, detail: securityWarnings.length ? securityWarnings.join('; ') : 'Strong credentials set' },
+    ];
+    sendJson(res, 200, {
+      ok: true,
+      readyScore: `${checks.filter(c => c.ok).length}/${checks.length}`,
+      fastPathEnabled: config.FEATURE_FAST_PATH_REPLIES,
+      journalBacklog: journal.getPendingCount() + journal.getPendingStatusCount(),
+      checks,
+      webhooks,
+      dbSummary: dbRec,
+    });
+    return true;
+  }
+
+  if (method === 'POST' && url.pathname === '/api/system/self-test') {
+    if (userSession && !isRoleAllowed(userSession, ['SUPER_ADMIN'])) {
+      sendJson(res, 403, { ok: false, error: 'Forbidden: Super Admin access required.' });
+      return true;
+    }
+    const tenantSlug = (url.searchParams.get('tenant_slug') || 'default-client').trim() || 'default-client';
+    const probeCare = async (p: string): Promise<{ ok: boolean; status: number }> => {
+      if (!config.CARE_ENGINE_URL) return { ok: false, status: 0 };
+      try {
+        const headers: Record<string, string> = {};
+        if (config.INTERNAL_SERVICE_SECRET) headers['X-Internal-Token'] = config.INTERNAL_SERVICE_SECRET;
+        const r = await fetch(`${config.CARE_ENGINE_URL}${p}`, { headers, signal: AbortSignal.timeout(6000) });
+        return { ok: r.ok, status: r.status };
+      } catch {
+        return { ok: false, status: 0 };
+      }
+    };
+    const [dbPing, n8nHz, careHz, faqChk, payChk, callChk] = await Promise.all([
+      db?.isConfigured() ? db.ping() : Promise.resolve(false),
+      checkN8nHealthz(config.N8N_WEBHOOK_BASE),
+      probeCare('/health'),
+      probeCare(`/api/care/faqs?tenant_slug=${encodeURIComponent(tenantSlug)}`),
+      probeCare(`/api/payments/config?tenant_slug=${encodeURIComponent(tenantSlug)}`),
+      probeCare(`/api/calling/config?tenant_slug=${encodeURIComponent(tenantSlug)}`),
+    ]);
+    const results = [
+      { suite: 'Postgres Pool', passed: dbPing },
+      { suite: 'n8n Engine', passed: n8nHz.healthy },
+      { suite: 'Care Engine /health', passed: careHz.ok },
+      { suite: 'Care FAQ Endpoint', passed: faqChk.ok },
+      { suite: 'Payments Config Endpoint', passed: payChk.ok },
+      { suite: 'Calling Config Endpoint', passed: callChk.ok },
+    ];
+    sendJson(res, 200, {
+      ok: results.every(r => r.passed),
+      passedCount: results.filter(r => r.passed).length,
+      totalCount: results.length,
+      results,
+    });
+    return true;
+  }
+
+  // White-Label Tenant Branding (GET for all authenticated portals, PATCH for SUPER_ADMIN)
+  if (url.pathname === '/api/system/branding') {
+    const tenantSlug = (url.searchParams.get('tenant_slug') || userSession?.tenantSlug || 'default-client').trim() || 'default-client';
+    if (method === 'GET') {
+      const branding = db?.isConfigured()
+        ? await db.getTenantBranding(tenantSlug).catch(() => null)
+        : null;
+      sendJson(res, 200, {
+        ok: true,
+        branding: branding || {
+          tenant_slug: tenantSlug,
+          brand_name: 'CB Ops Suite',
+          brand_short_code: 'CB',
+          support_email: '',
+          onboarding_completed: false,
+        },
+      });
+      return true;
+    }
+    if (method === 'PATCH' || method === 'POST') {
+      if (userSession && !isRoleAllowed(userSession, ['SUPER_ADMIN'])) {
+        sendJson(res, 403, { ok: false, error: 'Forbidden: Super Admin access required.' });
+        return true;
+      }
+      if (!db?.isConfigured()) {
+        sendJson(res, 503, { ok: false, error: 'Database pool not configured on gateway.' });
+        return true;
+      }
+      const body = await readJsonBody(req);
+      const updated = await db.upsertTenantBranding(String(body.tenant_slug || tenantSlug), {
+        brand_name: typeof body.brand_name === 'string' ? body.brand_name : undefined,
+        brand_short_code: typeof body.brand_short_code === 'string' ? body.brand_short_code : undefined,
+        support_email: typeof body.support_email === 'string' ? body.support_email : undefined,
+        onboarding_completed: typeof body.onboarding_completed === 'boolean' ? body.onboarding_completed : undefined,
+      });
+      if (!updated) {
+        sendJson(res, 404, { ok: false, error: `Tenant not found: ${tenantSlug}` });
+        return true;
+      }
+      sendJson(res, 200, { ok: true, branding: updated });
+      return true;
+    }
+  }
+
+  // WhatsApp Cloud Media Binary Proxy (for damaged box photos, POD PDFs, payment proofs)
+  const mediaMatch = url.pathname.match(/^\/api\/system\/whatsapp\/media\/([^/]+)$/);
+  if (method === 'GET' && mediaMatch) {
+    if (userSession && !isRoleAllowed(userSession, ['SUPER_ADMIN', 'CARE_MANAGER', 'CARE_AGENT', 'ACCOUNTS_MANAGER', 'ACCOUNTS_EXEC'])) {
+      sendJson(res, 403, { ok: false, error: 'Forbidden: Care or Accounts portal access required.' });
+      return true;
+    }
+    const mediaId = decodeURIComponent(mediaMatch[1] || '');
+    try {
+      const { fetchCloudMediaStream } = await import('./cloud-api.ts');
+      const media = await fetchCloudMediaStream(config, mediaId);
+      res.writeHead(200, {
+        'Content-Type': media.contentType,
+        'Cache-Control': 'private, max-age=300',
+      });
+      res.end(media.buffer);
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : String(err);
+      sendJson(res, msg.includes('Invalid') ? 400 : 502, { ok: false, error: msg });
+    }
     return true;
   }
 

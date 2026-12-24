@@ -115,6 +115,33 @@
     {
       "parameters": {
         "method": "POST",
+        "url": "={{ 'http://care-engine:8000/api/calling/reconcile?tenant_slug=' + encodeURIComponent($('Code: Normalize Calling Params').first().json.tenant_slug || 'default-client') + '&limit=30' }}",
+        "sendHeaders": true,
+        "headerParameters": {
+          "parameters": [
+            {
+              "name": "X-Internal-Token",
+              "value": "={{ $env.INTERNAL_SERVICE_SECRET || '' }}"
+            }
+          ]
+        },
+        "options": {
+          "timeout": 15000
+        }
+      },
+      "id": "cb06-http-reconcile-calls",
+      "name": "HTTP: Reconcile Stale Dograh Calls",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [
+        -700,
+        260
+      ],
+      "onError": "continueRegularOutput"
+    },
+    {
+      "parameters": {
+        "method": "POST",
         "url": "http://care-engine:8000/api/calling/enqueue",
         "sendHeaders": true,
         "headerParameters": {
@@ -393,6 +420,17 @@
       ]
     },
     "HTTP: Check Care SLA Breaches": {
+      "main": [
+        [
+          {
+            "node": "HTTP: Reconcile Stale Dograh Calls",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "HTTP: Reconcile Stale Dograh Calls": {
       "main": [
         [
           {

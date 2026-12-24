@@ -136,6 +136,9 @@ class TriageRequest(BaseModel):
     message_text: str = Field(..., min_length=1)
     conversation_history: list[str] = Field(default_factory=list)
     has_media: bool = False
+    media_id: str | None = None
+    media_type: str | None = None
+    media_filename: str | None = None
     clarification_count: int = 0
     notify_department: bool = True
 
@@ -303,6 +306,11 @@ def _db_persist_triage_ticket(
                     (tenant_id, digits[-10:]),
                 ).fetchone()
 
+        media_entry = (
+            [{"mediaId": req.media_id, "mediaType": req.media_type or "file", "mediaFilename": req.media_filename}]
+            if req.media_id
+            else []
+        )
         deduplicated = False
         dept_changed = False
         if existing:
@@ -329,11 +337,12 @@ def _db_persist_triage_ticket(
                   END,
                   ai_summary = %s,
                   original_message = COALESCE(original_message, '') || E'\\n' || %s,
+                  media_urls_json = COALESCE(media_urls_json, '[]'::jsonb) || %s::jsonb,
                   updated_at = NOW()
                 WHERE id = %s::uuid
                 RETURNING *
                 """,
-                (new_dept, new_cat, priority, priority, ai_summary, req.message_text.strip(), existing["id"]),
+                (new_dept, new_cat, priority, priority, ai_summary, req.message_text.strip(), Jsonb(media_entry), existing["id"]),
             ).fetchone()
         else:
             ticket_num = f"TKT-{datetime.now(timezone.utc).strftime('%Y%m%d')}-{random.randint(1000, 9999)}"
@@ -343,13 +352,13 @@ def _db_persist_triage_ticket(
                   tenant_id, ticket_number, group_id, call_log_id, rmf_code, enterprise_name, whatsapp_no,
                   state, city, distributor_name, source_channel, issue_category, department,
                   priority, status, language_code, original_message, ai_summary, suggested_reply,
-                  triage_mode, sla_due_at, human_takeover_until
+                  triage_mode, sla_due_at, human_takeover_until, media_urls_json
                 )
                 VALUES (
                   %s::uuid, %s, %s::uuid, %s::uuid, %s, %s, %s,
                   %s, %s, %s, %s, %s, %s,
                   %s, 'OPEN', %s, %s, %s, %s,
-                  %s, %s, NULL
+                  %s, %s, NULL, %s::jsonb
                 )
                 RETURNING *
                 """,
@@ -374,6 +383,7 @@ def _db_persist_triage_ticket(
                     suggested_reply,
                     triage_mode,
                     sla_due,
+                    Jsonb(media_entry),
                 ),
             ).fetchone()
 
@@ -1275,6 +1285,9 @@ class ChatbotQueryRequest(BaseModel):
     message_text: str = Field(..., min_length=1)
     button_payload: str | None = None
     has_media: bool = False
+    media_id: str | None = None
+    media_type: str | None = None
+    media_filename: str | None = None
     notify_department: bool = True
 
 
@@ -1523,6 +1536,70 @@ def _db_chatbot_lookup_and_faq(
                 },
             }
 
+        if btn != "TALK_TO_AGENT" and len(digits) >= 10:
+            pay_det = extract_payment_call_details(transcript_text=msg)
+            utr_found = pay_det.get("utr_number")
+            is_pay_msg = bool(utr_found) or bool(
+                re.search(r"\b(utr|neft|rtgs|imps|paid|transferred|gpay|phonepe|paytm)\b", msg, flags=re.IGNORECASE)
+            )
+            if is_pay_msg and (utr_found or req.has_media):
+                open_inv = conn.execute(
+                    """
+                    SELECT id, invoice_no, enterprise_name, total_amount, balance_due
+                    FROM cb_payment_invoices
+                    WHERE tenant_id = %s::uuid
+                      AND current_status IN ('UNPAID', 'PARTIAL', 'OVERDUE', 'PTP_PROMISED')
+                      AND (
+                        POSITION(LOWER(invoice_no) IN LOWER(%s)) > 0
+                        OR REGEXP_REPLACE(COALESCE(whatsapp_no, ''), '\\D', '', 'g') LIKE '%%' || %s
+                      )
+                    ORDER BY
+                      CASE WHEN POSITION(LOWER(invoice_no) IN LOWER(%s)) > 0 THEN 0 ELSE 1 END,
+                      updated_at DESC
+                    LIMIT 1
+                    """,
+                    (tenant["id"], msg, digits[-10:], msg),
+                ).fetchone()
+                if open_inv:
+                    remark_txt = f"WhatsApp payment proof logged: {msg[:180]}"
+                    conn.execute(
+                        """
+                        UPDATE cb_payment_invoices
+                        SET current_status = 'ALREADY_PAID_CLAIMED',
+                            collected_utr = COALESCE(%s, collected_utr),
+                            vendor_remark = %s,
+                            updated_at = NOW()
+                        WHERE id = %s::uuid
+                        """,
+                        (utr_found, remark_txt, open_inv["id"]),
+                    )
+                    utr_note = f" (UTR: *{utr_found}*)" if utr_found else ""
+                    reply = (
+                        f"✅ Thank you! We received your payment reference{utr_note} for Invoice *{open_inv['invoice_no']}*. "
+                        f"Our Accounts team is verifying it now."
+                    )
+                    conn.execute(
+                        """
+                        INSERT INTO cb_message_logs (tenant_id, group_id, direction, whatsapp_no, stage, message_body, parsed_intent, resolved_by, bot_intent, bot_confidence, media_id, media_type, media_filename)
+                        VALUES (%s::uuid, %s::uuid, 'OUTBOUND', %s, 'PAYMENT_UTR_BOT', %s, 'PAYMENT_UTR_LOGGED', 'RESOLVED_BY_BOT', 'PAYMENT_OR_BILLING', 0.95, %s, %s, %s)
+                        """,
+                        (tenant["id"], (group_row or {}).get("id"), digits, reply, req.media_id, req.media_type, req.media_filename),
+                    )
+                    conn.commit()
+                    return {
+                        "handled": True,
+                        "response": {
+                            "ok": True,
+                            "mode": "PAYMENT_UTR_LOGGED",
+                            "escalated": False,
+                            "invoiceId": str(open_inv["id"]),
+                            "invoiceNo": open_inv["invoice_no"],
+                            "utrNumber": utr_found,
+                            "replyText": reply,
+                            "alertSent": False,
+                        },
+                    }
+
         if (btn == "BOT_STATUS" or intent == "ORDER_STATUS_LOOKUP") and group_row:
             bdate = group_row["billing_date"].strftime("%d-%m-%Y") if hasattr(group_row["billing_date"], "strftime") else str(group_row["billing_date"])
             reply = (
@@ -1615,6 +1692,9 @@ async def resolve_whatsapp_chatbot(req: ChatbotQueryRequest) -> dict[str, Any]:
             message_text=msg,
             conversation_history=bot_outcome.get("conversationHistory") or [],
             has_media=req.has_media,
+            media_id=req.media_id,
+            media_type=req.media_type,
+            media_filename=req.media_filename,
             clarification_count=int(bot_outcome.get("clarificationCount") or 0),
             source_channel="WHATSAPP_CUSTOM",
             notify_department=req.notify_department,

@@ -899,3 +899,37 @@ CROSS JOIN (
 WHERE NOT EXISTS (
   SELECT 1 FROM cb_faqs existing WHERE existing.tenant_id = t.id AND existing.question = f.question
 );
+
+-- 6k. Product Readiness, White-Label Branding, Media Viewer, & Persistent Background Jobs
+ALTER TABLE cb_tenants
+  ADD COLUMN IF NOT EXISTS brand_name TEXT NOT NULL DEFAULT 'CB Ops Suite',
+  ADD COLUMN IF NOT EXISTS brand_short_code TEXT NOT NULL DEFAULT 'CB',
+  ADD COLUMN IF NOT EXISTS support_email TEXT,
+  ADD COLUMN IF NOT EXISTS onboarding_completed BOOLEAN NOT NULL DEFAULT FALSE;
+
+ALTER TABLE cb_message_logs
+  ADD COLUMN IF NOT EXISTS media_id TEXT,
+  ADD COLUMN IF NOT EXISTS media_type TEXT,
+  ADD COLUMN IF NOT EXISTS media_filename TEXT;
+
+ALTER TABLE cb_support_tickets
+  ADD COLUMN IF NOT EXISTS media_urls_json JSONB NOT NULL DEFAULT '[]'::jsonb;
+
+CREATE TABLE IF NOT EXISTS cb_background_jobs (
+  id TEXT PRIMARY KEY,
+  type TEXT NOT NULL,
+  status TEXT NOT NULL DEFAULT 'running',
+  progress JSONB NOT NULL DEFAULT '{}'::jsonb,
+  result JSONB,
+  error TEXT,
+  created_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+  updated_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+  finished_at TIMESTAMPTZ
+);
+
+CREATE INDEX IF NOT EXISTS idx_cb_background_jobs_created
+  ON cb_background_jobs (created_at DESC);
+
+INSERT INTO cb_schema_migrations (version, description)
+VALUES ('v8_product_readiness_scale', 'White-label tenant branding, WhatsApp media metadata, and Postgres-persisted background jobs')
+ON CONFLICT (version) DO NOTHING;

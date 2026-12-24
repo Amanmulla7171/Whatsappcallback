@@ -265,6 +265,8 @@ def test_chatbot_router_end_to_end_all_modes(monkeypatch):
                 return FakeResult(rows=[{"direction": "INBOUND", "message_body": "Hi"}])
             if "from cb_faqs" in low:
                 return FakeResult(rows=sample_faqs)
+            if "from cb_payment_invoices" in low:
+                return FakeResult(row={"id": str(uuid.uuid4()), "invoice_no": "INV-901", "enterprise_name": "Sunrise Traders", "total_amount": 45000, "balance_due": 45000})
             return FakeResult(row=None, rows=[])
 
     class FakeDb:
@@ -342,3 +344,13 @@ def test_chatbot_router_end_to_end_all_modes(monkeypatch):
     assert r_csat_ok["mode"] == "CSAT_RECORDED"
     r_csat_re = asyncio.run(resolve_whatsapp_chatbot(ChatbotQueryRequest(whatsapp_no="919876543210", message_text="No", button_payload=f"CSAT_REOPEN:{ticket_uuid}")))
     assert r_csat_re["mode"] == "CSAT_REOPENED"
+
+    # 7. Auto-Link Inbound WhatsApp UTR Payment Reference
+    r_utr = asyncio.run(
+        resolve_whatsapp_chatbot(
+            ChatbotQueryRequest(whatsapp_no="919876543210", message_text="Already paid NEFT UTR 884920192833 for INV-901")
+        )
+    )
+    assert r_utr["mode"] == "PAYMENT_UTR_LOGGED"
+    assert r_utr["utrNumber"] == "884920192833"
+    assert r_utr["invoiceNo"] == "INV-901"

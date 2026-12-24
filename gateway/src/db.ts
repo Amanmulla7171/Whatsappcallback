@@ -1056,6 +1056,314 @@ export class DatabasePool {
     return res.rows[0] || { escalated_count: 0, escalated_group_ids: [] };
   }
 
+  public async upsertBackgroundJob(job: {
+    id: string;
+    type: string;
+    status: string;
+    progress: Record<string, unknown>;
+    result?: unknown;
+    error?: string;
+    createdAt: string;
+    updatedAt: string;
+    finishedAt?: string;
+  }): Promise<void> {
+    await this.getPool().query(
+      `INSERT INTO cb_background_jobs (id, type, status, progress, result, error, created_at, updated_at, finished_at)
+       VALUES ($1, $2, $3, $4::jsonb, $5::jsonb, $6, $7::timestamptz, $8::timestamptz, $9::timestamptz)
+       ON CONFLICT (id) DO UPDATE SET
+         status = EXCLUDED.status,
+         progress = EXCLUDED.progress,
+         result = EXCLUDED.result,
+         error = EXCLUDED.error,
+         updated_at = EXCLUDED.updated_at,
+         finished_at = EXCLUDED.finished_at;`,
+      [
+        job.id,
+        job.type,
+        job.status,
+        JSON.stringify(job.progress || {}),
+        job.result !== undefined ? JSON.stringify(job.result) : null,
+        job.error || null,
+        job.createdAt,
+        job.updatedAt,
+        job.finishedAt || null,
+      ]
+    );
+  }
+
+  public async getBackgroundJob(id: string): Promise<{
+    id: string;
+    type: 'dispatch' | 'export' | 'upload';
+    status: 'queued' | 'running' | 'completed' | 'failed';
+    progress: Record<string, unknown>;
+    result?: unknown;
+    error?: string;
+    createdAt: string;
+    updatedAt: string;
+    finishedAt?: string;
+  } | null> {
+    const res = await this.getPool().query<Record<string, unknown>>(
+      'SELECT * FROM cb_background_jobs WHERE id = $1 LIMIT 1;',
+      [id]
+    );
+    const r = res.rows[0];
+    if (!r) return null;
+    return {
+      id: String(r.id),
+      type: String(r.type) as 'dispatch' | 'export' | 'upload',
+      status: String(r.status) as 'queued' | 'running' | 'completed' | 'failed',
+      progress: (r.progress as Record<string, unknown>) || {},
+      ...(r.result !== null && r.result !== undefined ? { result: r.result } : {}),
+      ...(r.error ? { error: String(r.error) } : {}),
+      createdAt: new Date(String(r.created_at)).toISOString(),
+      updatedAt: new Date(String(r.updated_at)).toISOString(),
+      ...(r.finished_at ? { finishedAt: new Date(String(r.finished_at)).toISOString() } : {}),
+    };
+  }
+
+  public async listBackgroundJobs(): Promise<Array<{
+    id: string;
+    type: 'dispatch' | 'export' | 'upload';
+    status: 'queued' | 'running' | 'completed' | 'failed';
+    progress: Record<string, unknown>;
+    result?: unknown;
+    error?: string;
+    createdAt: string;
+    updatedAt: string;
+    finishedAt?: string;
+  }>> {
+    const res = await this.getPool().query<Record<string, unknown>>(
+      'SELECT * FROM cb_background_jobs ORDER BY created_at DESC LIMIT 30;'
+    );
+    return res.rows.map(r => ({
+      id: String(r.id),
+      type: String(r.type) as 'dispatch' | 'export' | 'upload',
+      status: String(r.status) as 'queued' | 'running' | 'completed' | 'failed',
+      progress: (r.progress as Record<string, unknown>) || {},
+      ...(r.result !== null && r.result !== undefined ? { result: r.result } : {}),
+      ...(r.error ? { error: String(r.error) } : {}),
+      createdAt: new Date(String(r.created_at)).toISOString(),
+      updatedAt: new Date(String(r.updated_at)).toISOString(),
+      ...(r.finished_at ? { finishedAt: new Date(String(r.finished_at)).toISOString() } : {}),
+    }));
+  }
+
+  public async getTenantBranding(tenantSlug: string): Promise<Record<string, unknown> | null> {
+    const res = await this.getPool().query<Record<string, unknown>>(
+      `SELECT tenant_slug,
+              COALESCE(NULLIF(TRIM(brand_name), ''), 'CB Ops Suite') AS brand_name,
+              COALESCE(NULLIF(TRIM(brand_short_code), ''), 'CB') AS brand_short_code,
+              COALESCE(support_email, '') AS support_email,
+              COALESCE(onboarding_completed, FALSE) AS onboarding_completed,
+              COALESCE(support_whatsapp_no, '') AS support_whatsapp_no
+       FROM cb_tenants
+       WHERE tenant_slug = $1
+       LIMIT 1;`,
+      [tenantSlug]
+    );
+    return res.rows[0] || null;
+  }
+
+  public async upsertTenantBranding(
+    tenantSlug: string,
+    input: {
+      brand_name?: string;
+      brand_short_code?: string;
+      support_email?: string;
+      onboarding_completed?: boolean;
+    }
+  ): Promise<Record<string, unknown> | null> {
+    const res = await this.getPool().query<Record<string, unknown>>(
+      `UPDATE cb_tenants
+       SET brand_name = COALESCE(NULLIF(TRIM($2), ''), brand_name),
+           brand_short_code = COALESCE(NULLIF(TRIM($3), ''), brand_short_code),
+           support_email = COALESCE($4, support_email),
+           onboarding_completed = COALESCE($5, onboarding_completed),
+           updated_at = NOW()
+       WHERE tenant_slug = $1
+       RETURNING tenant_slug, brand_name, brand_short_code, support_email, onboarding_completed;`,
+      [
+        tenantSlug,
+        input.brand_name ?? null,
+        input.brand_short_code ? input.brand_short_code.slice(0, 4).toUpperCase() : null,
+        input.support_email ?? null,
+        input.onboarding_completed ?? null,
+      ]
+    );
+    return res.rows[0] || null;
+  }
+
+  public async getReadinessSummary(tenantSlug: string): Promise<Record<string, unknown>> {
+    const pool = this.getPool();
+    const tenantRes = await pool.query<Record<string, unknown>>(
+      `SELECT id, tenant_slug, brand_name, brand_short_code, support_whatsapp_no, onboarding_completed
+       FROM cb_tenants WHERE tenant_slug = $1 LIMIT 1;`,
+      [tenantSlug]
+    );
+    const tenant = tenantRes.rows[0];
+    if (!tenant) return { tenantExists: false };
+    const [migs, rules, users, faqs] = await Promise.all([
+      pool.query<{ version: string }>('SELECT version FROM cb_schema_migrations ORDER BY version DESC LIMIT 12;').catch(() => ({ rows: [] })),
+      pool.query<{ cnt: number }>('SELECT COUNT(*)::int AS cnt FROM cb_state_rules WHERE tenant_id = $1::uuid AND is_active = TRUE;', [tenant.id]).catch(() => ({ rows: [{ cnt: 0 }] })),
+      pool.query<{ cnt: number }>('SELECT COUNT(*)::int AS cnt FROM cb_users WHERE tenant_id = $1::uuid AND is_active = TRUE;', [tenant.id]).catch(() => ({ rows: [{ cnt: 0 }] })),
+      pool.query<{ cnt: number }>('SELECT COUNT(*)::int AS cnt FROM cb_faqs WHERE tenant_id = $1::uuid AND is_active = TRUE;', [tenant.id]).catch(() => ({ rows: [{ cnt: 0 }] })),
+    ]);
+    return {
+      tenantExists: true,
+      brandName: tenant.brand_name,
+      supportWhatsappNo: tenant.support_whatsapp_no || '',
+      onboardingCompleted: Boolean(tenant.onboarding_completed),
+      migrations: migs.rows.map(r => r.version),
+      activeStateRules: rules.rows[0]?.cnt ?? 0,
+      activeUsersCount: users.rows[0]?.cnt ?? 0,
+      activeFaqsCount: faqs.rows[0]?.cnt ?? 0,
+    };
+  }
+
+  public async applyFastPathReply(event: {
+    messageId: string;
+    phone: string;
+    text: string;
+    buttonPayload?: string | null;
+    replyToMessageId?: string | null;
+    mediaId?: string | null;
+    mediaType?: string | null;
+    mediaFilename?: string | null;
+    tenantSlug?: string;
+  }): Promise<{
+    handled: boolean;
+    intent: 'YES' | 'NO' | 'STOP' | 'CUSTOM_MESSAGE';
+    matchedBatches: number;
+    groupId?: string;
+    enterpriseName?: string;
+    dispatchNos?: string;
+    courierNames?: string;
+    anyDay5Sent?: boolean;
+    replyText?: string;
+    duplicate?: boolean;
+  }> {
+    const clean = String(event.text || '').trim().toLowerCase();
+    const btn = String(event.buttonPayload || '').trim();
+    const yesMatch = btn.match(/^CB_YES:([0-9a-fA-F-]{36})$/);
+    const noMatch = btn.match(/^CB_NO:([0-9a-fA-F-]{36})$/);
+    let intent: 'YES' | 'NO' | 'STOP' | 'CUSTOM_MESSAGE' = 'CUSTOM_MESSAGE';
+    let targetGroupId: string | null = null;
+    if (yesMatch?.[1]) {
+      intent = 'YES';
+      targetGroupId = yesMatch[1];
+    } else if (noMatch?.[1]) {
+      intent = 'NO';
+      targetGroupId = noMatch[1];
+    } else if (/^CB_YES$/i.test(btn) || /^(1|yes|y|yes[,\s]*arrived|yes[,\s]*received|arrived|received|ok|haan|ha|ho|ho[,\s]*milala|mil\s*gaya)$/i.test(clean)) {
+      intent = 'YES';
+    } else if (/^CB_NO$/i.test(btn) || /^(2|no|n|no[,\s]*not\s*arrived|not\s*arrived|not\s*received|no[,\s]*issue|nahi|nhi)$/i.test(clean)) {
+      intent = 'NO';
+    } else if (/^(stop|unsubscribe)$/i.test(clean)) {
+      intent = 'STOP';
+    }
+
+    const res = await this.getPool().query<Record<string, unknown>>(
+      `WITH tenant_cfg AS (
+        SELECT id AS tenant_id FROM cb_tenants WHERE tenant_slug = $5 LIMIT 1
+      ),
+      quoted_target AS (
+        SELECT ml.group_id FROM cb_message_logs ml
+        JOIN tenant_cfg tc ON tc.tenant_id = ml.tenant_id
+        WHERE NULLIF($7, '') IS NOT NULL AND ml.wa_message_id = $7 AND ml.group_id IS NOT NULL
+        LIMIT 1
+      ),
+      resolved_target AS (
+        SELECT g.id, g.followup_stage, g.enterprise_name, g.dispatch_nos, g.courier_names
+        FROM cb_vendor_groups g
+        JOIN tenant_cfg tc ON tc.tenant_id = g.tenant_id
+        LEFT JOIN quoted_target qt ON TRUE
+        WHERE (
+          ($6::uuid IS NOT NULL AND g.id = $6::uuid)
+          OR ($6::uuid IS NULL AND qt.group_id IS NOT NULL AND g.id = qt.group_id)
+          OR (
+            $6::uuid IS NULL AND qt.group_id IS NULL
+            AND REGEXP_REPLACE(COALESCE(g.whatsapp_no, ''), '\\D', '', 'g') = $1
+            AND g.followup_stage IN ('DAY_3_SENT', 'DAY_5_SENT')
+            AND g.status IN ('PENDING', 'NO', 'NO_REPLY', 'PARTIAL_ISSUE')
+          )
+        )
+        ORDER BY CASE WHEN g.id = $6::uuid THEN 0 WHEN g.id = qt.group_id THEN 1 ELSE 2 END, g.billing_date DESC, g.created_at DESC
+        LIMIT 1
+      ),
+      claim_wamid AS (
+        INSERT INTO cb_message_logs (
+          tenant_id, group_id, direction, wa_message_id, whatsapp_no, stage, message_body, parsed_intent, resolved_by, media_id, media_type, media_filename
+        )
+        SELECT tc.tenant_id, rt.id, 'INBOUND', NULLIF($4, ''), $1, COALESCE(rt.followup_stage, 'UNMATCHED'), $3, $2,
+               CASE WHEN rt.id IS NULL THEN 'FAST_PATH_UNMATCHED' WHEN $6::uuid IS NOT NULL THEN 'FAST_PATH_BTN' ELSE 'FAST_PATH_2OPT' END,
+               NULLIF($8, ''), NULLIF($9, ''), NULLIF($10, '')
+        FROM tenant_cfg tc LEFT JOIN resolved_target rt ON TRUE
+        ON CONFLICT (tenant_id, wa_message_id) WHERE direction = 'INBOUND' AND wa_message_id IS NOT NULL
+        DO NOTHING
+        RETURNING id
+      ),
+      is_new_event AS (
+        SELECT (EXISTS(SELECT 1 FROM claim_wamid) OR NULLIF($4, '') IS NULL) AS fresh
+      ),
+      upd AS (
+        UPDATE cb_vendor_groups g
+        SET status = CASE WHEN $2 = 'YES' THEN 'YES' WHEN $2 = 'NO' THEN 'NO' ELSE g.status END,
+            last_reply_text = $3, last_replied_at = NOW(), last_inbound_wa_at = NOW(),
+            quoted_status_note = '"' || LEFT(COALESCE(NULLIF($3, ''), $2), 140) || '"',
+            updated_at = NOW()
+        FROM resolved_target rt CROSS JOIN is_new_event ine
+        WHERE g.id = rt.id AND ine.fresh = TRUE
+        RETURNING g.id, g.enterprise_name, g.dispatch_nos, g.courier_names, g.followup_stage
+      )
+      SELECT (SELECT fresh FROM is_new_event) AS is_fresh,
+             COUNT(u.id)::int AS matched_batches,
+             MIN(u.id::text) AS group_id,
+             MAX(u.enterprise_name) AS enterprise_name,
+             MAX(u.dispatch_nos) AS dispatch_nos,
+             MAX(u.courier_names) AS courier_names,
+             BOOL_OR(u.followup_stage = 'DAY_5_SENT') AS any_day5_sent
+      FROM upd u;`,
+      [
+        event.phone,
+        intent,
+        event.text,
+        event.messageId,
+        event.tenantSlug || 'default-client',
+        targetGroupId,
+        event.replyToMessageId || null,
+        event.mediaId || null,
+        event.mediaType || null,
+        event.mediaFilename || null,
+      ]
+    );
+    const row = res.rows[0] || {};
+    if (row.is_fresh === false) {
+      return { handled: true, duplicate: true, intent, matchedBatches: 0 };
+    }
+    const matched = Number(row.matched_batches || 0);
+    let replyText: string | undefined;
+    if (matched > 0) {
+      if (intent === 'YES') {
+        replyText = `✅ *Thank you!* We have marked your dispatch (${row.dispatch_nos || ''}) as *Arrived*.`;
+      } else if (intent === 'NO' && !row.any_day5_sent) {
+        replyText = `⏳ *Noted.* Dispatch (${row.dispatch_nos || ''}) is marked as *Not Arrived* yet. We will check again on Day +5—or reply *1* anytime once received.`;
+      } else if (intent === 'STOP') {
+        replyText = '🔕 You have been opted out of automated dispatch follow-up messages.';
+      }
+    }
+    return {
+      handled: matched > 0 && (intent === 'YES' || (intent === 'NO' && !row.any_day5_sent) || intent === 'STOP'),
+      intent,
+      matchedBatches: matched,
+      groupId: row.group_id ? String(row.group_id) : undefined,
+      enterpriseName: row.enterprise_name ? String(row.enterprise_name) : undefined,
+      dispatchNos: row.dispatch_nos ? String(row.dispatch_nos) : undefined,
+      courierNames: row.courier_names ? String(row.courier_names) : undefined,
+      anyDay5Sent: Boolean(row.any_day5_sent),
+      replyText,
+    };
+  }
+
   public async close(): Promise<void> {
     if (this.pool) {
       await this.pool.end();

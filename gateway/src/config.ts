@@ -77,6 +77,7 @@ export function loadConfig(env: NodeJS.ProcessEnv = process.env): GatewayConfig 
     OUTBOUND_MIN_DELAY_MS: Number(env.OUTBOUND_MIN_DELAY_MS) || 1200,
     FORWARD_GROUP_MESSAGES: parseBool(env.FORWARD_GROUP_MESSAGES, false),
     ALLOW_OUTGOING_FOR_TESTING: parseBool(env.ALLOW_OUTGOING_FOR_TESTING, false),
+    FEATURE_FAST_PATH_REPLIES: parseBool(env.FEATURE_FAST_PATH_REPLIES, false),
     LOG_LEVEL: (env.LOG_LEVEL as GatewayConfig['LOG_LEVEL']) || 'info',
   };
 }

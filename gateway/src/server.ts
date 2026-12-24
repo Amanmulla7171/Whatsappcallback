@@ -41,6 +41,7 @@ import {
   isApiKeyConfigured,
   isApiRequestAuthorized,
   isDashboardAuthenticated,
+  isHttpsRequest,
   isRoleAllowed,
   verifyPasswordHash,
 } from './auth.ts';
@@ -223,12 +224,28 @@ export function createHttpServer(
   ];
 
   if (db.isConfigured()) {
+    if (typeof db.upsertBackgroundJob === 'function') {
+      jobManager.attachPersistence({
+        upsertJob: job => db.upsertBackgroundJob(job),
+        getJob: typeof db.getBackgroundJob === 'function' ? id => db.getBackgroundJob(id) : undefined,
+        listJobs: typeof db.listBackgroundJobs === 'function' ? () => db.listBackgroundJobs() : undefined,
+      });
+    }
     for (const adm of envDeptAdmins) {
       if (adm.password) {
         db.ensureSeedUser('default-client', adm.username, adm.fullName, hashPassword(adm.password), adm.role).catch(err =>
           logger.debug(`Deferred ${adm.role} user seed`, { error: String(err) })
         );
       }
+    }
+  }
+
+  if (process.env.NODE_ENV === 'production') {
+    if (!config.DASHBOARD_PASSWORD || config.DASHBOARD_PASSWORD === 'admin123') {
+      logger.warn('SECURITY: DASHBOARD_PASSWORD is empty or default ("admin123") in production.');
+    }
+    if (!config.INTERNAL_SERVICE_SECRET || config.INTERNAL_SERVICE_SECRET === 'cb_internal_service_2026') {
+      logger.warn('SECURITY: INTERNAL_SERVICE_SECRET is using default value in production.');
     }
   }
 
@@ -594,7 +611,33 @@ export function createHttpServer(
         const events = extractCloudApiReplyEvents(payload, config.DEFAULT_COUNTRY_CODE);
         for (const event of events) {
           metrics.inboundReceived++;
-          enqueueInboundReplyForward(event, config, journal)
+          const processPromise = (async () => {
+            if (config.FEATURE_FAST_PATH_REPLIES && db.isConfigured()) {
+              try {
+                const fp = await db.applyFastPathReply({
+                  messageId: event.messageId,
+                  phone: event.phone,
+                  text: event.text,
+                  buttonPayload: event.buttonPayload,
+                  replyToMessageId: event.replyToMessageId,
+                  mediaId: event.mediaId,
+                  mediaType: event.mediaType,
+                  mediaFilename: event.mediaFilename,
+                });
+                if (fp.handled) {
+                  if (!fp.duplicate && fp.replyText) {
+                    await sendTextWithTemplateFallback(config, `${event.phone}@c.us`, fp.replyText).catch(() => undefined);
+                  }
+                  return { success: true, attempts: 1, statusCode: 200 };
+                }
+              } catch (fpErr) {
+                logger.warn('Fast-path reply fallback to n8n', { error: String(fpErr) });
+              }
+            }
+            return enqueueInboundReplyForward(event, config, journal);
+          })();
+
+          processPromise
             .then(result => {
               if (result.success) metrics.inboundForwarded++;
               else metrics.inboundFailedJournaled++;
@@ -806,6 +849,7 @@ export function createHttpServer(
         return;
       }
       if (method === 'POST') {
+        const isHttps = isHttpsRequest(req);
         const raw = await readBody(req);
         const params = new URLSearchParams(raw);
         const username = String(params.get('username') || '').trim();
@@ -827,7 +871,7 @@ export function createHttpServer(
           };
           res.writeHead(302, {
             Location: '/',
-            'Set-Cookie': createUserAuthCookieHeader(adminSession, getSessionSigningKey(config)),
+            'Set-Cookie': createUserAuthCookieHeader(adminSession, getSessionSigningKey(config), isHttps),
           });
           res.end();
           return;
@@ -854,7 +898,7 @@ export function createHttpServer(
           };
           res.writeHead(302, {
             Location: matchedEnvAdmin.homePath,
-            'Set-Cookie': createUserAuthCookieHeader(deptSession, getSessionSigningKey(config)),
+            'Set-Cookie': createUserAuthCookieHeader(deptSession, getSessionSigningKey(config), isHttps),
           });
           res.end();
           return;
@@ -875,7 +919,7 @@ export function createHttpServer(
             };
             res.writeHead(302, {
               Location: roleHomePath(user.role),
-              'Set-Cookie': createUserAuthCookieHeader(userSession, getSessionSigningKey(config)),
+              'Set-Cookie': createUserAuthCookieHeader(userSession, getSessionSigningKey(config), isHttps),
             });
             res.end();
             return;
@@ -892,7 +936,7 @@ export function createHttpServer(
       const hasDbUsers = db.isConfigured() && typeof db.hasActiveDbUsers === 'function' ? await db.hasActiveDbUsers() : false;
       res.writeHead(302, {
         Location: config.DASHBOARD_PASSWORD || hasDbUsers || hasEnvDeptAdmins ? '/login' : '/',
-        'Set-Cookie': createLogoutCookieHeader(),
+        'Set-Cookie': createLogoutCookieHeader(isHttpsRequest(req)),
       });
       res.end();
       return;

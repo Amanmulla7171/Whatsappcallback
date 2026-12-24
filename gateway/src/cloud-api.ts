@@ -560,3 +560,52 @@ export function extractCloudApiStatusEvents(
   }
   return events;
 }
+
+export interface DownloadedCloudMedia {
+  buffer: Buffer;
+  contentType: string;
+  fileSize?: number;
+}
+
+/** Resolves Meta Graph media metadata and downloads the binary payload server-side. */
+export async function fetchCloudMediaStream(
+  config: GatewayConfig,
+  mediaId: string
+): Promise<DownloadedCloudMedia> {
+  if (!config.WA_ACCESS_TOKEN) {
+    throw new Error('WA_ACCESS_TOKEN is not configured on gateway.');
+  }
+  const cleanId = String(mediaId || '').trim();
+  if (!/^[A-Za-z0-9_-]{4,128}$/.test(cleanId)) {
+    throw new Error('Invalid Meta media ID.');
+  }
+  const metaUrl = `https://graph.facebook.com/${config.WA_GRAPH_VERSION}/${encodeURIComponent(cleanId)}`;
+  const metaResp = await fetch(metaUrl, {
+    method: 'GET',
+    headers: { Authorization: `Bearer ${config.WA_ACCESS_TOKEN}` },
+    signal: AbortSignal.timeout(12000),
+  });
+  if (!metaResp.ok) {
+    const errText = await metaResp.text().catch(() => '');
+    throw new Error(`Meta media lookup failed (${metaResp.status}): ${errText || metaResp.statusText}`);
+  }
+  const metaJson = (await metaResp.json()) as { url?: string; mime_type?: string; file_size?: number };
+  if (!metaJson.url) {
+    throw new Error('Meta Graph API returned no media download URL.');
+  }
+
+  const binResp = await fetch(metaJson.url, {
+    method: 'GET',
+    headers: { Authorization: `Bearer ${config.WA_ACCESS_TOKEN}` },
+    signal: AbortSignal.timeout(25000),
+  });
+  if (!binResp.ok) {
+    throw new Error(`Meta media download failed (${binResp.status})`);
+  }
+  const buf = Buffer.from(await binResp.arrayBuffer());
+  return {
+    buffer: buf,
+    contentType: metaJson.mime_type || binResp.headers.get('content-type') || 'application/octet-stream',
+    ...(typeof metaJson.file_size === 'number' ? { fileSize: metaJson.file_size } : {}),
+  };
+}

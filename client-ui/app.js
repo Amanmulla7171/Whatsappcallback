@@ -1902,12 +1902,27 @@
       await loadCareMacros(t.department || 'ALL');
 
       const events = Array.isArray(data.events) ? data.events : [];
-      document.getElementById('careTimelineBody').innerHTML = events.length
+      const mediaList = Array.isArray(t.media_urls_json) ? t.media_urls_json : [];
+      const mediaHtml = mediaList.length
+        ? `<div class="timeline-item" style="border-left:3px solid #25d366;">
+            <div class="timeline-meta"><strong>VENDOR MEDIA EVIDENCE (${mediaList.length})</strong><span>WhatsApp Cloud Attachment</span></div>
+            <div style="display:flex;gap:8px;flex-wrap:wrap;margin-top:6px;">
+              ${mediaList.map(m => {
+                const mUrl = `${state.config.gatewayUrl}/api/system/whatsapp/media/${encodeURIComponent(m.mediaId || '')}`;
+                const isImg = String(m.mediaType || '').toLowerCase() === 'image';
+                return isImg
+                  ? `<a href="${mUrl}" target="_blank" rel="noopener"><img src="${mUrl}" alt="${esc(m.mediaFilename || 'Vendor evidence')}" style="max-height:96px;border-radius:6px;border:1px solid var(--border);" /></a>`
+                  : `<a class="btn btn-ghost btn-sm" href="${mUrl}" target="_blank" rel="noopener">Download ${esc(m.mediaType || 'file')} (${esc(m.mediaFilename || m.mediaId)})</a>`;
+              }).join('')}
+            </div>
+          </div>`
+        : '';
+      document.getElementById('careTimelineBody').innerHTML = mediaHtml + (events.length
         ? events.map(ev => `<div class="timeline-item ${ev.event_type === 'INTERNAL_NOTE' ? 'timeline-internal' : ''}">
             <div class="timeline-meta"><strong>${esc(ev.event_type)} (${esc(ev.actor)})</strong><span>${esc(String(ev.created_at || '').replace('T', ' ').slice(0, 19))}</span></div>
             <div>${esc(ev.body)}</div>
           </div>`).join('')
-        : '<div class="muted">No timeline events recorded yet.</div>';
+        : (mediaHtml ? '' : '<div class="muted">No timeline events recorded yet.</div>'));
 
       await loadCareTickets();
     } catch (err) {
@@ -3811,6 +3826,101 @@
     }
   });
 
+  // Product Readiness, Self-Test & White-Label Branding
+  async function loadTenantBranding() {
+    try {
+      const res = await fetch(
+        `${state.config.gatewayUrl}/api/system/branding?tenant_slug=${encodeURIComponent(state.config.tenantSlug)}`,
+        { credentials: 'same-origin', headers: gatewayHeaders(false) }
+      );
+      if (!res.ok) return;
+      const d = await res.json();
+      const b = d.branding;
+      if (!b) return;
+      if (b.brand_name && document.getElementById('brandNameInput')) document.getElementById('brandNameInput').value = b.brand_name;
+      if (b.brand_short_code && document.getElementById('brandShortInput')) document.getElementById('brandShortInput').value = b.brand_short_code;
+      if (document.getElementById('brandEmailInput')) document.getElementById('brandEmailInput').value = b.support_email || '';
+      if (document.getElementById('brandOnboardingChk')) document.getElementById('brandOnboardingChk').checked = Boolean(b.onboarding_completed);
+      const brandEl = document.querySelector('.brand-name');
+      const markEl = document.querySelector('.brand-mark');
+      if (brandEl && b.brand_name && window.location.pathname === '/') brandEl.textContent = b.brand_name;
+      if (markEl && b.brand_short_code && window.location.pathname === '/') markEl.textContent = b.brand_short_code;
+    } catch {
+      // Ignore on offline pages
+    }
+  }
+
+  async function loadReadinessChecklist() {
+    const listEl = document.getElementById('readinessChecksList');
+    if (!listEl) return;
+    try {
+      const res = await fetch(
+        `${state.config.gatewayUrl}/api/system/readiness?tenant_slug=${encodeURIComponent(state.config.tenantSlug)}`,
+        { credentials: 'same-origin', headers: gatewayHeaders(false) }
+      );
+      if (!res.ok) return;
+      const d = await res.json();
+      const badge = document.getElementById('readinessScoreBadge');
+      if (badge) {
+        badge.textContent = d.readyScore || '-/-';
+        badge.className = `badge ${d.checks?.every(c => c.ok) ? 'badge-yes' : 'badge-noreply'}`;
+      }
+      listEl.innerHTML = (d.checks || []).map(c => `<div class="timeline-item">
+        <div class="timeline-meta">
+          <strong>${esc(c.label)}</strong>
+          <span class="badge ${c.ok ? 'badge-yes' : 'badge-no'}">${c.ok ? 'READY' : 'ACTION NEEDED'}</span>
+        </div>
+        <div class="muted">${esc(c.detail)}</div>
+      </div>`).join('');
+    } catch {
+      // Ignore transient errors
+    }
+  }
+
+  document.getElementById('readinessRefreshBtn')?.addEventListener('click', loadReadinessChecklist);
+  document.getElementById('runSelfTestBtn')?.addEventListener('click', async () => {
+    const out = document.getElementById('selfTestOut');
+    if (out) { out.classList.remove('hidden'); out.textContent = 'Running 1-click product self-test...'; }
+    try {
+      const res = await fetch(
+        `${state.config.gatewayUrl}/api/system/self-test?tenant_slug=${encodeURIComponent(state.config.tenantSlug)}`,
+        { method: 'POST', credentials: 'same-origin', headers: gatewayHeaders(false) }
+      );
+      const d = await res.json();
+      if (out) out.textContent = JSON.stringify(d, null, 2);
+      showToast(`Self-test finished: ${d.passedCount ?? 0}/${d.totalCount ?? 0} suites passed.`, d.ok ? 'ok' : 'err');
+      await loadReadinessChecklist();
+    } catch (err) {
+      if (out) out.textContent = `Self-test error: ${err.message}`;
+      showToast(`Self-test error: ${err.message}`, 'err');
+    }
+  });
+
+  document.getElementById('saveBrandingBtn')?.addEventListener('click', async () => {
+    try {
+      const res = await fetch(`${state.config.gatewayUrl}/api/system/branding`, {
+        method: 'PATCH',
+        credentials: 'same-origin',
+        headers: gatewayHeaders(true),
+        body: JSON.stringify({
+          tenant_slug: state.config.tenantSlug,
+          brand_name: document.getElementById('brandNameInput')?.value.trim() || undefined,
+          brand_short_code: document.getElementById('brandShortInput')?.value.trim() || undefined,
+          support_email: document.getElementById('brandEmailInput')?.value.trim() || '',
+          onboarding_completed: Boolean(document.getElementById('brandOnboardingChk')?.checked)
+        })
+      });
+      if (res.ok) {
+        showToast('Saved white-label client branding!', 'ok');
+        await loadTenantBranding();
+      } else {
+        showToast(`Failed to save branding (HTTP ${res.status})`, 'err');
+      }
+    } catch (err) {
+      showToast(`Branding save error: ${err.message}`, 'err');
+    }
+  });
+
   // Initial load
   const utInit = document.getElementById('uploadTenantInput');
   const rtInit = document.getElementById('repTenantSlug');
@@ -3821,6 +3931,8 @@
   renderTemplatePreview();
   checkSessionGateStatus();
   checkGatewayStatus();
+  loadTenantBranding();
+  loadReadinessChecklist();
   loadStateRules();
   loadCareTickets();
   loadCareMacros();

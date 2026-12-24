@@ -1887,3 +1887,91 @@ test('Dedicated Care Admin & Payment Admin env logins isolate /care and /payment
   assert.equal((await fetch(`${baseUrl}/care`, { headers: { Cookie: sup.cookie } })).status, 200);
   assert.equal((await fetch(`${baseUrl}/payments`, { headers: { Cookie: sup.cookie } })).status, 200);
 });
+
+test('Production Upgrade: HTTPS Secure cookie flag, /api/system/readiness, /self-test, /branding, & Meta media proxy', async t => {
+  const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'cb-prod-upgrade-'));
+  const originalFetch = globalThis.fetch;
+  globalThis.fetch = (async (input: RequestInfo | URL, init?: RequestInit) => {
+    const u = typeof input === 'string' ? input : input.toString();
+    if (u.startsWith('https://graph.facebook.com/') && u.includes('media_img_99')) {
+      return new Response(
+        JSON.stringify({ url: 'https://cdn.example.invalid/media_img_99.jpg', mime_type: 'image/jpeg', file_size: 4 }),
+        { status: 200, headers: { 'Content-Type': 'application/json' } }
+      );
+    }
+    if (u === 'https://cdn.example.invalid/media_img_99.jpg') {
+      return new Response(Buffer.from([0xff, 0xd8, 0xff, 0xd9]), {
+        status: 200,
+        headers: { 'Content-Type': 'image/jpeg' },
+      });
+    }
+    return originalFetch(input, init);
+  }) as typeof fetch;
+
+  const mockN8n = http.createServer((_req, res) => {
+    res.writeHead(200, { 'Content-Type': 'text/plain' });
+    res.end('ok');
+  });
+  const n8nOrigin = await startServer(mockN8n);
+  const config = loadConfig({
+    PORT: '0',
+    PROVIDER_MODE: 'cloud_api',
+    WA_CLOUD_ENABLED: 'true',
+    WA_PHONE_NUMBER_ID: '12345',
+    WA_ACCESS_TOKEN: 'EAA_PROD_TEST',
+    DASHBOARD_PASSWORD: 'StrongPassword#2026',
+    N8N_WEBHOOK_BASE: n8nOrigin,
+    JOURNAL_DIR: tmpDir,
+  });
+  const server = createHttpServer(config, createMockSender(true).sender, new RecoveryJournal(tmpDir), createMetrics());
+  const baseUrl = await startServer(server);
+
+  t.after(() => {
+    globalThis.fetch = originalFetch;
+    server.close();
+    mockN8n.close();
+    fs.rmSync(tmpDir, { recursive: true, force: true });
+  });
+
+  // 1. HTTPS proxy header adds Secure attribute to session cookie
+  const httpsLogin = await originalFetch(`${baseUrl}/login`, {
+    method: 'POST',
+    redirect: 'manual',
+    headers: {
+      'Content-Type': 'application/x-www-form-urlencoded',
+      'X-Forwarded-Proto': 'https',
+    },
+    body: new URLSearchParams({ password: 'StrongPassword#2026' }).toString(),
+  });
+  assert.equal(httpsLogin.status, 302);
+  const setCookie = httpsLogin.headers.get('set-cookie') || '';
+  assert.match(setCookie, /; Secure/i);
+  const cookie = setCookie.split(';')[0] || '';
+
+  // 2. Readiness, Self-Test & Branding endpoints respond cleanly
+  const rdyRes = await originalFetch(`${baseUrl}/api/system/readiness?tenant_slug=default-client`, { headers: { Cookie: cookie } });
+  assert.equal(rdyRes.status, 200);
+  const rdyJson = (await rdyRes.json()) as { ok: boolean; checks: Array<{ key: string }> };
+  assert.equal(rdyJson.ok, true);
+  assert.ok(rdyJson.checks.length >= 6);
+
+  const stRes = await originalFetch(`${baseUrl}/api/system/self-test?tenant_slug=default-client`, {
+    method: 'POST',
+    headers: { Cookie: cookie },
+  });
+  assert.equal(stRes.status, 200);
+  const stJson = (await stRes.json()) as { results: Array<{ suite: string }> };
+  assert.equal(stJson.results.length, 6);
+
+  const brRes = await originalFetch(`${baseUrl}/api/system/branding?tenant_slug=default-client`, { headers: { Cookie: cookie } });
+  assert.equal(brRes.status, 200);
+  const brJson = (await brRes.json()) as { branding: { brand_name: string } };
+  assert.equal(brJson.branding.brand_name, 'CB Ops Suite');
+
+  // 3. Meta Media Proxy streams evidence image without exposing WA_ACCESS_TOKEN
+  const medRes = await originalFetch(`${baseUrl}/api/system/whatsapp/media/media_img_99`, { headers: { Cookie: cookie } });
+  assert.equal(medRes.status, 200);
+  assert.equal(medRes.headers.get('content-type'), 'image/jpeg');
+  const medBytes = Buffer.from(await medRes.arrayBuffer());
+  assert.equal(medBytes.length, 4);
+});

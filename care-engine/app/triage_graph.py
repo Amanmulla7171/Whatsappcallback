@@ -150,7 +150,7 @@ def _rule_classify_bot_intent(text: str, *, has_media: bool = False) -> dict[str
     ):
         return {"intent": "DELIVERY_COMPLAINT", "confidence": 0.88}
 
-    if re.search(r"\b(invoice|gst|credit note|rate|bill amount|ledger|payment|overcharge|refund)\b", effective):
+    if re.search(r"\b(invoice|gst|credit note|rate|bill amount|ledger|payment|paid|utr|neft|rtgs|imps|gpay|phonepe|overcharge|refund)\b", effective):
         return {"intent": "PAYMENT_OR_BILLING", "confidence": 0.82}
 
     if len(re.findall(r"[a-zA-Z0-9\u0900-\u097F\u0A80-\u0AFF]+", raw)) <= 2:

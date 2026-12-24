@@ -30,10 +30,11 @@ class CareDatabase:
 
     def open(self) -> None:
         if self._pool is None:
+            max_pool = max(4, min(int(os.getenv("PG_POOL_MAX", "10")), 40))
             self._pool = ConnectionPool(
                 conninfo=self.settings.dsn,
-                min_size=2,
-                max_size=25,
+                min_size=1,
+                max_size=max_pool,
                 kwargs={"row_factory": dict_row},
                 open=True,
             )

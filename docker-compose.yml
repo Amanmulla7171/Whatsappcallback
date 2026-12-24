@@ -80,6 +80,7 @@ services:
       - SESSION_SIGNING_SECRET=${SESSION_SIGNING_SECRET:-}
       - GATEWAY_API_KEY=${GATEWAY_API_KEY:-}
       - INTERNAL_SERVICE_SECRET=${INTERNAL_SERVICE_SECRET:-cb_internal_service_2026}
+      - FEATURE_FAST_PATH_REPLIES=${FEATURE_FAST_PATH_REPLIES:-false}
       - LOG_LEVEL=${LOG_LEVEL:-info}
       - AUTH_DIR=/app/data/session
       - JOURNAL_DIR=/app/data/journal
@@ -133,6 +134,8 @@ services:
       - DOGRAH_WORKFLOW_ID=${DOGRAH_WORKFLOW_ID:-1}
       - DOGRAH_ENDPOINT_MODE=${DOGRAH_ENDPOINT_MODE:-test}
       - DOGRAH_API_KEY=${DOGRAH_API_KEY:-}
+      - CARE_WORKERS=${CARE_WORKERS:-4}
+      - PG_POOL_MAX=${PG_POOL_MAX:-10}
       - SCHEMA_SQL_PATH=/app/sql/schema_and_fixes.sql
     volumes:
       - ./sql:/app/sql:ro

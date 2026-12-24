@@ -1629,6 +1629,48 @@
               </table>
             </div>
           </div>
+
+          <div id="prodReadinessCard" class="two-col" style="margin-top:18px;">
+            <div class="card">
+              <div class="card-head">
+                <div>
+                  <h2>Product Go-Live Readiness &amp; Self-Test</h2>
+                  <p class="muted">Live health verification across DB, Meta Cloud API, n8n workflows, Care, Calling &amp; Security.</p>
+                </div>
+                <div class="actions-row">
+                  <span id="readinessScoreBadge" class="badge badge-pending">-/-</span>
+                  <button id="readinessRefreshBtn" class="btn btn-ghost btn-sm" type="button">Check Readiness</button>
+                  <button id="runSelfTestBtn" class="btn btn-primary btn-sm" type="button">Run 1-Click Self-Test</button>
+                </div>
+              </div>
+              <div id="readinessChecksList" class="ticket-timeline">
+                <div class="empty-cell">Checking readiness...</div>
+              </div>
+              <pre id="selfTestOut" class="code-out hidden" style="margin-top:10px;"></pre>
+            </div>
+
+            <div class="card">
+              <h2>White-Label Client Branding</h2>
+              <p class="muted" style="margin-bottom:12px;">Customize displayed company name, badge mark, and support email for client delivery.</p>
+              <div class="form-grid-2">
+                <div>
+                  <label for="brandNameInput">Company / Brand Name</label>
+                  <input id="brandNameInput" type="text" placeholder="e.g. Acme Pharma Ops" />
+                </div>
+                <div>
+                  <label for="brandShortInput">Short Code (2-4 chars)</label>
+                  <input id="brandShortInput" type="text" maxlength="4" placeholder="ACME" />
+                </div>
+              </div>
+              <label for="brandEmailInput">Support / Escalation Email</label>
+              <input id="brandEmailInput" type="email" placeholder="ops@clientcompany.com" />
+              <label class="checkbox-row" style="margin:6px 0 12px;">
+                <input id="brandOnboardingChk" type="checkbox" />
+                <span>Mark Client Onboarding Complete</span>
+              </label>
+              <button id="saveBrandingBtn" class="btn btn-green btn-sm" type="button">Save Client Branding</button>
+            </div>
+          </div>
         </section>
 
         <!-- =========================================================
