@@ -860,3 +860,42 @@ ALTER TABLE cb_call_logs
 INSERT INTO cb_schema_migrations (version, description)
 VALUES ('v7_module3_payments', 'Excel-driven Payment Status routing: PAID WhatsApp confirmation, UNPAID Dograh Calling Agent & Payment MIS report')
 ON CONFLICT (version) DO NOTHING;
+
+-- 6j. Default Starter FAQs for out-of-the-box WhatsApp FAQ Chatbot
+INSERT INTO cb_faqs (tenant_id, category, language_code, question, keywords, answer_text, is_active)
+SELECT t.id, f.category, f.language_code, f.question, f.keywords, f.answer_text, TRUE
+FROM cb_tenants t
+CROSS JOIN (
+  VALUES
+    (
+      'RETURNS',
+      'en',
+      'What is your damaged or shortage goods policy?',
+      ARRAY['policy', 'damaged', 'damage', 'broken', 'short', 'shortage', 'missing', 'replacement', 'claim'],
+      'Please share clear photos of the damaged box/seal + invoice copy within 48 hours of delivery. Our Warehouse team verifies and dispatches free replacement stock in the next cycle.'
+    ),
+    (
+      'BILLING',
+      'en',
+      'How do I get my GST invoice or credit note copy?',
+      ARRAY['gst', 'invoice', 'bill', 'credit note', 'billing', 'ledger', 'copy', 'pdf'],
+      'Reply with your Invoice Number or RMF Code and our Accounts team will share your GST invoice PDF or credit note update.'
+    ),
+    (
+      'DELIVERY',
+      'en',
+      'When will my dispatched order arrive?',
+      ARRAY['delivery', 'timeline', 'arrive', 'transit', 'days', 'late', 'tracking', 'courier'],
+      'Standard courier transit takes 2-5 working days depending on your state. Send "status" anytime to view your live dispatch docket and courier.'
+    ),
+    (
+      'GENERAL',
+      'hi',
+      'माझा माल खराब किंवा कमी आला आहे / GST बिल कसे मिळेल?',
+      ARRAY['kaise', 'kaha', 'milega', 'bill', 'maal', 'kharaab', 'kam', 'tutla', 'utr'],
+      'कृपया फोटो आणि Invoice No शेअर करा. डॅमेज/शॉर्टेज तक्रार २४ तासांत वेअरहाऊस टीमकडे वर्ग केली जाते किंवा "status" लिहून लाईव्ह स्थिती पहा.'
+    )
+) AS f(category, language_code, question, keywords, answer_text)
+WHERE NOT EXISTS (
+  SELECT 1 FROM cb_faqs existing WHERE existing.tenant_id = t.id AND existing.question = f.question
+);

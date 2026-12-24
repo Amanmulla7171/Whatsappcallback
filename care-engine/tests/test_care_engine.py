@@ -176,3 +176,161 @@ def test_langgraph_resilience_negation_clarification_and_faq_intents():
     matched, score = match_best_faq_scored("gst bill kaise milega", faqs)
     assert matched is not None and matched["id"] == "faq-inv"
     assert score >= 4.0
+
+
+def test_chatbot_router_end_to_end_all_modes(monkeypatch):
+    import types
+    import uuid
+
+    try:
+        import psycopg  # noqa: F401
+    except ModuleNotFoundError:
+        pg = types.ModuleType("psycopg")
+        pg.Connection = object
+        pg_rows = types.ModuleType("psycopg.rows")
+        pg_types = types.ModuleType("psycopg.types")
+        pg_json = types.ModuleType("psycopg.types.json")
+        pg_pool = types.ModuleType("psycopg_pool")
+        pg_rows.dict_row = object()
+        pg_json.Jsonb = lambda x: x
+        pg_pool.ConnectionPool = object
+        monkeypatch.setitem(sys.modules, "psycopg", pg)
+        monkeypatch.setitem(sys.modules, "psycopg.rows", pg_rows)
+        monkeypatch.setitem(sys.modules, "psycopg.types", pg_types)
+        monkeypatch.setitem(sys.modules, "psycopg.types.json", pg_json)
+        monkeypatch.setitem(sys.modules, "psycopg_pool", pg_pool)
+
+    import app.main as main_mod
+    from app.main import ChatbotQueryRequest, resolve_whatsapp_chatbot
+
+    tenant_uuid = str(uuid.uuid4())
+    group_uuid = str(uuid.uuid4())
+    faq_uuid = str(uuid.uuid4())
+    ticket_uuid = str(uuid.uuid4())
+
+    sample_group = {
+        "id": group_uuid,
+        "enterprise_name": "Sunrise Traders",
+        "dispatch_nos": "DSP-901",
+        "invoice_nos": "INV-901",
+        "courier_names": "DTDC",
+        "status": "PENDING",
+        "followup_stage": "DAY_3_SENT",
+        "billing_date": datetime(2026, 12, 20, tzinfo=timezone.utc),
+        "whatsapp_no": "919876543210",
+        "state": "Maharashtra",
+    }
+    sample_faqs = [
+        {
+            "id": faq_uuid,
+            "category": "RETURNS",
+            "language_code": "en",
+            "question": "What is your damaged goods policy?",
+            "keywords": ["policy", "damaged", "replacement", "claim"],
+            "answer_text": "Share damage photo + invoice within 48 hours for replacement.",
+        }
+    ]
+    state_box = {"active_ticket": None, "triage_calls": []}
+
+    class FakeResult:
+        def __init__(self, row=None, rows=None):
+            self._row = row
+            self._rows = rows or ([] if row is None else [row])
+
+        def fetchone(self):
+            return self._row
+
+        def fetchall(self):
+            return self._rows
+
+    class FakeConn:
+        def __enter__(self):
+            return self
+
+        def __exit__(self, *args):
+            return False
+
+        def commit(self):
+            return None
+
+        def execute(self, sql, params=None):
+            low = " ".join(sql.split()).lower()
+            if "from cb_tenants" in low:
+                return FakeResult(row={"id": tenant_uuid})
+            if "from cb_vendor_groups" in low:
+                return FakeResult(row=sample_group)
+            if "select * from cb_support_tickets" in low:
+                return FakeResult(row=state_box["active_ticket"])
+            if "from cb_message_logs" in low:
+                return FakeResult(rows=[{"direction": "INBOUND", "message_body": "Hi"}])
+            if "from cb_faqs" in low:
+                return FakeResult(rows=sample_faqs)
+            return FakeResult(row=None, rows=[])
+
+    class FakeDb:
+        def connection(self):
+            return FakeConn()
+
+    async def fake_triage(req):
+        state_box["triage_calls"].append(req.model_dump())
+        return {
+            "ok": True,
+            "confidence": 0.91,
+            "alertSent": True,
+            "ticket": {
+                "id": ticket_uuid,
+                "ticket_number": "TKT-20261224-1001",
+                "department": "WAREHOUSE",
+                "priority": "URGENT",
+                "suggested_reply": "We logged your damaged parcel with Warehouse.",
+            },
+        }
+
+    monkeypatch.setattr(main_mod, "db", FakeDb())
+    monkeypatch.setattr(main_mod, "settings", _test_settings())
+    monkeypatch.setattr(main_mod, "triage_issue", fake_triage)
+
+    # 1. Greeting Bot
+    r_greet = asyncio.run(resolve_whatsapp_chatbot(ChatbotQueryRequest(whatsapp_no="919876543210", message_text="Namaste")))
+    assert r_greet["mode"] == "GREETING_BOT"
+    assert r_greet["escalated"] is False
+    assert len(r_greet["replyButtons"]) == 2
+
+    # 2. Live Dispatch Status Bot
+    r_status = asyncio.run(resolve_whatsapp_chatbot(ChatbotQueryRequest(whatsapp_no="919876543210", message_text="order status")))
+    assert r_status["mode"] == "ORDER_STATUS_BOT"
+    assert "DSP-901" in r_status["replyText"]
+
+    # 3. FAQ Policy Match Bot + Helpful Button
+    r_faq = asyncio.run(resolve_whatsapp_chatbot(ChatbotQueryRequest(whatsapp_no="919876543210", message_text="What is your damaged goods policy?")))
+    assert r_faq["mode"] == "FAQ_BOT"
+    assert r_faq["escalated"] is False
+    assert r_faq["faqId"] == faq_uuid
+
+    r_helpful = asyncio.run(
+        resolve_whatsapp_chatbot(ChatbotQueryRequest(whatsapp_no="919876543210", message_text="Helpful", button_payload=f"FAQ_HELPFUL:{faq_uuid}"))
+    )
+    assert r_helpful["mode"] == "FAQ_FEEDBACK"
+
+    # 4. Real Delivery Damage Complaint -> Escalates to Care Triage
+    r_esc = asyncio.run(resolve_whatsapp_chatbot(ChatbotQueryRequest(whatsapp_no="919876543210", message_text="2 cartons arrived broken and leaking")))
+    assert r_esc["mode"] == "CARE_ESCALATION"
+    assert r_esc["escalated"] is True
+    assert r_esc["ticket"]["ticket_number"] == "TKT-20261224-1001"
+    assert len(state_box["triage_calls"]) == 1
+
+    # 5. Human Handover Mute Guard (active agent lock silences bot follow-ups)
+    state_box["active_ticket"] = {
+        "id": ticket_uuid,
+        "clarification_count": 0,
+        "human_takeover_until": datetime.now(timezone.utc) + timedelta(hours=6),
+    }
+    r_mute = asyncio.run(resolve_whatsapp_chatbot(ChatbotQueryRequest(whatsapp_no="919876543210", message_text="Okay thanks when can we expect update?")))
+    assert r_mute["mode"] == "HUMAN_HANDOVER_MUTED"
+    assert r_mute["replyText"] == ""
+
+    # 6. CSAT Yes / Reopen buttons
+    r_csat_ok = asyncio.run(resolve_whatsapp_chatbot(ChatbotQueryRequest(whatsapp_no="919876543210", message_text="Yes", button_payload=f"CSAT_YES:{ticket_uuid}")))
+    assert r_csat_ok["mode"] == "CSAT_RECORDED"
+    r_csat_re = asyncio.run(resolve_whatsapp_chatbot(ChatbotQueryRequest(whatsapp_no="919876543210", message_text="No", button_payload=f"CSAT_REOPEN:{ticket_uuid}")))
+    assert r_csat_re["mode"] == "CSAT_REOPENED"
