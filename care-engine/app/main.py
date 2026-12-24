@@ -349,7 +349,7 @@ def _db_persist_triage_ticket(
                   %s::uuid, %s, %s::uuid, %s::uuid, %s, %s, %s,
                   %s, %s, %s, %s, %s, %s,
                   %s, 'OPEN', %s, %s, %s, %s,
-                  %s, %s, NOW() + INTERVAL '6 hours'
+                  %s, %s, NULL
                 )
                 RETURNING *
                 """,

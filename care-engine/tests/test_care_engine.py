@@ -319,7 +319,15 @@ def test_chatbot_router_end_to_end_all_modes(monkeypatch):
     assert r_esc["ticket"]["ticket_number"] == "TKT-20261224-1001"
     assert len(state_box["triage_calls"]) == 1
 
-    # 5. Human Handover Mute Guard (active agent lock silences bot follow-ups)
+    # 5. Human Handover Mute Guard (only mutes AFTER a human agent sets human_takeover_until)
+    state_box["active_ticket"] = {
+        "id": ticket_uuid,
+        "clarification_count": 0,
+        "human_takeover_until": None,
+    }
+    r_before_agent = asyncio.run(resolve_whatsapp_chatbot(ChatbotQueryRequest(whatsapp_no="919876543210", message_text="What is your damaged goods policy?")))
+    assert r_before_agent["mode"] == "FAQ_BOT"
+
     state_box["active_ticket"] = {
         "id": ticket_uuid,
         "clarification_count": 0,
