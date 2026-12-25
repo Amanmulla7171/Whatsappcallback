@@ -1,776 +1,1037 @@
-<!DOCTYPE html>
-<html lang="en" data-theme="light">
-
+﻿<!DOCTYPE html>
+<html lang="mr">
 <head>
-  <meta charset="UTF-8" />
-  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
-  <title>Callback Service Department &mdash; Dedicated Operations Portal</title>
-  <script>
-    (function () {
-      try {
-        var saved = localStorage.getItem('cb_portal_theme_v1');
-        var theme = saved === 'dark' || saved === 'light'
-          ? saved
-          : (window.matchMedia && window.matchMedia('(prefers-color-scheme: dark)').matches ? 'dark' : 'light');
-        document.documentElement.setAttribute('data-theme', theme);
-      } catch (e) { }
-    })();
-  </script>
-  <link rel="stylesheet" href="./styles.css" />
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>Riyansh â€“ Smart Follow-up System | Callback Service Department</title>
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+<link href="https://fonts.googleapis.com/css2?family=Mukta:wght@400;500;600;700;800&family=Plus+Jakarta+Sans:wght@500;600;700;800&family=Azeret+Mono:wght@400;500&display=swap" rel="stylesheet">
+<style>
+:root{
+  --navy:#0d1f3a; --navy-2:#17365f; --navy-ink:#c3d3ea; --navy-dim:#8ea5c4;
+  --bg:#eef3fa; --surface:#ffffff; --surface-2:#f6f9fe;
+  --ink:#12233f; --muted:#5b6b86; --line:rgba(18,35,63,.10); --line-strong:rgba(18,35,63,.18);
+  --blue:#1b58c9; --blue-soft:#e6eefd;
+  --green:#0e8a5f; --green-soft:#e1f5ec;
+  --amber:#b0670a; --amber-soft:#fdf1dd;
+  --teal:#0d7490; --teal-soft:#dff0f6;
+  --red:#c0392b; --red-soft:#fbe9e6;
+  --slate:#64748b; --slate-soft:#eef1f6;
+  --radius:14px;
+  --shadow:0 1px 2px rgba(13,31,58,.05), 0 14px 30px -24px rgba(13,31,58,.5);
+  --font-body:'Mukta','Plus Jakarta Sans',system-ui,sans-serif;
+  --font-display:'Plus Jakarta Sans','Mukta',system-ui,sans-serif;
+  --font-mono:'Azeret Mono',ui-monospace,monospace;
+}
+*{box-sizing:border-box}
+html,body{margin:0;padding:0}
+body{
+  font-family:var(--font-body); color:var(--ink); font-size:15px; line-height:1.45;
+  background:
+    radial-gradient(1100px 520px at 88% -10%, #dce9fb 0%, transparent 62%),
+    radial-gradient(760px 420px at 2% 108%, #e2f2f5 0%, transparent 60%),
+    var(--bg);
+  min-height:100vh;
+}
+button,input,select,textarea{font:inherit;color:inherit}
+a{color:inherit}
+
+/* ---------- shell ---------- */
+.app{display:grid;grid-template-columns:246px minmax(0,1fr);min-height:100vh}
+
+.sidebar{
+  position:sticky; top:0; align-self:start; height:100vh; overflow-y:auto;
+  background:linear-gradient(180deg,#0c1c35 0%,#12294b 60%,#16345e 100%);
+  color:var(--navy-ink); padding:18px 14px 16px; display:flex; flex-direction:column; gap:16px;
+}
+.brand{display:flex;align-items:center;gap:10px;padding:2px 6px 8px}
+.brand-mark{
+  width:38px;height:38px;border-radius:11px;display:grid;place-items:center;flex:none;
+  background:linear-gradient(140deg,#2f6fe0,#1b58c9); color:#fff;
+  font-family:var(--font-display); font-weight:800; font-size:20px;
+  box-shadow:inset 0 1px 0 rgba(255,255,255,.35);
+}
+.brand strong{display:block;font-family:var(--font-display);font-size:17px;letter-spacing:.2px;color:#fff;line-height:1.15}
+.brand span{display:block;font-size:12px;color:var(--navy-dim);letter-spacing:.3px}
+
+.nav{display:flex;flex-direction:column;gap:3px}
+.nav-label{font-size:11px;letter-spacing:.14em;text-transform:uppercase;color:var(--navy-dim);padding:8px 8px 4px}
+.nav-item{
+  display:flex;align-items:center;gap:10px;width:100%;text-align:left;text-decoration:none;
+  padding:9px 11px;border:0;border-radius:10px;background:transparent;color:var(--navy-ink);
+  cursor:pointer;font-size:14.5px;font-weight:500;transition:background .16s ease,color .16s ease;
+}
+.nav-item svg{width:18px;height:18px;flex:none;opacity:.9}
+.nav-item:hover{background:rgba(255,255,255,.08);color:#fff}
+.nav-item.is-active{background:linear-gradient(120deg,#2b6adf,#1b58c9);color:#fff;box-shadow:0 10px 22px -14px rgba(27,88,201,.9)}
+.side-foot{margin-top:auto;display:flex;flex-direction:column;gap:8px;padding-top:12px;border-top:1px solid rgba(255,255,255,.1)}
+.side-note{font-size:12px;color:var(--navy-dim);line-height:1.35}
+.side-ver{font-family:var(--font-mono);font-size:11px;color:var(--navy-dim)}
+.side-logout{width:100%;padding:7px 10px;border-radius:9px;border:1px solid rgba(255,255,255,.18);background:rgba(255,255,255,.07);color:#eef4ff;cursor:pointer;font-size:13px;font-weight:600;text-align:center}
+.side-logout:hover{background:rgba(255,255,255,.15)}
+
+.main{padding:22px 26px 40px;min-width:0}
+
+/* ---------- topbar ---------- */
+.topbar{display:flex;align-items:flex-end;justify-content:space-between;gap:18px;flex-wrap:wrap;margin-bottom:18px}
+.topbar h1{margin:0;font-size:27px;line-height:1.2;font-weight:800;letter-spacing:-.2px}
+.topbar p{margin:2px 0 0;color:var(--muted);font-size:14.5px}
+.top-actions{display:flex;align-items:center;gap:10px;flex-wrap:wrap}
+.date-field{display:flex;align-items:center;gap:8px;background:var(--surface);border:1px solid var(--line);border-radius:11px;padding:7px 12px;box-shadow:var(--shadow)}
+.date-field input{border:0;background:transparent;font-weight:600;font-size:14px;outline:none}
+.date-field svg{width:16px;height:16px;color:var(--muted)}
+
+.pill{display:inline-flex;align-items:center;gap:7px;border-radius:999px;padding:7px 13px;font-size:13px;font-weight:600;border:1px solid var(--line);background:var(--surface)}
+.pill .dot{width:8px;height:8px;border-radius:50%;background:var(--slate)}
+.pill.is-live{background:var(--green-soft);border-color:rgba(14,138,95,.28);color:#0b6b4a}
+.pill.is-live .dot{background:var(--green)}
+.pill.is-demo{background:var(--amber-soft);border-color:rgba(176,103,10,.28);color:#8a5208}
+.pill.is-demo .dot{background:var(--amber)}
+
+.banner{display:none;align-items:center;gap:10px;margin:0 0 16px;padding:10px 14px;border-radius:12px;
+  background:var(--amber-soft);border:1px solid rgba(176,103,10,.25);color:#7c4a07;font-size:14px}
+.banner.is-on{display:flex}
+.banner button{margin-left:auto}
+
+/* ---------- cards & grids ---------- */
+.view{display:none}
+.view.is-active{display:block;animation:viewIn .28s ease both}
+@keyframes viewIn{from{opacity:0;transform:translateY(6px)}to{opacity:1;transform:none}}
+
+.grid{display:grid;gap:16px;margin-bottom:16px}
+.grid-3{grid-template-columns:repeat(3,minmax(0,1fr))}
+.grid-2{grid-template-columns:repeat(2,minmax(0,1fr))}
+.grid-2-1{grid-template-columns:minmax(0,1.55fr) minmax(0,1fr)}
+.kpi-grid{display:grid;gap:16px;grid-template-columns:repeat(4,minmax(0,1fr));margin-bottom:16px}
+.kpi-grid-2{grid-template-columns:repeat(2,minmax(0,1fr))}
+@media (max-width:720px){.kpi-grid-2{grid-template-columns:1fr}}
+.kpi-grid-6{grid-template-columns:repeat(6,minmax(0,1fr));gap:12px}
+.kpi-grid-6 .kpi{padding:13px 14px;gap:10px}
+.kpi-grid-6 .kpi-ico{width:36px;height:36px;border-radius:10px}
+.kpi-grid-6 .kpi-ico svg{width:18px;height:18px}
+.kpi-grid-6 .kpi-value{font-size:24px}
+.kpi-grid-6 .kpi-label{font-size:12.5px;line-height:1.25}
+.kpi-grid-6 .kpi-sub{font-size:11.5px}
+@media (max-width:1320px){.kpi-grid-6{grid-template-columns:repeat(3,minmax(0,1fr))}}
+@media (max-width:720px){.kpi-grid-6{grid-template-columns:repeat(2,minmax(0,1fr))}}
+
+.card{
+  background:var(--surface);border:1px solid var(--line);border-radius:var(--radius);
+  padding:18px;box-shadow:var(--shadow);min-width:0;
+  animation:cardIn .4s ease both;
+}
+@keyframes cardIn{from{opacity:0;transform:translateY(8px)}to{opacity:1;transform:none}}
+.card-head{display:flex;align-items:center;justify-content:space-between;gap:10px;margin-bottom:14px}
+.card-head h2{margin:0;font-size:16.5px;font-weight:700;letter-spacing:-.1px}
+.tag{font-family:var(--font-mono);font-size:11px;letter-spacing:.06em;text-transform:uppercase;color:var(--muted);
+  background:var(--surface-2);border:1px solid var(--line);border-radius:999px;padding:3px 9px}
+.card-note{margin:10px 0 0;font-size:13px;color:var(--muted)}
+
+/* ---------- KPI ---------- */
+.kpi{display:flex;gap:13px;align-items:center;border-radius:var(--radius);padding:16px 18px;border:1px solid var(--line);box-shadow:var(--shadow);animation:cardIn .42s ease both}
+.kpi-ico{width:44px;height:44px;border-radius:12px;display:grid;place-items:center;flex:none;background:#fff;border:1px solid var(--line)}
+.kpi-ico svg{width:22px;height:22px}
+.kpi-text{display:flex;flex-direction:column;min-width:0}
+.kpi-label{font-size:13.5px;color:var(--muted);font-weight:500}
+.kpi-value{font-family:var(--font-display);font-size:31px;font-weight:800;line-height:1.1;letter-spacing:-.5px}
+.kpi-sub{font-size:12.5px;color:var(--muted)}
+.kpi.tone-blue{background:linear-gradient(150deg,#eaf1fe,#f7faff)}
+.kpi.tone-blue .kpi-ico{color:var(--blue)}
+.kpi.tone-green{background:linear-gradient(150deg,#e4f6ee,#f7fdf9)}
+.kpi.tone-green .kpi-ico{color:var(--green)}
+.kpi.tone-amber{background:linear-gradient(150deg,#fdf1de,#fffaf2)}
+.kpi.tone-amber .kpi-ico{color:var(--amber)}
+.kpi.tone-teal{background:linear-gradient(150deg,#e2f2f8,#f6fbfd)}
+.kpi.tone-teal .kpi-ico{color:var(--teal)}
+.kpi.tone-red{background:linear-gradient(150deg,#fbeae7,#fff8f7)}
+.kpi.tone-red .kpi-ico{color:var(--red)}
+.kpi.tone-slate{background:linear-gradient(150deg,#eef1f7,#fafbfd)}
+.kpi.tone-slate .kpi-ico{color:var(--slate)}
+
+/* ---------- progress ---------- */
+.progress-list{display:flex;flex-direction:column;gap:15px}
+.prog-top{display:flex;justify-content:space-between;align-items:baseline;font-size:14px;margin-bottom:6px}
+.prog-top strong{font-family:var(--font-display);font-size:14px;font-weight:700}
+.prog-track{height:9px;border-radius:999px;background:#e6ecf6;overflow:hidden}
+.prog-fill{display:block;height:100%;border-radius:999px;background:var(--blue)}
+.prog-fill.tone-green{background:var(--green)}
+.prog-fill.tone-blue{background:var(--blue)}
+.prog-fill.tone-teal{background:var(--teal)}
+.prog-fill.tone-amber{background:var(--amber)}
+.prog-fill.tone-red{background:var(--red)}
+.prog-fill.tone-slate{background:var(--slate)}
+
+/* ---------- mini stats ---------- */
+.mini-grid{display:grid;grid-template-columns:1fr 1fr;gap:10px;margin-bottom:10px}
+.mini{background:var(--surface-2);border:1px solid var(--line);border-radius:11px;padding:11px 13px;min-width:0}
+.mini span{display:block;font-size:12.5px;color:var(--muted)}
+.mini strong{font-family:var(--font-display);font-size:22px;font-weight:800;line-height:1.15;display:block}
+.mini strong em{font-style:normal;font-size:13px;color:var(--green);font-weight:700}
+
+/* ---------- donut / legend ---------- */
+.donut-wrap{display:flex;justify-content:center;padding:4px 0 6px}
+.donut{width:190px;height:190px}
+.donut-val{font-family:var(--font-display);font-size:27px;font-weight:800;fill:var(--ink)}
+.donut-lab{font-family:var(--font-body);font-size:12.5px;fill:var(--muted)}
+.legend{display:flex;flex-direction:column;gap:8px;margin-top:6px}
+.legend-row{display:flex;align-items:center;gap:9px;font-size:14px}
+.legend-row .sw{width:10px;height:10px;border-radius:3px;flex:none;background:var(--slate)}
+.legend-row .sw.tone-green{background:var(--green)}
+.legend-row .sw.tone-blue{background:var(--blue)}
+.legend-row .sw.tone-amber{background:var(--amber)}
+.legend-row .sw.tone-red{background:var(--red)}
+.legend-row .sw.tone-teal{background:var(--teal)}
+.legend-row .sw.tone-slate{background:var(--slate)}
+.legend-row .n{margin-left:auto;font-family:var(--font-display);font-weight:700}
+
+/* ---------- pending ---------- */
+.pending-list{display:flex;flex-direction:column;gap:10px;margin-bottom:12px}
+.pending-row{display:flex;align-items:center;justify-content:space-between;gap:10px;width:100%;text-align:left;
+  border:1px solid var(--line);border-radius:12px;padding:12px 14px;cursor:pointer;background:var(--surface-2);
+  transition:transform .14s ease,border-color .14s ease}
+.pending-row:hover{transform:translateY(-1px);border-color:var(--line-strong)}
+.pending-row.tone-red{background:var(--red-soft)}
+.pending-row.tone-amber{background:var(--amber-soft)}
+.pending-main{display:flex;flex-direction:column;min-width:0}
+.pending-main strong{font-size:15px}
+.pending-main small{font-size:12.5px;color:var(--muted)}
+.pending-val{font-family:var(--font-display);font-weight:800;font-size:20px;white-space:nowrap}
+
+/* ---------- report list ---------- */
+.report-list{list-style:none;margin:0;padding:0;display:flex;flex-direction:column}
+.report-row{display:flex;align-items:center;justify-content:space-between;gap:10px;width:100%;text-align:left;
+  background:transparent;border:0;border-bottom:1px solid var(--line);padding:11px 2px;cursor:pointer;font-size:14.5px}
+.report-row:last-child{border-bottom:0}
+.report-row:hover{color:var(--blue)}
+.report-row span{font-family:var(--font-display);color:var(--muted)}
+
+/* ---------- buttons ---------- */
+.btn{display:inline-flex;align-items:center;justify-content:center;gap:7px;border-radius:10px;padding:9px 15px;
+  border:1px solid var(--line);background:var(--surface);cursor:pointer;font-size:14px;font-weight:600;
+  transition:transform .12s ease,background .14s ease,border-color .14s ease}
+.btn:hover{transform:translateY(-1px);border-color:var(--line-strong)}
+.btn-primary{background:linear-gradient(120deg,#2b6adf,#1b58c9);border-color:#1b58c9;color:#fff;box-shadow:0 12px 22px -16px rgba(27,88,201,.95)}
+.btn-primary:hover{background:linear-gradient(120deg,#2f6fe0,#1d5fd6)}
+.btn-ghost{width:100%;background:var(--surface-2);color:var(--blue);border-color:rgba(27,88,201,.2)}
+.btn-ghost:hover{background:var(--blue-soft)}
+.btn-sm{padding:6px 11px;font-size:13px;border-radius:9px}
+.btn:disabled{opacity:.55;cursor:not-allowed;transform:none}
+
+/* ---------- tables ---------- */
+.table-wrap{overflow-x:auto;border:1px solid var(--line);border-radius:12px;background:var(--surface)}
+table{width:100%;border-collapse:collapse;font-size:14px;min-width:520px}
+thead th{text-align:left;font-size:11.5px;letter-spacing:.08em;text-transform:uppercase;color:var(--muted);
+  font-weight:700;padding:10px 14px;background:var(--surface-2);border-bottom:1px solid var(--line);white-space:nowrap}
+tbody td{padding:11px 14px;border-bottom:1px solid var(--line);vertical-align:middle}
+tbody tr:last-child td{border-bottom:0}
+tbody tr:hover{background:#f8fbff}
+td.num,th.num{text-align:right;font-family:var(--font-display);font-weight:700}
+.mono{font-family:var(--font-mono);font-size:12.5px}
+
+.badge{display:inline-flex;align-items:center;gap:6px;border-radius:999px;padding:3px 10px;font-size:12.5px;font-weight:600;white-space:nowrap}
+.badge::before{content:"";width:6px;height:6px;border-radius:50%;background:currentColor}
+.badge.ok{background:var(--green-soft);color:#0b6b4a}
+.badge.warn{background:var(--amber-soft);color:#8a5208}
+.badge.bad{background:var(--red-soft);color:#9c2f23}
+.badge.info{background:var(--blue-soft);color:#17479f}
+.badge.mute{background:var(--slate-soft);color:#4b5a70}
+
+/* ---------- charts ---------- */
+.bars{display:flex;align-items:flex-end;gap:18px;height:190px;padding:6px 4px 0}
+.bar-col{flex:1;display:flex;flex-direction:column;align-items:center;gap:6px;min-width:0;height:100%}
+.bar-val{font-family:var(--font-display);font-weight:700;font-size:13.5px}
+.bar-track{flex:1;width:100%;max-width:64px;display:flex;align-items:flex-end;background:var(--surface-2);border-radius:8px;border:1px solid var(--line)}
+.bar-fill{display:block;width:100%;border-radius:7px;background:var(--blue);transition:height .5s ease}
+.bar-fill.tone-green{background:var(--green)}
+.bar-fill.tone-blue{background:var(--blue)}
+.bar-fill.tone-amber{background:var(--amber)}
+.bar-fill.tone-teal{background:var(--teal)}
+.bar-fill.tone-slate{background:var(--slate)}
+.bar-lab{font-size:12.5px;color:var(--muted);text-align:center;line-height:1.25}
+.linechart{width:100%;height:auto;display:block}
+.linechart .axis{font-family:var(--font-mono);font-size:10px;fill:var(--muted)}
+.chart-legend{display:flex;gap:16px;flex-wrap:wrap;margin-top:8px;font-size:13px;color:var(--muted)}
+.chart-legend i{display:inline-block;width:10px;height:10px;border-radius:3px;margin-right:6px}
+
+.qa-grid{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:10px}
+.qa-btn{display:flex;align-items:center;gap:10px;text-align:left;border:1px solid var(--line);border-radius:12px;background:var(--surface-2);padding:12px;cursor:pointer;font-size:14px;font-weight:600;transition:transform .12s ease,border-color .14s ease}
+.qa-btn:hover{transform:translateY(-1px);border-color:var(--line-strong)}
+.qa-ico{width:34px;height:34px;border-radius:10px;display:grid;place-items:center;flex:none;background:var(--blue-soft);color:var(--blue)}
+.qa-ico svg{width:18px;height:18px}
+.sys-row{display:flex;align-items:center;justify-content:space-between;gap:10px;padding:10px 0;border-bottom:1px dashed var(--line);font-size:14px}
+.sys-row:last-child{border-bottom:0}
+tr.clickable{cursor:pointer}
+.pager{display:flex;align-items:center;justify-content:flex-end;gap:8px;margin-top:12px;flex-wrap:wrap}
+.table-wrap .btn{white-space:nowrap}
+.pager-info{font-size:13px;color:var(--muted);margin-right:auto}
+td.mono{white-space:nowrap}
+.zo-controls{display:flex;gap:10px;flex-wrap:wrap;align-items:center}
+.zo-controls select,.zo-controls input[type=search],.zo-controls input[type=date]{border:1px solid var(--line-strong);border-radius:10px;padding:9px 12px;background:var(--surface);outline:none;font-size:14px}
+.zo-controls input[type=search]{flex:1;min-width:200px}
+.zo-controls select:focus,.zo-controls input:focus{border-color:var(--blue);box-shadow:0 0 0 3px rgba(27,88,201,.14)}
+.btn-auto{background:var(--green);border-color:var(--green);color:#fff}
+.btn-auto:hover{background:#0c7a54;border-color:#0c7a54}
+
+/* ---------- forms ---------- */
+.form-grid{display:grid;gap:14px;grid-template-columns:repeat(2,minmax(0,1fr))}
+.field{display:flex;flex-direction:column;gap:6px;min-width:0}
+.field label{font-size:13px;font-weight:600;color:var(--muted)}
+.field input[type=text],.field input[type=url],.field input[type=password],.field input[type=number],.field input[type=date],.field select,.field textarea{
+  width:100%;border:1px solid var(--line-strong);border-radius:10px;padding:9px 12px;background:var(--surface);
+  outline:none;transition:border-color .14s ease,box-shadow .14s ease}
+.field input:focus,.field select:focus,.field textarea:focus{border-color:var(--blue);box-shadow:0 0 0 3px rgba(27,88,201,.14)}
+.field small{color:var(--muted);font-size:12.5px}
+.field-full{grid-column:1/-1}
+.switch{display:flex;align-items:center;justify-content:space-between;gap:12px;padding:10px 12px;border:1px solid var(--line);
+  border-radius:11px;background:var(--surface-2)}
+.switch span{font-size:14px}
+.switch input{width:18px;height:18px;accent-color:var(--blue);cursor:pointer}
+.radio-row{display:flex;gap:16px;align-items:center;flex-wrap:wrap}
+.radio-row label{display:inline-flex;align-items:center;gap:7px;font-size:14px;color:var(--ink);font-weight:500}
+.radio-row input{accent-color:var(--blue);width:16px;height:16px}
+
+.dropzone{border:2px dashed rgba(27,88,201,.35);border-radius:14px;background:linear-gradient(160deg,#f3f8ff,#fbfdff);
+  padding:28px 18px;text-align:center;cursor:pointer;transition:border-color .15s ease,background .15s ease}
+.dropzone:hover,.dropzone.is-over{border-color:var(--blue);background:var(--blue-soft)}
+.dropzone strong{display:block;font-size:16px}
+.dropzone span{color:var(--muted);font-size:13.5px}
+.dropzone svg{width:26px;height:26px;color:var(--blue);margin-bottom:6px}
+
+.search-row{display:flex;gap:10px;align-items:center;flex-wrap:wrap;margin-bottom:12px}
+.search-row input[type=search]{flex:1;min-width:200px;border:1px solid var(--line-strong);border-radius:10px;padding:9px 12px;outline:none}
+.search-row input[type=search]:focus{border-color:var(--blue);box-shadow:0 0 0 3px rgba(27,88,201,.14)}
+
+/* ---------- modal ---------- */
+.ry-modal-backdrop{position:fixed;inset:0;background:rgba(13,31,58,.52);display:none;align-items:center;justify-content:center;padding:18px;z-index:80}
+.ry-modal-backdrop.is-open{display:flex}
+.ry-modal{background:var(--surface);border-radius:16px;max-width:560px;width:100%;max-height:88vh;overflow:auto;padding:20px 22px;box-shadow:0 24px 48px -18px rgba(13,31,58,.6);border:1px solid var(--line)}
+.ry-modal-head{display:flex;align-items:center;justify-content:space-between;gap:12px;margin-bottom:14px}
+.ry-modal-head h3{margin:0;font-size:18px}
+
+/* ---------- misc ---------- */
+.endpoint{display:flex;gap:10px;align-items:center;padding:10px 0;border-bottom:1px dashed var(--line);font-size:13.5px;flex-wrap:wrap}
+.endpoint:last-child{border-bottom:0}
+.method{font-family:var(--font-mono);font-size:11px;letter-spacing:.05em;padding:2px 7px;border-radius:6px;background:var(--blue-soft);color:#17479f;font-weight:500}
+.method.post{background:var(--green-soft);color:#0b6b4a}
+.endpoint code{font-family:var(--font-mono);font-size:12.5px}
+.endpoint small{margin-left:auto;color:var(--muted)}
+
+.toast-wrap{position:fixed;right:18px;bottom:18px;display:flex;flex-direction:column;gap:8px;z-index:90;max-width:340px}
+.toast{background:var(--navy);color:#eef4ff;border-radius:11px;padding:11px 14px;font-size:14px;box-shadow:0 18px 32px -18px rgba(0,0,0,.7);
+  animation:toastIn .22s ease both}
+@keyframes toastIn{from{opacity:0;transform:translateY(8px)}to{opacity:1;transform:none}}
+
+.empty{padding:22px 12px;text-align:center;color:var(--muted);font-size:14px}
+.kv{display:flex;flex-direction:column;gap:9px}
+.kv-row{display:flex;justify-content:space-between;gap:10px;border-bottom:1px dashed var(--line);padding-bottom:8px;font-size:14px}
+.kv-row:last-child{border-bottom:0;padding-bottom:0}
+.kv-row strong{font-family:var(--font-display);font-weight:700}
+.codeblock{background:#0f1f38;color:#d8e6fb;border-radius:11px;padding:12px 14px;font-family:var(--font-mono);font-size:12px;
+  line-height:1.55;white-space:pre-wrap;overflow-wrap:anywhere;max-height:260px;overflow:auto}
+
+@media (max-width:1180px){
+  .grid-3,.grid-2-1{grid-template-columns:repeat(2,minmax(0,1fr))}
+  .kpi-grid{grid-template-columns:repeat(2,minmax(0,1fr))}
+}
+@media (max-width:900px){
+  .app{grid-template-columns:1fr}
+  .sidebar{position:static;height:auto;flex-direction:row;align-items:center;gap:12px;overflow-x:auto;padding:12px}
+  .nav{flex-direction:row;flex-wrap:nowrap;overflow-x:auto}
+  .nav-item{white-space:nowrap}
+  .nav-label,.side-foot{display:none}
+  .brand{padding:0}
+  .main{padding:16px}
+}
+@media (max-width:720px){
+  .grid-3,.grid-2,.grid-2-1,.form-grid{grid-template-columns:1fr}
+  .kpi-grid{grid-template-columns:1fr}
+  .topbar h1{font-size:22px}
+}
+@media print{
+  .sidebar,.top-actions,.banner,.pager,.ry-modal-backdrop,.toast-wrap{display:none!important}
+  .app{grid-template-columns:1fr}
+  .main{padding:0}
+  .card{box-shadow:none;break-inside:avoid}
+}
+@media (prefers-reduced-motion:reduce){
+  *{animation:none!important;transition:none!important}
+}
+</style>
 </head>
-
-<body>
-  <div id="sidebarBackdrop" class="sidebar-backdrop hidden" aria-hidden="true"></div>
-
-  <div class="saas-layout" id="saasLayout">
-    <aside class="sidebar" id="appSidebar" aria-label="Callback Navigation">
-      <div class="sidebar-header">
-        <div class="brand-lockup">
-          <div class="brand-mark" aria-hidden="true">CB</div>
-          <div class="brand-text">
-            <span class="brand-name">Callback Desk</span>
-            <span class="brand-sub">Department Workspace</span>
-          </div>
-        </div>
-        <button id="sidebarCollapseBtn" class="icon-btn sidebar-collapse-btn" type="button" title="Collapse sidebar"
-          aria-label="Collapse sidebar">
-          <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"
-            stroke-linecap="round" stroke-linejoin="round">
-            <rect width="18" height="18" x="3" y="3" rx="2" />
-            <path d="M9 3v18" />
-            <path d="m15 15-3-3 3-3" />
-          </svg>
-        </button>
-      </div>
-
-      <nav class="sidebar-nav tabs" role="tablist" aria-label="Callback Modules">
-        <div class="nav-group-label">Callback Lifecycle</div>
-
-        <button class="tab nav-item active" data-tab="dashboard" type="button" role="tab" aria-selected="true">
-          <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
-            <path d="M21 16V8a2 2 0 0 0-1-1.73l-7-4a2 2 0 0 0-2 0l-7 4A2 2 0 0 0 3 8v8a2 2 0 0 0 1 1.73l7 4a2 2 0 0 0 2 0l7-4A2 2 0 0 0 21 16z" />
-          </svg>
-          <span class="nav-label">Callback Tracker</span>
-          <span class="nav-pill" id="navCallbackCount">0</span>
-        </button>
-
-        <button class="tab nav-item" data-tab="calling" type="button" role="tab" aria-selected="false">
-          <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
-            <path d="M22 16.92v3a2 2 0 0 1-2.18 2 19.79 19.79 0 0 1-8.63-3.07 19.5 19.5 0 0 1-6-6 19.79 19.79 0 0 1-3.07-8.67A2 2 0 0 1 4.11 2h3a2 2 0 0 1 2 1.72 12.84 12.84 0 0 0 .7 2.81 2 2 0 0 1-.45 2.11L8.09 9.91a16 16 0 0 0 6 6l1.27-1.27a2 2 0 0 1 2.11-.45 12.84 12.84 0 0 0 2.81.7A2 2 0 0 1 22 16.92z" />
-          </svg>
-          <span class="nav-label">Call Reports (Day 0 / 7+)</span>
-          <span class="nav-pill nav-pill-amber" id="navCallingCount">0</span>
-        </button>
-
-        <button class="tab nav-item" data-tab="faq" type="button" role="tab" aria-selected="false">
-          <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
-            <circle cx="12" cy="12" r="10" />
-            <path d="M9.09 9a3 3 0 0 1 5.83 1c0 2-3 3-3 3" />
-            <path d="M12 17h.01" />
-          </svg>
-          <span class="nav-label">FAQ Chatbot</span>
-        </button>
-
-        <div class="nav-group-label">Dispatch &amp; Reports</div>
-
-        <button class="tab nav-item" data-tab="upload" type="button" role="tab" aria-selected="false">
-          <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
-            <path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4" />
-            <polyline points="17 8 12 3 7 8" />
-            <line x1="12" x2="12" y1="3" y2="15" />
-          </svg>
-          <span class="nav-label">Upload Dispatch</span>
-        </button>
-
-        <button class="tab nav-item" data-tab="reports" type="button" role="tab" aria-selected="false">
-          <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
-            <path d="M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8z" />
-            <polyline points="14 2 14 8 20 8" />
-          </svg>
-          <span class="nav-label">Reports &amp; Export</span>
-        </button>
-
-        <button class="tab nav-item" data-tab="customize" type="button" role="tab" aria-selected="false" id="cbNavRulesBtn">
-          <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
-            <circle cx="12" cy="12" r="3" />
-            <path d="M19.4 15a1.65 1.65 0 0 0 .33 1.82l.06.06a2 2 0 0 1-2.83 2.83l-.06-.06a1.65 1.65 0 0 0-1.82-.33 1.65 1.65 0 0 0-1 1.51V21a2 2 0 0 1-4 0v-.09A1.65 1.65 0 0 0 9 19.4a1.65 1.65 0 0 0-1.82.33l-.06.06a2 2 0 0 1-2.83-2.83l.06-.06a1.65 1.65 0 0 0 .33-1.82 1.65 1.65 0 0 0-1.51-1H3a2 2 0 0 1 0-4h.09A1.65 1.65 0 0 0 4.6 9a1.65 1.65 0 0 0-.33-1.82l-.06-.06a2 2 0 0 1 2.83-2.83l.06.06a1.65 1.65 0 0 0 1.82.33H9a1.65 1.65 0 0 0 1-1.51V3a2 2 0 0 1 4 0v.09a1.65 1.65 0 0 0 1 1.51 1.65 1.65 0 0 0 1.82-.33l.06-.06a2 2 0 0 1 2.83 2.83l-.06.06a1.65 1.65 0 0 0-.33 1.82V9a1.65 1.65 0 0 0 1.51 1H21a2 2 0 0 1 0 4h-.09a1.65 1.65 0 0 0-1.51 1z" />
-          </svg>
-          <span class="nav-label">State Timing Rules</span>
-        </button>
-      </nav>
-
-      <div class="sidebar-footer">
-        <div class="sidebar-links hidden" id="superAdminLinksWrap">
-          <a href="/portal" class="sidebar-util-link" title="Full Multi-Department Suite">
-            <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
-              <path d="M5 12h14" />
-              <path d="m12 5 7 7-7 7" />
-            </svg>
-            <span class="nav-label">All Departments</span>
-          </a>
-        </div>
-
-        <div class="sidebar-actions-bottom">
-          <button id="themeToggleBtn" class="btn btn-ghost btn-sm sidebar-theme-btn" type="button">
-            <svg id="themeIconSun" class="hidden" width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
-              <circle cx="12" cy="12" r="4" />
-            </svg>
-            <svg id="themeIconMoon" width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
-              <path d="M12 3a6 6 0 0 0 9 9 9 9 0 1 1-9-9Z" />
-            </svg>
-            <span id="themeToggleLabel" class="nav-label">Dark Mode</span>
-          </button>
-
-          <form id="portalLogoutForm" method="POST" action="/logout" style="margin:0; width:100%;">
-            <button class="btn btn-ghost btn-sm sidebar-lock-btn" type="submit" title="Sign Out">
-              <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
-                <rect width="18" height="11" x="3" y="11" rx="2" ry="2" />
-                <path d="M7 11V7a5 5 0 0 1 10 0v4" />
-              </svg>
-              <span class="nav-label">Sign Out</span>
-            </button>
-          </form>
-        </div>
-      </div>
-    </aside>
-
-    <div class="workspace-main">
-      <header class="topbar">
-        <div class="topbar-left">
-          <button id="mobileMenuBtn" class="icon-btn mobile-only" type="button" aria-label="Open menu">
-            <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
-              <line x1="4" x2="20" y1="12" y2="12" />
-              <line x1="4" x2="20" y1="6" y2="6" />
-              <line x1="4" x2="20" y1="18" y2="18" />
-            </svg>
-          </button>
-          <div>
-            <div class="page-breadcrumb">
-              <span id="activeDeptCrumb">Callback Service Department</span>
-              <span class="crumb-sep">/</span>
-              <span id="activeTenantCrumb">default-client</span>
-            </div>
-            <h1 id="activePageTitle">Callback Service Operations</h1>
-          </div>
-        </div>
-
-        <div class="status-bar">
-          <span id="userIdentityBar" class="role-chip">
-            <span id="userDisplayName">Callback User</span>
-            <span class="muted" id="userRoleBadge">CALLBACK</span>
-            <span class="muted" id="userStateScopeBadge"></span>
-          </span>
-          <button id="waStatusBtn" class="pill pill-warn" type="button">
-            <span class="dot"></span>
-            <span id="waStatusText">WhatsApp: Checking...</span>
-          </button>
-          <div id="n8nStatusPill" class="pill pill-muted">
-            <span class="dot"></span>
-            <span id="n8nStatusText">n8n: Ready</span>
-          </div>
-          <button id="refreshAllBtn" class="btn btn-ghost btn-sm" type="button">Refresh</button>
-          <button id="runDueBatchBtn" class="btn btn-green btn-sm" type="button">Run Due Follow-Ups</button>
-        </div>
-      </header>
-
-      <div id="toastBanner" class="toast hidden"></div>
-
-      <main class="page-content">
-        <!-- TAB 1: CALLBACK SERVICE TRACKER -->
-        <section id="tab-dashboard" class="tab-panel active">
-          <div class="dept-overview-banner">
-            <div class="dept-overview-main">
-              <div class="dept-badge-row">
-                <span class="dept-tag">Callback Service Department</span>
-                <span class="dept-schedule-chip">
-                  <span class="dot-live"></span>
-                  Day 0 Dispatch Call &rarr; Day +3 WA &rarr; Day +5 WA &rarr; Day 7/9 Escalation Call
-                </span>
-              </div>
-              <p class="dept-subtitle">
-                Click any vendor row to view line items, audio recordings, edit phone numbers, or override delivery status.
-              </p>
-              <div id="cbStateRulesStrip" class="state-timing-strip">
-                <span class="muted">Loading state timing rules...</span>
-              </div>
-            </div>
-
-            <div class="pipeline-funnel" aria-label="Callback Stage Pipeline">
-              <div class="funnel-step">
-                <span class="funnel-label">1. Uploaded / Day-0</span>
-                <strong class="funnel-val tabular" id="funnelUploadedCount">0</strong>
-              </div>
-              <div class="funnel-arrow">&rarr;</div>
-              <div class="funnel-step">
-                <span class="funnel-label">2. 1st Follow-Up</span>
-                <strong class="funnel-val tabular" id="funnelDay3Count">0</strong>
-              </div>
-              <div class="funnel-arrow">&rarr;</div>
-              <div class="funnel-step">
-                <span class="funnel-label">3. 2nd Follow-Up</span>
-                <strong class="funnel-val tabular" id="funnelDay5Count">0</strong>
-              </div>
-              <div class="funnel-arrow">&rarr;</div>
-              <div class="funnel-step funnel-step-alert">
-                <span class="funnel-label">4. Escalation Queue</span>
-                <strong class="funnel-val tabular" id="funnelEscalateCount">0</strong>
-              </div>
-            </div>
-          </div>
-
-          <div class="kpi-grid">
-            <div class="kpi-card kpi-blue">
-              <div class="kpi-top"><span class="kpi-label">Messaged Today</span><span class="kpi-dot dot-blue"></span></div>
-              <strong class="kpi-value tabular" id="kpiMessagedToday">-</strong>
-              <span class="kpi-sub">Outbound callbacks triggered today</span>
-            </div>
-            <div class="kpi-card kpi-green">
-              <div class="kpi-top"><span class="kpi-label">Confirmed Today</span><span class="kpi-dot dot-green"></span></div>
-              <strong class="kpi-value tabular" id="kpiReceivedToday">-</strong>
-              <span class="kpi-sub tabular" id="kpiReceivedAmount">₹0.00 confirmed</span>
-            </div>
-            <div class="kpi-card kpi-green">
-              <div class="kpi-top"><span class="kpi-label">Confirmed (YES)</span><span class="kpi-dot dot-green"></span></div>
-              <strong class="kpi-value tabular" id="kpiYesTotal">-</strong>
-              <span class="kpi-sub tabular" id="kpiYesOrders">0 orders</span>
-            </div>
-            <div class="kpi-card kpi-red">
-              <div class="kpi-top"><span class="kpi-label">Not Arrived (NO)</span><span class="kpi-dot dot-red"></span></div>
-              <strong class="kpi-value tabular" id="kpiNoTotal">-</strong>
-              <span class="kpi-sub tabular" id="kpiNoOrders">0 orders</span>
-            </div>
-            <div class="kpi-card kpi-amber">
-              <div class="kpi-top"><span class="kpi-label">No Reply Escalated</span><span class="kpi-dot dot-amber"></span></div>
-              <strong class="kpi-value tabular" id="kpiNoReplyTotal">-</strong>
-              <span class="kpi-sub tabular" id="kpiNoReplyOrders">0 orders</span>
-            </div>
-            <div class="kpi-card kpi-slate">
-              <div class="kpi-top"><span class="kpi-label">Pending / In Window</span><span class="kpi-dot dot-slate"></span></div>
-              <strong class="kpi-value tabular" id="kpiPendingTotal">-</strong>
-              <span class="kpi-sub tabular" id="kpiPendingOrders">0 orders</span>
-            </div>
-          </div>
-
-          <div class="card">
-            <div class="card-head">
-              <div>
-                <h2>Live Vendor Dispatch Tracker &amp; Callback Grouping</h2>
-                <p class="muted" id="trackerMeta">Loading...</p>
-              </div>
-              <div class="actions-row">
-                <button id="dashDigestToggleBtn" class="btn btn-ghost btn-sm" type="button">Show 7 PM Summary</button>
-                <button id="exportXlsxTopBtn" class="btn btn-primary btn-sm" type="button">Export Filtered Excel (.xlsx)</button>
-                <button id="exportCsvTopBtn" class="btn btn-ghost btn-sm" type="button">CSV</button>
-              </div>
-            </div>
-
-            <div id="dashDigestPanel" class="wa-bubble-wrap hidden" style="margin-bottom:16px;">
-              <div id="dashDigestText" class="wa-bubble">Loading...</div>
-            </div>
-
-            <div class="toolbar">
-              <div class="search-box-wrap">
-                <input id="vendorSearch" class="search-input" type="search" placeholder="Search vendor, RMF, phone, state, city, dispatch doc..." />
-              </div>
-              <div class="actions-row">
-                <div class="filter-pills" role="group">
-                  <button class="filter-pill active" data-status="ALL" type="button">All</button>
-                  <button class="filter-pill" data-status="PENDING" type="button">Pending</button>
-                  <button class="filter-pill" data-status="YES" type="button">YES</button>
-                  <button class="filter-pill" data-status="NO" type="button">NO</button>
-                  <button class="filter-pill" data-status="PARTIAL_ISSUE" type="button">Partial Issue</button>
-                  <button class="filter-pill" data-status="NO_REPLY" type="button">No Reply</button>
-                </div>
-              </div>
-            </div>
-
-            <div class="multi-filter-bar">
-              <select id="dashDaysBack" class="compact-select">
-                <option value="7">Last 7 days</option>
-                <option value="15">Last 15 days</option>
-                <option value="30">Last 30 days</option>
-                <option value="60" selected>Last 60 days</option>
-                <option value="90">Last 90 days</option>
-                <option value="365">Last 365 days</option>
-              </select>
-              <select id="filterState" class="compact-select"><option value="ALL">All States</option></select>
-              <select id="filterCity" class="compact-select"><option value="ALL">All Locations</option></select>
-              <select id="filterCourier" class="compact-select"><option value="ALL">All Couriers</option></select>
-              <select id="filterStage" class="compact-select">
-                <option value="ALL">All Stages</option>
-                <option value="UPLOADED">Uploaded</option>
-                <option value="DAY_3_SENT">1st Follow-Up Sent</option>
-                <option value="DAY_5_SENT">2nd Follow-Up Sent</option>
-              </select>
-              <select id="filterWaStatus" class="compact-select">
-                <option value="ALL">All WA Receipts</option>
-                <option value="SENT">Sent</option>
-                <option value="DELIVERED">Delivered</option>
-                <option value="READ">Read</option>
-                <option value="FAILED">Failed</option>
-                <option value="PENDING">Not Sent</option>
-              </select>
-              <select id="filterDispatchCall" class="compact-select">
-                <option value="ALL">All Day-0 Calls</option>
-                <option value="PENDING">Day-0 Pending</option>
-                <option value="INITIATED">Day-0 Initiated</option>
-                <option value="COMPLETED">Day-0 Completed</option>
-                <option value="NO_ANSWER">Day-0 No Answer</option>
-                <option value="FAILED">Day-0 Failed</option>
-              </select>
-              <select id="filterEscalationCall" class="compact-select">
-                <option value="ALL">All Escalation Calls</option>
-                <option value="NONE">Not Escalated</option>
-                <option value="INITIATED">Esc. Initiated</option>
-                <option value="COMPLETED">Esc. Completed</option>
-                <option value="NO_ANSWER">Esc. No Answer</option>
-                <option value="FAILED">Esc. Failed</option>
-              </select>
-              <input id="filterDateFrom" class="compact-date" type="date" />
-              <input id="filterDateTo" class="compact-date" type="date" />
-              <select id="dashPageSize" class="compact-select">
-                <option value="25">25 / page</option>
-                <option value="50" selected>50 / page</option>
-                <option value="100">100 / page</option>
-              </select>
-              <button id="clearFiltersBtn" class="btn btn-ghost btn-sm" type="button">Reset</button>
-            </div>
-
-            <div class="table-wrap">
-              <table class="data-table">
-                <thead>
-                  <tr>
-                    <th>Billing Date</th>
-                    <th>Franchisee / RMF</th>
-                    <th>State / Location</th>
-                    <th>WhatsApp</th>
-                    <th>Dispatch &amp; Invoices</th>
-                    <th>Orders / Value</th>
-                    <th>Stage &amp; WA Delivery</th>
-                    <th>Follow-Up &amp; Quoted Reply</th>
-                    <th>Live Status</th>
-                    <th>Action</th>
-                  </tr>
-                </thead>
-                <tbody id="vendorTableBody">
-                  <tr><td colspan="10" class="empty-cell">Loading live dispatch status...</td></tr>
-                </tbody>
-              </table>
-            </div>
-
-            <div class="pagination-bar" id="paginationBar">
-              <span class="muted" id="paginationInfo">Showing 0 batches</span>
-              <div class="actions-row">
-                <button id="prevPageBtn" class="btn btn-ghost btn-sm" type="button" disabled>&larr; Previous</button>
-                <span class="muted tabular" id="pageIndicator">Page 1 of 1</span>
-                <button id="nextPageBtn" class="btn btn-ghost btn-sm" type="button" disabled>Next &rarr;</button>
-              </div>
-            </div>
-          </div>
-        </section>
-
-        <!-- TAB 2: CALLBACK CALLING REPORTS & RECORDINGS -->
-        <section id="tab-calling" class="tab-panel">
-          <div class="kpi-grid">
-            <div class="kpi-card kpi-amber"><div class="kpi-top"><span class="kpi-label">Eligible Queue</span></div><strong class="kpi-value tabular" id="callKpiQueued">-</strong><span class="kpi-sub">NO_REPLY / NO / Partial</span></div>
-            <div class="kpi-card kpi-blue"><div class="kpi-top"><span class="kpi-label">Total Calls</span></div><strong class="kpi-value tabular" id="callKpiPending">-</strong><span class="kpi-sub">Day 0 + Escalation calls</span></div>
-            <div class="kpi-card kpi-green"><div class="kpi-top"><span class="kpi-label">Completed</span></div><strong class="kpi-value tabular" id="callKpiCompleted">-</strong><span class="kpi-sub">Calls finished</span></div>
-            <div class="kpi-card kpi-red"><div class="kpi-top"><span class="kpi-label">Escalated</span></div><strong class="kpi-value tabular" id="callKpiEscalated">-</strong><span class="kpi-sub">Care tickets created</span></div>
-            <div class="kpi-card kpi-slate"><div class="kpi-top"><span class="kpi-label">Recordings</span></div><strong class="kpi-value tabular" id="callKpiLanguages">0</strong><span class="kpi-sub">Audio captured</span></div>
-            <div class="kpi-card kpi-slate"><div class="kpi-top"><span class="kpi-label">Avg Duration</span></div><strong class="kpi-value tabular" id="callKpiAvgDur">0:00</strong><span class="kpi-sub">Seconds</span></div>
-          </div>
-
-          <div class="split-pane">
-            <div class="card pane-master">
-              <div class="card-head">
-                <div>
-                  <h2>Dispatch &amp; Callback Call Logs</h2>
-                  <p class="muted">Day 0 Dispatch Intro calls &amp; Day 7/9 No-Reply Escalation calls</p>
-                </div>
-                <div class="actions-row">
-                  <button id="callRefreshBtn" class="btn btn-ghost btn-sm" type="button">Refresh</button>
-                  <button id="callRunDispatchBatchBtn" class="btn btn-primary btn-sm" type="button">Run Day-0 Dispatch Calls</button>
-                  <button id="callRunQueueBtn" class="btn btn-green btn-sm" type="button">Run Escalation Calls</button>
-                  <button id="callExportXlsxBtn" class="btn btn-ghost btn-sm" type="button">Export (.xlsx)</button>
-                </div>
-              </div>
-
-              <div class="multi-filter-bar">
-                <select id="callFilterStatus" class="compact-select">
-                  <option value="ALL_LOGS">All Call History Logs</option>
-                  <option value="DISPATCH_ALERT">Day 0 Dispatch Intro Calls Only</option>
-                  <option value="ELIGIBLE">Pending Escalation Queue</option>
-                  <option value="COMPLETED">Completed Calls Only</option>
-                  <option value="NO_ANSWER">No Answer Only</option>
-                </select>
-                <select id="callFilterState" class="compact-select"><option value="ALL">All States</option></select>
-                <select id="callFilterLang" class="compact-select">
-                  <option value="ALL">All Languages</option>
-                  <option value="mr">Marathi</option>
-                  <option value="hi">Hindi</option>
-                  <option value="gu">Gujarati</option>
-                  <option value="en">English</option>
-                </select>
-                <input id="callSearchInput" class="compact-date" type="search" placeholder="Search vendor, RMF, WR-..." />
-              </div>
-
-              <div class="table-wrap">
-                <table class="data-table">
-                  <thead>
-                    <tr>
-                      <th>Vendor / Run ID</th>
-                      <th>State &amp; Lang</th>
-                      <th>Reason / Dept</th>
-                      <th>Status &amp; Outcome</th>
-                    </tr>
-                  </thead>
-                  <tbody id="callTableBody">
-                    <tr><td colspan="4" class="empty-cell">Loading Calling Agent records...</td></tr>
-                  </tbody>
-                </table>
-              </div>
-            </div>
-
-            <div class="card pane-detail">
-              <div class="card-head">
-                <div>
-                  <h2 id="callDetailTitle">Select a Call Record</h2>
-                  <p class="muted" id="callDetailMeta">Listen to recording, sync Dograh transcript, or inspect escalated concern.</p>
-                </div>
-                <span id="callProviderBadge" class="badge badge-pending">Dograh Ready</span>
-              </div>
-              <div id="callDetailEmpty" class="empty-state-box">
-                <div class="empty-title">No Call Selected</div>
-                <p class="muted">Click any call log on the left to inspect its transcript &amp; audio recording.</p>
-              </div>
-              <div id="callDetailPanel" class="hidden">
-                <div class="call-audio-card">
-                  <div class="call-audio-meta">
-                    <strong>Recording Stream</strong>
-                    <span class="muted tabular" id="callDurationChip">00:00</span>
-                  </div>
-                  <div id="callAudioStatus" class="muted" style="font-size:12px;">No recording synced yet.</div>
-                  <audio id="callAudioPlayer" controls class="hidden" style="width:100%;margin-top:8px;"></audio>
-                  <div class="actions-row" style="margin-top:8px;">
-                    <button type="button" class="btn btn-primary btn-sm" id="callSyncRunBtn">Sync Status &amp; Recording</button>
-                  </div>
-                </div>
-                <label>AI Call Summary</label>
-                <blockquote id="callSummaryBox" class="quote-box" style="margin-bottom:12px;">-</blockquote>
-                <label>Voice Transcript</label>
-                <div id="callTranscriptBox" class="ticket-timeline" style="margin-bottom:14px;"></div>
-              </div>
-            </div>
-          </div>
-        </section>
-
-        <!-- TAB 3: FAQ CHATBOT -->
-        <section id="tab-faq" class="tab-panel">
-          <div class="two-col">
-            <div class="card">
-              <h2>WhatsApp FAQ Knowledge Base</h2>
-              <p class="muted" style="margin-bottom:12px;">Manage self-serve WhatsApp answers for vendors before tickets escalate.</p>
-              <input id="faqEditId" type="hidden" />
-              <div class="form-grid-2">
-                <div>
-                  <label for="faqCategory">Category</label>
-                  <select id="faqCategory">
-                    <option value="GENERAL">GENERAL</option>
-                    <option value="TRACKING">TRACKING / COURIER</option>
-                    <option value="RETURNS">RETURNS / DAMAGE</option>
-                    <option value="BILLING">INVOICE / GST</option>
-                  </select>
-                </div>
-                <div>
-                  <label for="faqLang">Language</label>
-                  <select id="faqLang">
-                    <option value="en">English (en)</option>
-                    <option value="hi">Hindi (hi)</option>
-                    <option value="mr">Marathi (mr)</option>
-                    <option value="gu">Gujarati (gu)</option>
-                  </select>
-                </div>
-              </div>
-              <label for="faqQuestion">Question / Topic</label>
-              <input id="faqQuestion" type="text" placeholder="e.g. How to contact courier?" />
-              <label for="faqKeywords">Keywords (comma-separated)</label>
-              <input id="faqKeywords" type="text" placeholder="courier, lr, contact, docket" />
-              <label for="faqAnswer">Bot Reply</label>
-              <textarea id="faqAnswer" rows="4"></textarea>
-              <div class="actions-row">
-                <button id="faqSaveBtn" class="btn btn-green btn-sm" type="button">Save FAQ Entry</button>
-                <button id="faqResetFormBtn" class="btn btn-ghost btn-sm" type="button">Clear</button>
-              </div>
-            </div>
-
-            <div class="card">
-              <h2>Test WhatsApp Chatbot</h2>
-              <label for="faqTestPhone">Vendor Phone (optional for live dispatch lookup)</label>
-              <input id="faqTestPhone" type="text" placeholder="9198XXXXXXXX" />
-              <label for="faqTestInput">Vendor Message</label>
-              <textarea id="faqTestInput" rows="3" placeholder="Where is my dispatch LR number?"></textarea>
-              <button id="faqTestBtn" class="btn btn-primary btn-sm" type="button">Test Chatbot</button>
-              <pre id="faqTestOut" class="code-out hidden" style="margin-top:12px;"></pre>
-            </div>
-          </div>
-
-          <div class="card" style="margin-top:18px;">
-            <div class="card-head">
-              <h2>Active FAQs</h2>
-              <button id="faqRefreshBtn" class="btn btn-ghost btn-sm" type="button">Refresh</button>
-            </div>
-            <div class="table-wrap">
-              <table class="data-table">
-                <thead><tr><th>Category / Lang</th><th>Question &amp; Keywords</th><th>Answer</th><th>Hits</th><th>Action</th></tr></thead>
-                <tbody id="faqTableBody"><tr><td colspan="5" class="empty-cell">Loading FAQs...</td></tr></tbody>
-              </table>
-            </div>
-          </div>
-        </section>
-
-        <!-- TAB 4: UPLOAD DISPATCH -->
-        <section id="tab-upload" class="tab-panel">
-          <div class="two-col">
-            <div class="card">
-              <h2>Upload Daily Dispatch Excel (CB-01)</h2>
-              <label class="dropzone" id="dropzone">
-                <input id="excelFileInput" type="file" accept=".xlsx,.csv" hidden />
-                <div class="dropzone-title" id="dropzoneTitle">Drop Excel file here or click to browse</div>
-                <div class="muted" id="dropzoneHint">Expected field: file &bull; Max 25 MB</div>
-              </label>
-              <div class="form-row">
-                <label for="uploadTenantInput">Tenant Slug</label>
-                <input id="uploadTenantInput" type="text" value="default-client" readonly />
-              </div>
-              <label class="checkbox-row" style="margin-bottom:14px;">
-                <input id="uploadAutoDispatchCall" type="checkbox" />
-                <span><strong>Immediately run Day 0 Dispatch Intro Calls (Dograh)</strong> after Excel commit</span>
-              </label>
-              <button id="uploadSubmitBtn" class="btn btn-primary btn-full" type="button">Upload &amp; Process Sheet</button>
-            </div>
-            <div class="card">
-              <h2>Upload Audit Summary</h2>
-              <div id="uploadSummaryBox" class="summary-placeholder">No file uploaded in this session yet.</div>
-              <pre id="uploadRawOut" class="code-out hidden"></pre>
-            </div>
-          </div>
-        </section>
-
-        <!-- TAB 5: REPORTS & EXPORT -->
-        <section id="tab-reports" class="tab-panel">
-          <div class="two-col">
-            <div class="card">
-              <h2>Callback Reports &amp; Multi-Filter Export (CB-04)</h2>
-              <div class="channel-box">
-                <label class="checkbox-row"><input id="repSendWhatsapp" type="checkbox" checked /><span>Send via WhatsApp</span></label>
-                <input id="repWaOverride" type="text" placeholder="Optional override WhatsApp" />
-              </div>
-              <div class="channel-box">
-                <label class="checkbox-row"><input id="repSendEmail" type="checkbox" /><span>Send via Email</span></label>
-                <input id="repEmailTo" type="email" placeholder="ops@company.com" />
-                <input id="repEmailSubject" type="text" placeholder="Custom subject" />
-              </div>
-              <div class="form-grid-2">
-                <div>
-                  <label for="repDaysBack">Lookback Window</label>
-                  <select id="repDaysBack">
-                    <option value="7">Last 7 days</option>
-                    <option value="15">Last 15 days</option>
-                    <option value="30">Last 30 days</option>
-                    <option value="60" selected>Last 60 days</option>
-                    <option value="90">Last 90 days</option>
-                    <option value="365">Last 365 days</option>
-                  </select>
-                </div>
-                <div>
-                  <label for="repTenantSlug">Tenant Slug</label>
-                  <input id="repTenantSlug" type="text" value="default-client" readonly />
-                </div>
-              </div>
-              <div class="multi-filter-bar">
-                <select id="repStatusFilter" class="compact-select">
-                  <option value="ALL">All Statuses</option><option value="PENDING">Pending</option><option value="YES">YES</option><option value="NO">NO</option><option value="PARTIAL_ISSUE">Partial Issue</option><option value="NO_REPLY">No Reply</option>
-                </select>
-                <select id="repStateFilter" class="compact-select"><option value="ALL">All States</option></select>
-                <select id="repCityFilter" class="compact-select"><option value="ALL">All Locations</option></select>
-                <select id="repCourierFilter" class="compact-select"><option value="ALL">All Couriers</option></select>
-                <select id="repStageFilter" class="compact-select">
-                  <option value="ALL">All Stages</option><option value="UPLOADED">Uploaded</option><option value="DAY_3_SENT">Day +3 Sent</option><option value="DAY_5_SENT">Day +5 Sent</option>
-                </select>
-                <select id="repWaStatusFilter" class="compact-select">
-                  <option value="ALL">All WA Delivery</option><option value="SENT">Sent</option><option value="DELIVERED">Delivered</option><option value="READ">Read</option><option value="FAILED">Failed</option><option value="PENDING">Not Sent</option>
-                </select>
-                <select id="repDispatchCallFilter" class="compact-select">
-                  <option value="ALL">All Day-0 Calls</option><option value="PENDING">Day-0 Pending</option><option value="COMPLETED">Day-0 Completed</option><option value="NO_ANSWER">Day-0 No Answer</option><option value="FAILED">Day-0 Failed</option>
-                </select>
-                <select id="repEscalationCallFilter" class="compact-select">
-                  <option value="ALL">All Escalation Calls</option><option value="NONE">Not Escalated</option><option value="COMPLETED">Esc. Completed</option><option value="NO_ANSWER">Esc. No Answer</option><option value="FAILED">Esc. Failed</option>
-                </select>
-                <input id="repDateFrom" class="compact-date" type="date" />
-                <input id="repDateTo" class="compact-date" type="date" />
-                <input id="repSearch" class="compact-date" type="search" placeholder="Search..." />
-                <button id="repResetFiltersBtn" class="btn btn-ghost btn-sm" type="button">Reset</button>
-              </div>
-              <div class="actions-row">
-                <button id="repPreviewBtn" class="btn btn-ghost btn-sm" type="button">Preview Only</button>
-                <button id="repSendNowBtn" class="btn btn-green btn-sm" type="button">Send Report Now</button>
-                <button id="repDownloadXlsxBtn" class="btn btn-primary btn-sm" type="button">Download Filtered Excel (.xlsx)</button>
-                <button id="repDownloadCsvBtn" class="btn btn-ghost btn-sm" type="button">CSV</button>
-              </div>
-            </div>
-            <div class="card">
-              <h2>WhatsApp &amp; Email Preview</h2>
-              <div class="wa-bubble-wrap"><div id="repDigestPreview" class="wa-bubble">Click Preview Only or Send Report Now.</div></div>
-              <div id="repChannelStatus" class="muted" style="margin-top:10px;"></div>
-            </div>
-          </div>
-
-          <div class="card" id="repAnalyticsSection" style="margin-top:16px;">
-            <div class="card-head">
-              <div>
-                <h2>Industry MIS Scorecards</h2>
-                <p class="muted">Live Courier, State Risk, Bot Deflection, Care SLA &amp; Calling Analytics</p>
-              </div>
-              <button id="repRefreshAnalyticsBtn" class="btn btn-ghost btn-sm" type="button">Refresh Scorecards</button>
-            </div>
-            <div class="kpi-grid" style="margin-bottom:12px;">
-              <div class="kpi-card kpi-blue"><div class="kpi-top"><span class="kpi-label">Total Batches</span></div><strong class="kpi-value tabular" id="anaTotalBatches">-</strong></div>
-              <div class="kpi-card kpi-green"><div class="kpi-top"><span class="kpi-label">Confirm Rate</span></div><strong class="kpi-value tabular" id="anaConfirmRate">-</strong></div>
-              <div class="kpi-card kpi-red"><div class="kpi-top"><span class="kpi-label">Value At Risk</span></div><strong class="kpi-value tabular" id="anaValueAtRisk">-</strong></div>
-              <div class="kpi-card kpi-green"><div class="kpi-top"><span class="kpi-label">Bot Deflection</span></div><strong class="kpi-value tabular" id="anaBotDeflectRate">-</strong></div>
-              <div class="kpi-card kpi-blue"><div class="kpi-top"><span class="kpi-label">Care Avg FRT</span></div><strong class="kpi-value tabular" id="anaCareAvgFrt">-</strong></div>
-              <div class="kpi-card kpi-green"><div class="kpi-top"><span class="kpi-label">Care CSAT</span></div><strong class="kpi-value tabular" id="anaCareCsat">-</strong></div>
-            </div>
-            <div class="multi-filter-bar" id="anaSubTabs" style="margin-bottom:10px;">
-              <button type="button" class="btn btn-primary btn-sm ana-sub-btn active" data-ana="courier">Courier Scorecard</button>
-              <button type="button" class="btn btn-ghost btn-sm ana-sub-btn" data-ana="state">State &amp; Risk</button>
-              <button type="button" class="btn btn-ghost btn-sm ana-sub-btn" data-ana="care">Care SLA &amp; CSAT</button>
-              <button type="button" class="btn btn-ghost btn-sm ana-sub-btn" data-ana="faq">Top FAQs</button>
-              <button type="button" class="btn btn-ghost btn-sm ana-sub-btn" data-ana="unmatched">Unmatched Bot Queries</button>
-              <button type="button" class="btn btn-ghost btn-sm ana-sub-btn" data-ana="calling">Calling Funnel</button>
-            </div>
-            <div class="table-wrap">
-              <table class="data-table">
-                <thead id="anaTableHead"></thead>
-                <tbody id="anaTableBody"><tr><td class="empty-cell">Click "Refresh Scorecards" to load analytics.</td></tr></tbody>
-              </table>
-            </div>
-          </div>
-        </section>
-
-        <!-- TAB 6: STATE TIMING & CALLBACK RULES -->
-        <section id="tab-customize" class="tab-panel">
-          <div class="two-col">
-            <div class="card">
-              <h2>Callback Timing Defaults (CB-05)</h2>
-              <div class="form-grid-3">
-                <div><label for="custDay3Days">1st Follow-Up (Days)</label><input id="custDay3Days" type="number" min="0" max="60" value="3" /></div>
-                <div><label for="custDay5Days">2nd Follow-Up (Days)</label><input id="custDay5Days" type="number" min="1" max="90" value="5" /></div>
-                <div><label for="custEscCallDays">Escalation Call (Day 7/9)</label><input id="custEscCallDays" type="number" min="1" max="120" value="7" /></div>
-                <div><label for="custCallStartHour">Call Start Hr (IST)</label><input id="custCallStartHour" type="number" min="0" max="23" value="10" /></div>
-                <div><label for="custCallEndHour">Call End Hr (IST)</label><input id="custCallEndHour" type="number" min="1" max="24" value="19" /></div>
-                <div><label for="custMaxCallRetries">Max Call Retries</label><input id="custMaxCallRetries" type="number" min="0" max="5" value="1" /></div>
-              </div>
-              <div class="checkbox-grid" style="margin-bottom:12px;">
-                <label class="checkbox-row"><input id="custAutoCallDispatch" type="checkbox" /><span>Auto-Call on Excel Upload (Day 0)</span></label>
-                <label class="checkbox-row"><input id="custAutoCallNoReply" type="checkbox" /><span>Auto-Call No-Reply Escalations</span></label>
-                <label class="checkbox-row"><input id="custExcludeByHand" type="checkbox" checked /><span>Skip By Hand Deliveries</span></label>
-              </div>
-              <label for="custTemplate">Custom Follow-Up WhatsApp Template</label>
-              <textarea id="custTemplate" rows="4"></textarea>
-              <div class="actions-row" style="margin-top:10px;">
-                <button id="saveSettingsBtn" class="btn btn-green btn-sm" type="button">Save Callback Defaults</button>
-              </div>
-            </div>
-
-            <div class="card">
-              <h2>State-Wise Callback &amp; Escalation Rules</h2>
-              <div class="form-grid-2">
-                <div><label for="srStateName">State Name (or Other)</label><input id="srStateName" type="text" placeholder="Maharashtra" /></div>
-                <div><label for="srLangCode">Language</label><input id="srLangCode" type="text" value="en" /></div>
-                <div><label for="srDay3Tpl">1st Template</label><input id="srDay3Tpl" type="text" value="cb_delivery_confirm_v1" /></div>
-                <div><label for="srDay5Tpl">2nd Template</label><input id="srDay5Tpl" type="text" value="cb_delivery_confirm_v1" /></div>
-                <div><label for="srDay3Days">1st Wait Days</label><input id="srDay3Days" type="number" min="0" max="60" placeholder="3" /></div>
-                <div><label for="srDay5Days">2nd Wait Days</label><input id="srDay5Days" type="number" min="1" max="90" placeholder="5" /></div>
-                <div><label for="srEscDays">Escalation Call Day (7/9)</label><input id="srEscDays" type="number" min="1" max="120" placeholder="7" /></div>
-                <div><label for="srStartHour">WA Start Hr (IST)</label><input id="srStartHour" type="number" min="0" max="23" placeholder="9" /></div>
-                <div><label for="srEndHour">WA End Hr (IST)</label><input id="srEndHour" type="number" min="1" max="24" placeholder="20" /></div>
-                <div><label for="srCallStartHour">Call Start Hr (IST)</label><input id="srCallStartHour" type="number" min="0" max="23" placeholder="10" /></div>
-                <div><label for="srCallEndHour">Call End Hr (IST)</label><input id="srCallEndHour" type="number" min="1" max="24" placeholder="19" /></div>
-              </div>
-              <button id="srSaveBtn" class="btn btn-green btn-sm" type="button">Save State Rule</button>
-              <div class="table-wrap" style="margin-top:12px;">
-                <table class="data-table">
-                  <thead><tr><th>State</th><th>Lang</th><th>Wait &amp; Esc Day</th><th>IST Windows</th><th>Templates</th><th>Action</th></tr></thead>
-                  <tbody id="srTableBody"><tr><td colspan="6" class="empty-cell">Loading rules...</td></tr></tbody>
-                </table>
-              </div>
-            </div>
-          </div>
-        </section>
-      </main>
+<body data-portal="callback">
+<div class="app">
+  <aside class="sidebar">
+    <div class="brand">
+      <div class="brand-mark" id="brandMark">R</div>
+      <div><strong id="brandTitle">Riyansh</strong><span id="brandSub">Callback Service Department</span></div>
     </div>
-  </div>
+    <nav class="nav" id="nav" aria-label="à¤®à¥à¤–à¥à¤¯ à¤®à¥‡à¤¨à¥‚">
+      <span class="nav-label">à¤¡à¥…à¤¶à¤¬à¥‹à¤°à¥à¤¡</span>
+      <button class="nav-item is-active" data-view="dashboard">
+        <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M4 11l8-7 8 7"/><path d="M6 10v9h12v-9"/></svg>à¤®à¥à¤–à¥à¤¯ à¤¡à¥…à¤¶à¤¬à¥‹à¤°à¥à¤¡</button>
+      <button class="nav-item" data-view="upload">
+        <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M12 16V5"/><path d="M8 9l4-4 4 4"/><path d="M4 17v2a2 2 0 002 2h12a2 2 0 002-2v-2"/></svg>Excel Upload</button>
+      <button class="nav-item" data-view="dispatch">
+        <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M5 4h3l2 5-2.5 1.5a11 11 0 005 5L14 13l5 2v3a2 2 0 01-2 2A15 15 0 013 6a2 2 0 012-2z"/></svg>Dispatch Calling</button>
+      <button class="nav-item" data-view="whatsapp">
+        <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M20 12a8 8 0 01-11.6 7.1L4 20l1-4.2A8 8 0 1120 12z"/></svg>WhatsApp Follow-up</button>
+      <button class="nav-item" data-view="aicalling">
+        <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><rect x="4" y="8" width="16" height="11" rx="3"/><path d="M12 4v4"/><circle cx="9" cy="13" r="1.2"/><circle cx="15" cy="13" r="1.2"/><path d="M9.5 16.5h5"/></svg>AI Calling Agent</button>
+      <button class="nav-item" data-view="chatbot">
+        <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M20 12a8 8 0 01-11.6 7.1L4 20l1-4.2A8 8 0 1120 12z"/><path d="M9 11h6M9 14h4"/></svg>Chatbot</button>
+      <button class="nav-item" data-view="tickets">
+        <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M4 8a2 2 0 012-2h12a2 2 0 012 2v2a2 2 0 000 4v2a2 2 0 01-2 2H6a2 2 0 01-2-2v-2a2 2 0 000-4z"/><path d="M12 7v10"/></svg>Customer Tickets</button>
+      <button class="nav-item" data-view="reports">
+        <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M5 20V10"/><path d="M11 20V4"/><path d="M17 20v-7"/><path d="M3 20h18"/></svg>Reports &amp; Analytics</button>
+      <button class="nav-item" data-view="zeroorders">
+        <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M4 7h16"/><path d="M4 12h10"/><path d="M4 17h6"/><circle cx="18" cy="15" r="3"/><path d="M18 13.6v1.6l1.2.9"/></svg>Zero-Order Analysis</button>
 
-  <!-- Vendor Detail Drawer -->
-  <div id="vendorDrawerModal" class="drawer-backdrop hidden">
-    <div class="drawer-card">
-      <div class="modal-head">
-        <div>
-          <h2 id="vdTitle">Vendor Dispatch Details</h2>
-          <p class="muted" id="vdMeta">Loading batch...</p>
-        </div>
-        <button id="vdCloseBtn" class="btn btn-ghost btn-sm" type="button">&times;</button>
+      <span class="nav-label" id="deptLinksLabel">à¤µà¤¿à¤­à¤¾à¤— à¤ªà¥‹à¤°à¥à¤Ÿà¤²à¥à¤¸</span>
+      <a class="nav-item" id="navPaymentsLink" href="/payments">
+        <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><rect x="2" y="5" width="20" height="14" rx="2"/><path d="M2 10h20"/></svg>à¤ªà¥‡à¤®à¥‡à¤‚à¤Ÿà¥à¤¸ (Payments)</a>
+      <a class="nav-item" id="navCareLink" href="/care">
+        <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M21 15a2 2 0 01-2 2H7l-4 4V5a2 2 0 012-2h14a2 2 0 012 2z"/></svg>Care Inbox</a>
+
+      <span class="nav-label">à¤¸à¥‡à¤Ÿà¤¿à¤‚à¤—à¥à¤œ</span>
+      <button class="nav-item" data-view="settings">
+        <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="3"/><path d="M12 3v3M12 18v3M3 12h3M18 12h3M5.6 5.6l2.1 2.1M16.3 16.3l2.1 2.1M18.4 5.6l-2.1 2.1M7.7 16.3l-2.1 2.1"/></svg>à¤°à¤¾à¤œà¥à¤¯à¤¨à¤¿à¤¹à¤¾à¤¯ Settings</button>
+      <button class="nav-item" data-view="activity">
+        <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M8 6h12M8 12h12M8 18h12"/><circle cx="4" cy="6" r="1"/><circle cx="4" cy="12" r="1"/><circle cx="4" cy="18" r="1"/></svg>Activity Logs</button>
+      <button class="nav-item" id="navSystemBtn" data-view="n8n">
+        <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M10 14a4 4 0 005.7 0l3-3A4 4 0 0013 5.4l-1.2 1.2"/><path d="M14 10a4 4 0 00-5.7 0l-3 3A4 4 0 0011 18.6l1.2-1.2"/></svg>à¤¸à¤¿à¤¸à¥à¤Ÿà¤® à¤µ à¤•à¤¨à¥‡à¤•à¥à¤¶à¤¨</button>
+    </nav>
+    <div class="side-foot">
+      <div class="side-note" id="sideConn">à¤²à¤¾à¤‡à¤µà¥à¤¹ à¤¸à¤°à¥à¤µà¥à¤¹à¤°à¤¶à¥€ à¤œà¥‹à¤¡à¤¤ à¤†à¤¹à¥‡â€¦</div>
+      <div class="side-ver" id="userBadge">â€”</div>
+      <form method="POST" action="/logout" style="margin:0">
+        <button class="side-logout" type="submit">à¤¸à¤¾à¤‡à¤¨ à¤†à¤‰à¤Ÿ (Sign Out)</button>
+      </form>
+    </div>
+  </aside>
+
+  <main class="main">
+    <header class="topbar">
+      <div>
+        <h1 id="viewTitle">à¤®à¥à¤–à¥à¤¯ à¤¡à¥…à¤¶à¤¬à¥‹à¤°à¥à¤¡</h1>
+        <p id="viewSub">à¤†à¤œà¤šà¤¾ à¤•à¤¾à¤®à¤•à¤¾à¤œ à¤†à¤¢à¤¾à¤µà¤¾</p>
       </div>
-      <div class="drawer-section" style="border-top:none;margin-top:4px;padding-top:4px;">
-        <h3>Fix Phone / Trigger Actions</h3>
-        <div class="form-grid-2">
-          <div><label for="vdPhoneInput">Vendor WhatsApp Number</label><input id="vdPhoneInput" type="text" placeholder="9198XXXXXXXX" /></div>
-          <div style="display:flex;align-items:flex-end;gap:8px;padding-bottom:12px;">
-            <button id="vdSavePhoneBtn" class="btn btn-primary btn-sm" type="button">Save Phone</button>
-            <button id="vdSendFollowupBtn" class="btn btn-green btn-sm" type="button">Send Follow-Up</button>
-            <button id="vdCallNowBtn" class="btn btn-ghost btn-sm" type="button">Call Now (Dograh)</button>
-          </div>
-        </div>
-        <div class="form-grid-3">
-          <div>
-            <label for="vdStatusSelect">Manual Status Override</label>
-            <select id="vdStatusSelect">
-              <option value="PENDING">PENDING</option>
-              <option value="YES">YES (Arrived)</option>
-              <option value="NO">NO (Not Arrived)</option>
-              <option value="PARTIAL_ISSUE">PARTIAL_ISSUE</option>
-              <option value="NO_REPLY">NO_REPLY</option>
-            </select>
-          </div>
-          <div><label for="vdStatusNoteInput">Operator Note</label><input id="vdStatusNoteInput" type="text" placeholder="Reason / courier ref" /></div>
-          <div style="display:flex;align-items:flex-end;padding-bottom:12px;">
-            <button id="vdSaveStatusBtn" class="btn btn-ghost btn-sm" type="button">Update Status</button>
-          </div>
-        </div>
+      <div class="top-actions">
+        <label class="date-field">
+          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round"><rect x="4" y="5" width="16" height="15" rx="2"/><path d="M8 3v4M16 3v4M4 10h16"/></svg>
+          <input type="date" id="datePicker" aria-label="à¤¤à¤¾à¤°à¥€à¤– à¤¨à¤¿à¤µà¤¡à¤¾">
+        </label>
+        <span class="pill is-demo" id="connPill"><span class="dot"></span><span id="connText">à¤•à¤¨à¥‡à¤•à¥à¤Ÿ à¤¹à¥‹à¤¤ à¤†à¤¹à¥‡</span></span>
+        <button class="btn btn-sm btn-primary" id="runFollowupsBtn" type="button">Run Due Follow-Ups</button>
+        <button class="btn btn-sm" id="refreshBtn" type="button">à¤°à¤¿à¤«à¥à¤°à¥‡à¤¶</button>
       </div>
-      <div class="drawer-section">
-        <h3>Dispatch Line Items</h3>
+    </header>
+
+    <div class="banner" id="modeBanner">
+      <span id="bannerText">à¤¬à¥…à¤•à¤à¤‚à¤¡à¤¶à¥€ à¤¸à¤‚à¤ªà¤°à¥à¤• à¤¹à¥‹à¤Š à¤¶à¤•à¤²à¤¾ à¤¨à¤¾à¤¹à¥€. à¤•à¥ƒà¤ªà¤¯à¤¾ à¤ªà¥à¤¨à¥à¤¹à¤¾ à¤°à¤¿à¤«à¥à¤°à¥‡à¤¶ à¤•à¤°à¤¾.</span>
+      <button class="btn btn-sm btn-primary" id="bannerRetryBtn" type="button">à¤ªà¥à¤¨à¥à¤¹à¤¾ à¤ªà¥à¤°à¤¯à¤¤à¥à¤¨ à¤•à¤°à¤¾</button>
+    </div>
+
+    <!-- ============ DASHBOARD ============ -->
+    <section class="view is-active" id="view-dashboard">
+      <div class="kpi-grid kpi-grid-2" id="kpiRow"></div>
+      <div class="kpi-grid kpi-grid-6" id="kpiRow2" style="margin-top:16px"></div>
+      <div class="grid grid-3">
+        <article class="card">
+          <div class="card-head"><h2>à¤ªà¥à¤°à¤²à¤‚à¤¬à¤¿à¤¤ Follow-up</h2></div>
+          <div class="pending-list" id="pendingList"></div>
+          <button class="btn btn-ghost" data-goto="whatsapp" type="button">à¤¸à¤‚à¤ªà¥‚à¤°à¥à¤£ à¤¯à¤¾à¤¦à¥€ à¤ªà¤¹à¤¾ â†’</button>
+        </article>
+        <article class="card">
+          <div class="card-head"><h2>à¤†à¤œà¤šà¥€ à¤•à¤¾à¤®à¥‡</h2></div>
+          <div class="progress-list" id="todayTasks" style="margin-bottom:12px"></div>
+          <button class="btn btn-ghost" data-goto="tickets" type="button">à¤¸à¤°à¥à¤µ à¤•à¤¾à¤®à¥‡ à¤ªà¤¹à¤¾ â†’</button>
+        </article>
+        <article class="card">
+          <div class="card-head"><h2>Chatbot &amp; Calling Agent</h2></div>
+          <div id="botPanel"></div>
+          <button class="btn btn-ghost" data-goto="aicalling" type="button">à¤•à¥‰à¤² à¤°à¤¿à¤ªà¥‹à¤°à¥à¤Ÿ à¤ªà¤¹à¤¾ â†’</button>
+        </article>
+      </div>
+      <div class="grid grid-3">
+        <article class="card">
+          <div class="card-head"><h2>à¤•à¤¾à¤®à¤•à¤¾à¤œà¤¾à¤šà¥€ à¤¸à¥à¤¥à¤¿à¤¤à¥€</h2><span class="tag">à¤†à¤œ</span></div>
+          <div class="progress-list" id="workStatus"></div>
+        </article>
+        <article class="card">
+          <div class="card-head"><h2>à¤¡à¤¿à¤²à¤¿à¤µà¥à¤¹à¤°à¥€à¤šà¥€ à¤¸à¥à¤¥à¤¿à¤¤à¥€</h2></div>
+          <div class="donut-wrap" id="deliveryDonut"></div>
+          <div class="legend" id="deliveryLegend"></div>
+          <p class="card-note" id="deliveryMsgNote"></p>
+        </article>
+        <article class="card">
+          <div class="card-head"><h2>à¤®à¤¹à¤¤à¥à¤¤à¥à¤µà¤¾à¤šà¥‡ à¤…à¤¹à¤µà¤¾à¤²</h2></div>
+          <ul class="report-list" id="reportsList"></ul>
+        </article>
+      </div>
+      <article class="card" style="margin-bottom:16px">
+        <div class="card-head"><h2>à¤†à¤œà¤šà¥‡ Follow-up â€” à¤°à¤¾à¤œà¥à¤¯à¤¨à¤¿à¤¹à¤¾à¤¯ à¤¶à¥‡à¤¡à¥à¤¯à¥à¤²</h2><span class="tag" id="fuDateTag">à¤†à¤œ</span></div>
+        <p class="card-note" style="margin:0 0 12px">à¤¬à¤¿à¤²à¤¿à¤‚à¤— à¤¤à¤¾à¤°à¥€à¤– + à¤°à¤¾à¤œà¥à¤¯à¤¾à¤šà¥‡ Follow-up à¤¦à¤¿à¤µà¤¸ = Follow-up à¤¤à¤¾à¤°à¥€à¤–. à¤†à¤œ à¤¡à¥à¤¯à¥‚ à¤…à¤¸à¤²à¥‡à¤²à¥à¤¯à¤¾ Follow-up à¤ªà¥ˆà¤•à¥€ YES à¤‰à¤¤à¥à¤¤à¤° = à¤¡à¤¿à¤²à¤¿à¤µà¥à¤¹à¤°à¥€ Confirm, à¤‰à¤¤à¥à¤¤à¤° à¤¨ à¤†à¤²à¥à¤¯à¤¾à¤¸ Follow-up à¤¬à¤¾à¤•à¥€.</p>
         <div class="table-wrap">
-          <table class="data-table">
-            <thead><tr><th>Invoice</th><th>Product</th><th>Qty</th><th>Amount</th><th>Item Status</th></tr></thead>
-            <tbody id="vdItemsBody"></tbody>
+          <table>
+            <thead><tr><th>à¤°à¤¾à¤œà¥à¤¯</th><th class="num">Follow-up à¤¦à¤¿à¤µà¤¸</th><th>à¤¬à¤¿à¤²à¤¿à¤‚à¤— à¤¤à¤¾à¤°à¥€à¤–</th><th class="num">à¤†à¤œà¤šà¥‡ Follow-up</th><th class="num">YES (Confirm)</th><th class="num">à¤¬à¤¾à¤•à¥€ (Pending)</th></tr></thead>
+            <tbody id="fuTable"></tbody>
           </table>
         </div>
+      </article>
+      <div class="grid grid-3">
+        <article class="card">
+          <div class="card-head"><h2>Quick Actions</h2></div>
+          <div class="qa-grid">
+            <button class="qa-btn" type="button" data-action="send-message-all"><span class="qa-ico"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M20 12a8 8 0 01-11.6 7.1L4 20l1-4.2A8 8 0 1120 12z"/></svg></span>à¤¸à¤°à¥à¤µà¤¾à¤‚à¤¨à¤¾ Message</button>
+            <button class="qa-btn" type="button" id="qaCallBtn"><span class="qa-ico"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M5 4h3l2 5-2.5 1.5a11 11 0 005 5L14 13l5 2v3a2 2 0 01-2 2A15 15 0 013 6a2 2 0 012-2z"/></svg></span>AI Call Schedule</button>
+            <button class="qa-btn" type="button" id="qaTicketBtn"><span class="qa-ico"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M4 8a2 2 0 012-2h12a2 2 0 012 2v2a2 2 0 000 4v2a2 2 0 01-2 2H6a2 2 0 01-2-2v-2a2 2 0 000-4z"/><path d="M12 7v10"/></svg></span>à¤¨à¤µà¥€à¤¨ Ticket</button>
+            <button class="qa-btn" type="button" data-goto="tickets"><span class="qa-ico"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="9"/><path d="M8 12.5l2.6 2.6L16 9.5"/></svg></span>Tickets à¤ªà¤¹à¤¾</button>
+          </div>
+        </article>
+        <article class="card">
+          <div class="card-head"><h2>à¤¸à¤¿à¤¸à¥à¤Ÿà¤® à¤¸à¥à¤¥à¤¿à¤¤à¥€</h2></div>
+          <div id="systemStatus"></div>
+        </article>
+        <article class="card">
+          <div class="card-head"><h2>à¤¶à¥‰à¤°à¥à¤Ÿà¤•à¤Ÿ</h2></div>
+          <ul class="report-list">
+            <li><button class="report-row" type="button" data-goto="upload">Excel Upload<span>â€º</span></button></li>
+            <li><button class="report-row" type="button" data-goto="chatbot">Chatbot à¤µ FAQ<span>â€º</span></button></li>
+            <li><button class="report-row" type="button" data-goto="tickets">Customer Tickets<span>â€º</span></button></li>
+            <li><button class="report-row" type="button" data-goto="settings">à¤°à¤¾à¤œà¥à¤¯à¤¨à¤¿à¤¹à¤¾à¤¯ Settings<span>â€º</span></button></li>
+            <li id="shortcutClassicWrap"><a class="report-row" href="/ops-classic" style="text-decoration:none">Classic Control Center<span>â€º</span></a></li>
+          </ul>
+        </article>
       </div>
-      <div class="drawer-section">
-        <h3>Voice Call Recordings &amp; Summaries</h3>
-        <div id="vdCallsBody" class="ticket-timeline"></div>
+    </section>
+
+    <!-- ============ UPLOAD ============ -->
+    <section class="view" id="view-upload">
+      <div class="grid grid-2-1">
+        <article class="card">
+          <div class="card-head"><h2>à¤¦à¥ˆà¤¨à¤¿à¤• Dispatch Excel à¤…à¤ªà¤²à¥‹à¤¡</h2><span class="tag">CB-01</span></div>
+          <form id="uploadForm">
+            <div class="dropzone" id="dropzone" tabindex="0">
+              <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M12 16V5"/><path d="M8 9l4-4 4 4"/><path d="M4 17v2a2 2 0 002 2h12a2 2 0 002-2v-2"/></svg>
+              <strong>Excel à¤«à¤¾à¤‡à¤² à¤‡à¤¥à¥‡ à¤Ÿà¤¾à¤•à¤¾ à¤•à¤¿à¤‚à¤µà¤¾ à¤•à¥à¤²à¤¿à¤• à¤•à¤°à¥‚à¤¨ à¤¨à¤¿à¤µà¤¡à¤¾</strong>
+              <span id="dropName">xlsx / csv Â· à¤•à¤®à¤¾à¤² 25 MB</span>
+              <input type="file" id="fileInput" accept=".xlsx,.csv" hidden>
+            </div>
+            <div class="form-grid" style="margin-top:16px">
+              <div class="field">
+                <label for="tenantInput">Tenant Slug</label>
+                <input type="text" id="tenantInput" value="default-client" readonly>
+              </div>
+              <div class="field">
+                <label for="runDay0">à¤…à¤ªà¤²à¥‹à¤¡à¤¨à¤‚à¤¤à¤° à¤²à¤—à¥‡à¤š Day 0 Calling à¤¸à¥à¤°à¥‚ à¤•à¤°à¤¾</label>
+                <div class="switch"><span>Dispatch Day 0 à¤•à¥‰à¤²</span><input type="checkbox" id="runDay0"></div>
+              </div>
+            </div>
+            <div style="display:flex;gap:10px;margin-top:16px;flex-wrap:wrap">
+              <button class="btn btn-primary" type="submit" id="uploadBtn">Upload &amp; Process Sheet</button>
+              <button class="btn" type="button" id="sampleBtn">à¤¨à¤®à¥à¤¨à¤¾ à¤•à¥‰à¤²à¤® à¤ªà¤¹à¤¾</button>
+            </div>
+          </form>
+        </article>
+        <article class="card">
+          <div class="card-head"><h2>à¤…à¤ªà¤²à¥‹à¤¡à¤šà¤¾ à¤¨à¤¿à¤•à¤¾à¤²</h2></div>
+          <div id="uploadResult" class="kv">
+            <p class="card-note" style="margin:0">à¤…à¤œà¥‚à¤¨ à¤«à¤¾à¤‡à¤² à¤…à¤ªà¤²à¥‹à¤¡ à¤•à¥‡à¤²à¥‡à¤²à¥€ à¤¨à¤¾à¤¹à¥€.</p>
+          </div>
+          <div style="margin-top:14px">
+            <p class="card-note" style="margin:0 0 8px"><strong>à¤…à¤ªà¥‡à¤•à¥à¤·à¤¿à¤¤ à¤•à¥‰à¤²à¤®:</strong></p>
+            <div class="codeblock">RMF / Code, Enterprise Name, WhatsApp No, State, City,
+Billing Date, Invoice No, Product Name, Qty, Amount, Dispatch Doc No</div>
+          </div>
+        </article>
       </div>
-      <div class="drawer-section">
-        <h3>WhatsApp Audit Log &amp; Linked Tickets</h3>
-        <div id="vdMessagesBody" class="ticket-timeline"></div>
+    </section>
+
+    <!-- ============ DISPATCH CALLING ============ -->
+    <section class="view" id="view-dispatch">
+      <div class="kpi-grid" id="dcKpis"></div>
+      <div class="grid grid-2-1">
+        <article class="card">
+          <div class="card-head"><h2>à¤•à¥‰à¤²à¤šà¥€ à¤¯à¤¾à¤¦à¥€</h2><span class="tag" id="dcListInfo">à¤†à¤œ</span></div>
+          <div class="zo-controls" style="margin-bottom:12px">
+            <select id="dcStatus" aria-label="à¤•à¥‰à¤² à¤¸à¥à¤¥à¤¿à¤¤à¥€">
+              <option value="">à¤¸à¤°à¥à¤µ à¤•à¥‰à¤²</option>
+              <option value="à¤¯à¤¶à¤¸à¥à¤µà¥€">à¤•à¥‰à¤² à¤¯à¤¶à¤¸à¥à¤µà¥€</option>
+              <option value="à¤¨à¤¾à¤¹à¥€">à¤‰à¤šà¤²à¤²à¤¾ à¤¨à¤¾à¤¹à¥€</option>
+              <option value="Failed">Failed</option>
+            </select>
+            <input type="search" id="dcSearch" placeholder="à¤—à¥à¤°à¤¾à¤¹à¤•à¤¾à¤šà¥‡ à¤¨à¤¾à¤µ à¤•à¤¿à¤‚à¤µà¤¾ à¤¨à¤‚à¤¬à¤°â€¦">
+            <button class="btn btn-primary" id="dcSearchBtn" type="button">à¤¶à¥‹à¤§à¤¾ (Search)</button>
+          </div>
+          <div class="table-wrap">
+            <table>
+              <thead><tr><th>à¤—à¥à¤°à¤¾à¤¹à¤•à¤¾à¤šà¥‡ à¤¨à¤¾à¤µ</th><th>à¤µà¥‡à¤³</th><th>à¤¸à¥à¤¥à¤¿à¤¤à¥€</th><th class="num">à¤•à¤¾à¤²à¤¾à¤µà¤§à¥€</th><th>Action</th></tr></thead>
+              <tbody id="dcTable"></tbody>
+            </table>
+          </div>
+          <div class="pager" id="pager-dcTable"></div>
+          <div style="display:flex;gap:10px;margin-top:14px;flex-wrap:wrap">
+            <button class="btn btn-sm" data-export="dispatch" type="button">Excel Export</button>
+            <button class="btn btn-sm" data-action="export-pdf" type="button">PDF Download</button>
+          </div>
+        </article>
+        <div>
+          <article class="card">
+            <div class="card-head"><h2>à¤•à¥‰à¤²à¤šà¤¾ à¤¨à¤¿à¤•à¤¾à¤²</h2></div>
+            <div class="donut-wrap" id="dcDonut"></div>
+            <div class="legend" id="dcLegend"></div>
+          </article>
+        </div>
       </div>
+    </section>
+
+    <!-- ============ WHATSAPP ============ -->
+    <section class="view" id="view-whatsapp">
+      <div class="kpi-grid" id="waKpis"></div>
+      <article class="card" style="margin-bottom:16px">
+        <div class="card-head"><h2>à¤«à¥à¤°à¤à¤šà¤¾à¤¯à¤à¥€ à¤¨à¤¿à¤¹à¤¾à¤¯ Follow-up à¤°à¤¿à¤ªà¥‹à¤°à¥à¤Ÿ</h2><span class="tag" id="waReportInfo">â€”</span></div>
+        <div class="zo-controls" style="margin-bottom:12px">
+          <select id="waPeriod" aria-label="à¤•à¤¾à¤²à¤¾à¤µà¤§à¥€">
+            <option value="today">à¤†à¤œ</option>
+            <option value="week">à¤¹à¤¾ à¤†à¤ à¤µà¤¡à¤¾</option>
+            <option value="month">à¤¹à¤¾ à¤®à¤¹à¤¿à¤¨à¤¾</option>
+            <option value="year">à¤¹à¤¾ à¤µà¤°à¥à¤·</option>
+            <option value="custom">à¤•à¤¸à¥à¤Ÿà¤®</option>
+          </select>
+          <input type="date" id="waFrom" aria-label="à¤ªà¤¾à¤¸à¥‚à¤¨ (From)" title="à¤ªà¤¾à¤¸à¥‚à¤¨ (From)">
+          <input type="date" id="waTo" aria-label="à¤ªà¤°à¥à¤¯à¤‚à¤¤ (To)" title="à¤ªà¤°à¥à¤¯à¤‚à¤¤ (To)">
+          <select id="waResponse" aria-label="à¤ªà¥à¤°à¤¤à¤¿à¤¸à¤¾à¤¦">
+            <option value="">à¤¸à¤°à¥à¤µ à¤ªà¥à¤°à¤¤à¤¿à¤¸à¤¾à¤¦</option>
+            <option value="YES">YES</option>
+            <option value="NO">NO</option>
+            <option value="No Response">No Response</option>
+            <option value="Pending">Pending</option>
+          </select>
+          <select id="waMsg" aria-label="à¤¸à¤‚à¤¦à¥‡à¤¶ à¤¸à¥à¤¥à¤¿à¤¤à¥€">
+            <option value="">à¤¸à¤°à¥à¤µ à¤¸à¤‚à¤¦à¥‡à¤¶ à¤¸à¥à¤¥à¤¿à¤¤à¥€</option>
+            <option value="Delivered">Delivered</option>
+            <option value="Failed">Failed</option>
+            <option value="NotSent">à¤ªà¤¾à¤ à¤µà¤²à¥‡ à¤¨à¤¾à¤¹à¥€</option>
+          </select>
+          <input type="date" id="waOrderDate" aria-label="à¤‘à¤°à¥à¤¡à¤° à¤¡à¥‡à¤Ÿ">
+          <input type="search" id="waSearch" placeholder="à¤«à¥à¤°à¤à¤šà¤¾à¤¯à¤à¥€, RMF à¤•à¥‹à¤¡, à¤®à¥‹à¤¬à¤¾à¤ˆà¤², à¤‘à¤°à¥à¤¡à¤° à¤•à¥à¤°.â€¦">
+          <button class="btn btn-primary" id="waSearchBtn" type="button">à¤¶à¥‹à¤§à¤¾ (Search)</button>
+          <button class="btn" id="waExportXlsx" type="button">Download Excel</button>
+          <button class="btn" id="waExportCsv" type="button">CSV</button>
+        </div>
+        <div class="mini-grid" id="waReportStats" style="grid-template-columns:repeat(auto-fit,minmax(120px,1fr));margin-bottom:12px"></div>
+        <div class="table-wrap">
+          <table>
+            <thead><tr><th>à¤¤à¤¾à¤°à¥€à¤–</th><th>à¤«à¥à¤°à¤à¤šà¤¾à¤¯à¤à¥€</th><th>RMF à¤•à¥‹à¤¡</th><th>à¤®à¥‹à¤¬à¤¾à¤ˆà¤²</th><th>à¤°à¤¾à¤œà¥à¤¯ / à¤¶à¤¹à¤°</th><th>à¤¬à¤¿à¤²à¤¿à¤‚à¤— à¤•à¥à¤°.</th><th>à¤‘à¤°à¥à¤¡à¤° à¤•à¥à¤°.</th><th>à¤‘à¤°à¥à¤¡à¤° à¤¡à¥‡à¤Ÿ</th><th>à¤¡à¤¿à¤¸à¥à¤ªà¥…à¤š à¤•à¥à¤°.</th><th>à¤¸à¤‚à¤¦à¥‡à¤¶ à¤¸à¥à¤¥à¤¿à¤¤à¥€</th><th>à¤ªà¥à¤°à¤¤à¤¿à¤¸à¤¾à¤¦</th><th>Action</th></tr></thead>
+            <tbody id="waReportTable"></tbody>
+          </table>
+        </div>
+        <div class="pager" id="pager-waReportTable"></div>
+      </article>
+      <div class="grid grid-2">
+        <article class="card">
+          <div class="card-head"><h2>à¤‰à¤¤à¥à¤¤à¤°à¤¾à¤šà¤¾ à¤ªà¥à¤°à¤•à¤¾à¤°</h2><span class="tag">à¤à¤•à¥‚à¤£</span></div>
+          <div id="waBars"></div>
+        </article>
+        <article class="card">
+          <div class="card-head"><h2>Follow-up Details</h2></div>
+          <div class="progress-list" id="waFollowups"></div>
+        </article>
+      </div>
+      <article class="card">
+        <div class="card-head"><h2>Customer Response</h2></div>
+        <div class="progress-list" id="waResponsePct"></div>
+      </article>
+    </section>
+
+    <!-- ============ AI CALLING ============ -->
+    <section class="view" id="view-aicalling">
+      <div class="kpi-grid" id="aiKpis"></div>
+
+      <article class="card" style="margin-bottom:16px">
+        <div class="card-head"><h2>AI à¤•à¥‰à¤²à¤¿à¤‚à¤— à¤²à¥‰à¤— â€” à¤ªà¥à¤°à¤¶à¥à¤¨, à¤¸à¤®à¤°à¥€ à¤†à¤£à¤¿ à¤ªà¥à¤°à¤¾à¤¯à¥‹à¤°à¤¿à¤Ÿà¥€</h2><span class="tag" id="aiLogInfo">â€”</span></div>
+        <div class="zo-controls" style="margin-bottom:12px">
+          <select id="aiPeriod" aria-label="à¤•à¤¾à¤²à¤¾à¤µà¤§à¥€">
+            <option value="today">à¤†à¤œ</option>
+            <option value="week">à¤¹à¤¾ à¤†à¤ à¤µà¤¡à¤¾</option>
+            <option value="month">à¤¹à¤¾ à¤®à¤¹à¤¿à¤¨à¤¾</option>
+            <option value="year">à¤¹à¤¾ à¤µà¤°à¥à¤·</option>
+            <option value="custom">à¤•à¤¸à¥à¤Ÿà¤®</option>
+          </select>
+          <input type="date" id="aiFrom" aria-label="à¤ªà¤¾à¤¸à¥‚à¤¨">
+          <input type="date" id="aiTo" aria-label="à¤ªà¤°à¥à¤¯à¤‚à¤¤">
+          <select id="aiPriority" aria-label="à¤ªà¥à¤°à¤¾à¤¯à¥‹à¤°à¤¿à¤Ÿà¥€">
+            <option value="">à¤¸à¤°à¥à¤µ à¤ªà¥à¤°à¤¾à¤¯à¥‹à¤°à¤¿à¤Ÿà¥€</option>
+            <option value="High">High</option>
+            <option value="Medium">Medium</option>
+            <option value="Low">Low</option>
+          </select>
+          <select id="aiDept" aria-label="à¤µà¤¿à¤­à¤¾à¤—">
+            <option value="">à¤¸à¤°à¥à¤µ à¤µà¤¿à¤­à¤¾à¤—</option>
+            <option value="Dispatch">Dispatch</option>
+            <option value="Billing">Billing</option>
+            <option value="Order">Order</option>
+            <option value="Support">Support</option>
+            <option value="Complaint">Complaint</option>
+          </select>
+          <select id="aiDistributor" aria-label="à¤¡à¤¿à¤¸à¥à¤Ÿà¥à¤°à¤¿à¤¬à¥à¤¯à¥à¤Ÿà¤°">
+            <option value="">à¤¸à¤°à¥à¤µ à¤¡à¤¿à¤¸à¥à¤Ÿà¥à¤°à¤¿à¤¬à¥à¤¯à¥à¤Ÿà¤°</option>
+          </select>
+          <input type="search" id="aiSearch" placeholder="à¤•à¥‰à¤²à¤°, à¤«à¥à¤°à¤à¤šà¤¾à¤¯à¤à¥€, RMF ID, à¤®à¥‹à¤¬à¤¾à¤ˆà¤², à¤ªà¥à¤°à¤¶à¥à¤¨â€¦">
+          <button class="btn btn-primary" id="aiExportXlsx" type="button">Download Excel</button>
+          <button class="btn" id="aiExportCsv" type="button">CSV</button>
+        </div>
+        <div class="table-wrap">
+          <table>
+            <thead>
+              <tr>
+                <th>à¤¤à¤¾à¤°à¥€à¤–</th><th>à¤µà¥‡à¤³</th><th>à¤•à¥‰à¤²à¤°</th><th>à¤«à¥à¤°à¤à¤šà¤¾à¤¯à¤à¥€</th><th>RMF ID</th><th>à¤¡à¤¿à¤¸à¥à¤Ÿà¥à¤°à¤¿à¤¬à¥à¤¯à¥à¤Ÿà¤°</th>
+                <th>à¤ªà¥à¤°à¤¶à¥à¤¨</th><th>à¤•à¥‰à¤² à¤¸à¤®à¤°à¥€</th><th>à¤¦à¤¿à¤²à¥‡à¤²à¥‡ à¤‰à¤¤à¥à¤¤à¤°</th><th>à¤µà¤¿à¤­à¤¾à¤—</th><th>à¤ªà¥à¤°à¤¾à¤¯à¥‹à¤°à¤¿à¤Ÿà¥€</th><th>à¤¸à¥à¤¥à¤¿à¤¤à¥€</th>
+                <th class="num">à¤•à¤¾à¤²à¤¾à¤µà¤§à¥€</th><th>Action</th>
+              </tr>
+            </thead>
+            <tbody id="aiTable"></tbody>
+          </table>
+        </div>
+        <div class="pager" id="pager-aiTable"></div>
+      </article>
+
+      <div class="grid grid-2-1">
+        <article class="card">
+          <div class="card-head"><h2>AI Call Status</h2></div>
+          <div class="donut-wrap" id="aiDonut"></div>
+          <div class="legend" id="aiLegend"></div>
+        </article>
+        <article class="card">
+          <div class="card-head"><h2>Call Summary</h2></div>
+          <div id="aiSummary" class="kv"></div>
+        </article>
+      </div>
+    </section>
+
+    <!-- ============ CHATBOT ============ -->
+    <section class="view" id="view-chatbot">
+      <div class="kpi-grid" id="cbKpis"></div>
+      <div class="grid grid-2-1">
+        <article class="card">
+          <div class="card-head"><h2>à¤†à¤œà¤šà¥‡ à¤ªà¥à¤°à¤¶à¥à¤¨</h2><span class="tag">Chatbot</span><button class="btn btn-sm" data-export="chatbot" type="button" style="margin-left:auto">Export</button></div>
+          <div class="table-wrap">
+            <table>
+              <thead><tr><th>Ticket ID</th><th>à¤ªà¥à¤°à¤¶à¥à¤¨</th><th>à¤¸à¥à¤¥à¤¿à¤¤à¥€</th><th>à¤µà¥‡à¤³</th></tr></thead>
+              <tbody id="cbTable"></tbody>
+            </table>
+          </div>
+          <div class="pager" id="pager-cbTable"></div>
+        </article>
+        <article class="card">
+          <div class="card-head"><h2>à¤¬à¥‰à¤Ÿà¤²à¤¾ à¤ªà¥à¤°à¤¶à¥à¤¨ à¤µà¤¿à¤šà¤¾à¤°à¤¾</h2></div>
+          <div class="field">
+            <label for="botQ">à¤—à¥à¤°à¤¾à¤¹à¤•à¤¾à¤šà¤¾ à¤ªà¥à¤°à¤¶à¥à¤¨</label>
+            <textarea id="botQ" rows="3" placeholder="à¤‰à¤¦à¤¾. à¤®à¤¾à¤à¥‡ à¤ªà¤¾à¤°à¥à¤¸à¤² à¤•à¥à¤ à¥‡ à¤†à¤¹à¥‡?"></textarea>
+          </div>
+          <button class="btn btn-primary" id="botAskBtn" type="button" style="margin-top:12px">à¤‰à¤¤à¥à¤¤à¤° à¤ªà¤¹à¤¾</button>
+          <div class="codeblock" id="botAnswer" style="margin-top:12px">à¤‰à¤¤à¥à¤¤à¤° à¤‡à¤¥à¥‡ à¤¦à¤¿à¤¸à¥‡à¤²â€¦</div>
+        </article>
+      </div>
+      <div class="grid grid-2-1">
+        <article class="card">
+          <div class="card-head"><h2>FAQ Knowledge Base</h2><span class="tag">Chatbot</span><button class="btn btn-sm" data-export="faq" type="button" style="margin-left:auto">Export FAQ</button></div>
+          <div class="table-wrap">
+            <table>
+              <thead><tr><th>ID</th><th>à¤ªà¥à¤°à¤¶à¥à¤¨</th><th>à¤•à¥€à¤µà¤°à¥à¤¡</th><th>à¤¬à¥‰à¤Ÿà¤šà¥‡ à¤‰à¤¤à¥à¤¤à¤°</th><th class="num">à¤µà¤¾à¤ªà¤°</th></tr></thead>
+              <tbody id="faqTable"></tbody>
+            </table>
+          </div>
+          <div class="pager" id="pager-faqTable"></div>
+        </article>
+        <article class="card">
+          <div class="card-head"><h2>à¤¨à¤µà¥€à¤¨ FAQ à¤œà¥‹à¤¡à¤¾</h2></div>
+          <div class="field"><label for="faqQ">à¤ªà¥à¤°à¤¶à¥à¤¨</label><input type="text" id="faqQ"></div>
+          <div class="field" style="margin-top:10px"><label for="faqK">à¤•à¥€à¤µà¤°à¥à¤¡ (à¤¸à¥à¤µà¤²à¥à¤ªà¤µà¤¿à¤°à¤¾à¤®à¤¾à¤¨à¥‡)</label><input type="text" id="faqK"></div>
+          <div class="field" style="margin-top:10px"><label for="faqR">à¤¬à¥‰à¤Ÿà¤šà¥‡ à¤‰à¤¤à¥à¤¤à¤°</label><textarea id="faqR" rows="3"></textarea></div>
+          <button class="btn btn-primary" id="faqSaveBtn" type="button" style="margin-top:12px">FAQ à¤œà¤¤à¤¨ à¤•à¤°à¤¾</button>
+        </article>
+      </div>
+      <article class="card" id="cbDetailCard" style="display:none">
+        <div class="card-head"><h2>à¤¤à¤¿à¤•à¥€à¤Ÿà¤šà¥€ à¤®à¤¾à¤¹à¤¿à¤¤à¥€</h2><span class="tag" id="cbDetailId">â€”</span></div>
+        <div class="kv" id="cbDetail"></div>
+      </article>
+    </section>
+
+    <!-- ============ TICKETS ============ -->
+    <section class="view" id="view-tickets">
+      <div class="kpi-grid" id="tkKpis"></div>
+      <article class="card">
+        <div class="card-head"><h2>à¤¸à¤°à¥à¤µ Tickets</h2><span class="tag">Customer Care</span><button class="btn btn-sm" data-export="tickets" type="button" style="margin-left:auto">Export</button></div>
+        <div class="search-row">
+          <input type="search" id="tkSearch" placeholder="Ticket ID, à¤ªà¥à¤°à¤¶à¥à¤¨ à¤•à¤¿à¤‚à¤µà¤¾ à¤¸à¥à¤°à¥‹à¤¤ à¤¶à¥‹à¤§à¤¾â€¦">
+        </div>
+        <div class="table-wrap">
+          <table>
+            <thead><tr><th>Ticket ID</th><th>à¤ªà¥à¤°à¤¶à¥à¤¨</th><th>à¤¸à¥à¤°à¥‹à¤¤</th><th>à¤¸à¥à¤¥à¤¿à¤¤à¥€</th><th>à¤¤à¤¾à¤°à¥€à¤–</th><th>à¤µà¥‡à¤³</th><th>Action</th></tr></thead>
+            <tbody id="tkTable"></tbody>
+          </table>
+        </div>
+        <div class="pager" id="pager-tkTable"></div>
+      </article>
+    </section>
+
+    <!-- ============ REPORTS ============ -->
+    <section class="view" id="view-reports">
+      <div class="kpi-grid" id="rpKpis"></div>
+
+      <article class="card" style="margin-bottom:16px">
+        <div class="card-head"><h2>à¤…à¤¹à¤µà¤¾à¤² à¤«à¤¿à¤²à¥à¤Ÿà¤° à¤†à¤£à¤¿ à¤¡à¤¾à¤‰à¤¨à¤²à¥‹à¤¡</h2><span class="tag">Reports</span></div>
+        <div class="form-grid">
+          <div class="field">
+            <label for="rpType">à¤…à¤¹à¤µà¤¾à¤²à¤¾à¤šà¤¾ à¤ªà¥à¤°à¤•à¤¾à¤°</label>
+            <select id="rpType"></select>
+          </div>
+          <div class="field">
+            <label for="rpPeriod">à¤•à¤¾à¤²à¤¾à¤µà¤§à¥€</label>
+            <select id="rpPeriod">
+              <option value="today">à¤†à¤œ</option>
+              <option value="yesterday">à¤•à¤¾à¤²</option>
+              <option value="week">à¤¹à¤¾ à¤†à¤ à¤µà¤¡à¤¾ (à¤¶à¥‡à¤µà¤Ÿà¤šà¥‡ 7 à¤¦à¤¿à¤µà¤¸)</option>
+              <option value="month">à¤¹à¤¾ à¤®à¤¹à¤¿à¤¨à¤¾</option>
+              <option value="custom">à¤•à¤¸à¥à¤Ÿà¤® à¤¤à¤¾à¤°à¥€à¤–</option>
+            </select>
+          </div>
+          <div class="field">
+            <label for="rpFrom">à¤ªà¤¾à¤¸à¥‚à¤¨ (à¤•à¤¸à¥à¤Ÿà¤®)</label>
+            <input type="date" id="rpFrom">
+          </div>
+          <div class="field">
+            <label for="rpTo">à¤ªà¤°à¥à¤¯à¤‚à¤¤ (à¤•à¤¸à¥à¤Ÿà¤®)</label>
+            <input type="date" id="rpTo">
+          </div>
+          <div class="field">
+            <label for="rpFranchisee">à¤«à¥à¤°à¤à¤šà¤¾à¤¯à¤à¥€</label>
+            <select id="rpFranchisee"><option value="">à¤¸à¤°à¥à¤µ à¤«à¥à¤°à¤à¤šà¤¾à¤¯à¤à¥€</option></select>
+          </div>
+          <div class="field">
+            <label for="rpState">à¤°à¤¾à¤œà¥à¤¯</label>
+            <select id="rpState"><option value="">à¤¸à¤°à¥à¤µ à¤°à¤¾à¤œà¥à¤¯</option></select>
+          </div>
+          <div class="field field-full">
+            <label for="rpSearch">à¤¶à¥‹à¤§ (à¤«à¥à¤°à¤à¤šà¤¾à¤¯à¤à¥€ à¤¨à¤¾à¤µ, RMF à¤•à¥‹à¤¡, à¤¬à¤¿à¤²à¤¿à¤‚à¤— à¤•à¥à¤°., à¤‘à¤°à¥à¤¡à¤° à¤•à¥à¤°., à¤®à¥‹à¤¬à¤¾à¤ˆà¤²)</label>
+            <input type="search" id="rpSearch" placeholder="à¤‰à¤¦à¤¾. RMF-1024 / BL-2026-1004 / ORD-55012 / 919812345612">
+          </div>
+        </div>
+        <div style="display:flex;gap:10px;flex-wrap:wrap;margin-top:16px">
+          <button class="btn btn-primary" id="rpRunBtn" type="button">à¤…à¤¹à¤µà¤¾à¤² à¤ªà¤¹à¤¾</button>
+          <button class="btn" id="rpDownloadBtn" type="button">Download Excel (.xlsx)</button>
+          <button class="btn" id="rpCsvBtn" type="button">Download CSV</button>
+          <button class="btn" id="rpResetBtn" type="button">à¤«à¤¿à¤²à¥à¤Ÿà¤° à¤°à¤¿à¤¸à¥‡à¤Ÿ</button>
+          <button class="btn" data-action="send-summary" type="button">WhatsApp à¤µà¤° Summary à¤ªà¤¾à¤ à¤µà¤¾</button>
+        </div>
+      </article>
+
+      <article class="card" style="margin-bottom:16px">
+        <div class="card-head"><h2>à¤…à¤¹à¤µà¤¾à¤² à¤¨à¤¿à¤•à¤¾à¤²</h2><span class="tag" id="rpResultInfo">â€”</span></div>
+        <div class="table-wrap">
+          <table>
+            <thead id="rpTableHead"></thead>
+            <tbody id="rpTableBody"></tbody>
+          </table>
+        </div>
+        <div class="pager" id="pager-rpTableBody"></div>
+      </article>
+
+      <div class="grid grid-2-1">
+        <article class="card">
+          <div class="card-head"><h2>Daily Performance Report</h2><span class="tag" id="rpDateTag">à¤†à¤œ</span></div>
+          <div id="rpChart"></div>
+          <div class="chart-legend">
+            <span><i style="background:var(--blue)"></i>Dispatch</span>
+            <span><i style="background:var(--green)"></i>Delivered</span>
+            <span><i style="background:var(--amber)"></i>Pending</span>
+          </div>
+        </article>
+        <article class="card">
+          <div class="card-head"><h2>à¤…à¤¹à¤µà¤¾à¤² à¤¯à¤¾à¤¦à¥€</h2></div>
+          <div id="rpSections"></div>
+        </article>
+      </div>
+    </section>
+
+    <!-- ============ ZERO-ORDER ANALYSIS ============ -->
+    <section class="view" id="view-zeroorders">
+      <article class="card">
+        <div class="card-head">
+          <div>
+            <h2>Zero-Order / Dormant Franchisees Analysis</h2>
+            <p class="card-note" id="zoSubtitle" style="margin:4px 0 0">0 active franchisee(s) have 0 orders in the last 15 days.</p>
+          </div>
+        </div>
+        <div class="zo-controls">
+          <select id="zoWindow" aria-label="à¤•à¤¾à¤²à¤¾à¤µà¤§à¥€ à¤¨à¤¿à¤µà¤¡à¤¾">
+            <option value="15" selected>15 Days (Default)</option>
+            <option value="30">30 Days</option>
+            <option value="45">45 Days</option>
+            <option value="60">60 Days</option>
+            <option value="90">90 Days</option>
+          </select>
+          <input type="search" id="zoSearch" placeholder="Search franchisee, RMF, state...">
+          <button class="btn" id="zoAnalyzeBtn" type="button">Analyze</button>
+          <button class="btn btn-auto" id="zoAutoCallBtn" type="button">Auto-Call All (Dograh)</button>
+          <button class="btn btn-primary" id="zoDownloadBtn" type="button" data-export="zeroorders">Download Zero-Orders (.xlsx)</button>
+        </div>
+        <div class="table-wrap" style="margin-top:14px">
+          <table>
+            <thead>
+              <tr>
+                <th>RMF CODE</th><th>FRANCHISEE</th><th>STATE / CITY</th><th>DISTRIBUTOR</th><th>WHATSAPP</th>
+                <th>LAST ORDER DATE</th><th class="num">DAYS INACTIVE</th><th class="num">HISTORICAL BATCHES</th><th class="num">HISTORICAL VALUE</th><th>ACTION</th>
+              </tr>
+            </thead>
+            <tbody id="zoTable"></tbody>
+          </table>
+        </div>
+        <div class="pager" id="pager-zoTable"></div>
+        <p class="empty" id="zoEmpty" style="display:none">All master franchisees placed orders in this window.</p>
+      </article>
+    </section>
+
+    <!-- ============ STATE SETTINGS ============ -->
+    <section class="view" id="view-settings">
+      <div class="grid grid-2-1">
+        <article class="card">
+          <div class="card-head">
+            <h2>à¤°à¤¾à¤œà¥à¤¯à¤¨à¤¿à¤¹à¤¾à¤¯ Follow-up Settings</h2>
+            <button class="btn btn-sm" id="addStateBtn" type="button">+ à¤¨à¤µà¥€à¤¨ à¤°à¤¾à¤œà¥à¤¯ à¤œà¥‹à¤¡à¤¾</button>
+          </div>
+          <div class="form-grid">
+            <div class="field">
+              <label for="stateSelect">à¤°à¤¾à¤œà¥à¤¯ à¤¨à¤¿à¤µà¤¡à¤¾</label>
+              <select id="stateSelect"></select>
+            </div>
+            <div class="field">
+              <label for="stateLang">à¤­à¤¾à¤·à¤¾ (Language)</label>
+              <select id="stateLang">
+                <option value="mr">à¤®à¤°à¤¾à¤ à¥€ (mr)</option>
+                <option value="hi">à¤¹à¤¿à¤‚à¤¦à¥€ (hi)</option>
+                <option value="gu">à¤—à¥à¤œà¤°à¤¾à¤¤à¥€ (gu)</option>
+                <option value="en">English (en)</option>
+              </select>
+            </div>
+            <div class="field">
+              <label>à¤¦à¤¿à¤µà¤¸à¤¾à¤šà¤¾ à¤ªà¥à¤°à¤•à¤¾à¤°</label>
+              <div class="radio-row">
+                <label><input type="radio" name="dayType" value="calendar" id="dayCal" checked> Calendar Days</label>
+                <label><input type="radio" name="dayType" value="working" id="dayWork"> Working Days</label>
+              </div>
+            </div>
+            <div class="field">
+              <label for="escCallDays">Calling Escalation (à¤¦à¤¿à¤µà¤¸)</label>
+              <input type="number" id="escCallDays" min="1" max="90" value="7">
+            </div>
+            <div class="field">
+              <label for="firstDays">à¤ªà¤¹à¤¿à¤²à¤¾ Follow-up (à¤¦à¤¿à¤µà¤¸)</label>
+              <input type="number" id="firstDays" min="0" max="30">
+            </div>
+            <div class="field">
+              <label for="secondDays">à¤¦à¥à¤¸à¤°à¤¾ Follow-up (à¤¦à¤¿à¤µà¤¸)</label>
+              <input type="number" id="secondDays" min="1" max="60">
+            </div>
+            <div class="field">
+              <label for="firstTemplate">à¤ªà¤¹à¤¿à¤²à¤¾ WhatsApp Template</label>
+              <input type="text" id="firstTemplate">
+            </div>
+            <div class="field">
+              <label for="secondTemplate">à¤¦à¥à¤¸à¤°à¤¾ WhatsApp Template</label>
+              <input type="text" id="secondTemplate">
+            </div>
+            <div class="field">
+              <label for="waStart">WhatsApp à¤¸à¥à¤°à¥‚ à¤µà¥‡à¤³ (IST)</label>
+              <input type="number" id="waStart" min="0" max="23">
+            </div>
+            <div class="field">
+              <label for="waEnd">WhatsApp à¤¬à¤‚à¤¦ à¤µà¥‡à¤³ (IST)</label>
+              <input type="number" id="waEnd" min="1" max="24">
+            </div>
+            <div class="field">
+              <label for="callStart">Calling à¤¸à¥à¤°à¥‚ à¤µà¥‡à¤³ (IST)</label>
+              <input type="number" id="callStart" min="0" max="23" value="10">
+            </div>
+            <div class="field">
+              <label for="callEnd">Calling à¤¬à¤‚à¤¦ à¤µà¥‡à¤³ (IST)</label>
+              <input type="number" id="callEnd" min="1" max="24" value="19">
+            </div>
+            <div class="field-full">
+              <div class="switch"><span>à¤¸à¥à¤Ÿà¥à¤Ÿà¥€à¤šà¥à¤¯à¤¾ à¤¦à¤¿à¤µà¤¶à¥€ à¤ªà¥à¤¢à¥€à¤² à¤¦à¤¿à¤µà¤¶à¥€ à¤ªà¤¾à¤ à¤µà¤¾</span><input type="checkbox" id="skipHolidays"></div>
+            </div>
+            <div class="field-full">
+              <div class="switch"><span>YES à¤®à¤¿à¤³à¤¾à¤²à¥à¤¯à¤¾à¤¸ à¤ªà¥à¤¢à¥€à¤² Follow-up à¤¬à¤‚à¤¦ à¤•à¤°à¤¾</span><input type="checkbox" id="stopOnYes"></div>
+            </div>
+          </div>
+          <div style="display:flex;gap:10px;margin-top:16px;flex-wrap:wrap">
+            <button class="btn btn-primary" id="saveStateBtn" type="button">Save Settings</button>
+            <button class="btn" id="resetStateBtn" type="button">à¤ªà¥‚à¤°à¥à¤µà¥€à¤šà¥‡ à¤®à¥‚à¤²à¥à¤¯à¥‡</button>
+          </div>
+        </article>
+        <article class="card">
+          <div class="card-head"><h2>à¤¸à¤§à¥à¤¯à¤¾à¤šà¤¾ à¤¨à¤¿à¤¯à¤®</h2></div>
+          <div class="kv" id="statePreview"></div>
+          <p class="card-note">à¤¹à¥€ à¤®à¥‚à¤²à¥à¤¯à¥‡ PostgreSQL à¤®à¤§à¥€à¤² <code class="mono">cb_state_rules</code> à¤®à¤§à¥à¤¯à¥‡ à¤œà¤¤à¤¨ à¤¹à¥‹à¤¤à¤¾à¤¤ à¤†à¤£à¤¿ CB-02 à¤µ Dograh Calling à¤¸à¤¾à¤ à¥€ à¤µà¤¾à¤ªà¤°à¤²à¥€ à¤œà¤¾à¤¤à¤¾à¤¤.</p>
+        </article>
+      </div>
+    </section>
+
+    <!-- ============ ACTIVITY ============ -->
+    <section class="view" id="view-activity">
+      <article class="card">
+        <div class="card-head"><h2>Activity Logs</h2><span class="tag">à¤¶à¥‡à¤µà¤Ÿà¤šà¥à¤¯à¤¾ à¤¨à¥‹à¤‚à¤¦à¥€</span><button class="btn btn-sm" data-export="activity" type="button" style="margin-left:auto">Export</button></div>
+        <div class="search-row">
+          <input type="search" id="acSearch" placeholder="à¤•à¤¾à¤°à¥à¤¯ à¤•à¤¿à¤‚à¤µà¤¾ à¤µà¤¿à¤µà¤°à¤£ à¤¶à¥‹à¤§à¤¾â€¦">
+        </div>
+        <div class="table-wrap">
+          <table>
+            <thead><tr><th>à¤¦à¤¿à¤¨à¤¾à¤‚à¤• à¤µ à¤µà¥‡à¤³</th><th>à¤•à¤¾à¤°à¥à¤¯</th><th>à¤µà¤¿à¤µà¤°à¤£</th><th>à¤µà¤¾à¤ªà¤°à¤•à¤°à¥à¤¤à¤¾</th></tr></thead>
+            <tbody id="acTable"></tbody>
+          </table>
+        </div>
+        <div class="pager" id="pager-acTable"></div>
+      </article>
+    </section>
+
+    <!-- ============ SYSTEM & CONNECTIONS (SUPER ADMIN) ============ -->
+    <section class="view" id="view-n8n">
+      <div class="grid grid-2">
+        <article class="card">
+          <div class="card-head"><h2>à¤¸à¤¿à¤¸à¥à¤Ÿà¤® à¤¸à¥à¤¥à¤¿à¤¤à¥€ à¤µ à¤¨à¤¿à¤¯à¤‚à¤¤à¥à¤°à¤£</h2><span class="tag">Same-Origin</span></div>
+          <p class="card-note" style="margin-top:0">à¤¹à¤¾ à¤¡à¥…à¤¶à¤¬à¥‹à¤°à¥à¤¡ à¤¥à¥‡à¤Ÿ à¤¸à¤°à¥à¤µà¥à¤¹à¤°à¤šà¥à¤¯à¤¾ à¤¸à¥à¤°à¤•à¥à¤·à¤¿à¤¤ <code class="mono">/api/riyansh</code> à¤…â€à¥…à¤¡à¥‰à¤ªà¥à¤Ÿà¤°à¤¶à¥€ à¤œà¥‹à¤¡à¤²à¥‡à¤²à¤¾ à¤†à¤¹à¥‡ (à¤¸à¥‡à¤¶à¤¨ à¤•à¥à¤•à¥€à¤¦à¥à¤µà¤¾à¤°à¥‡ à¤¸à¤‚à¤°à¤•à¥à¤·à¤¿à¤¤).</p>
+          <div style="display:flex;gap:10px;margin-top:14px;flex-wrap:wrap">
+            <a class="btn btn-primary" href="/control-plane">Control Plane</a>
+            <a class="btn" href="/api-keys">API Keys &amp; n8n</a>
+            <a class="btn" href="/ops-classic">Classic Ops View</a>
+          </div>
+          <div class="codeblock" id="n8nLog" style="margin-top:14px">à¤•à¤¨à¥‡à¤•à¥à¤¶à¤¨: /api/riyansh (à¤¸à¥à¤°à¤•à¥à¤·à¤¿à¤¤)</div>
+        </article>
+        <article class="card">
+          <div class="card-head"><h2>à¤œà¥‹à¤¡à¤²à¥‡à¤²à¥‡ à¤…â€à¥…à¤¡à¥‰à¤ªà¥à¤Ÿà¤° à¤à¤‚à¤¡à¤ªà¥‰à¤‡à¤‚à¤Ÿà¥à¤¸</h2></div>
+          <div id="endpointList"></div>
+        </article>
+      </div>
+    </section>
+  </main>
+</div>
+
+<!-- Lightweight Modal for Ticket Replies, Dograh Audio & Quick Inputs -->
+<div class="ry-modal-backdrop" id="ryModalBackdrop" role="dialog" aria-modal="true" aria-labelledby="ryModalTitle">
+  <div class="ry-modal">
+    <div class="ry-modal-head">
+      <h3 id="ryModalTitle">à¤¤à¤ªà¤¶à¥€à¤²</h3>
+      <button class="btn btn-sm" id="ryModalClose" type="button">à¤¬à¤‚à¤¦ à¤•à¤°à¤¾ âœ•</button>
     </div>
+    <div id="ryModalBody"></div>
   </div>
+</div>
 
-  <script src="./xlsx-export.js"></script>
-  <script src="./app.js"></script>
+<div class="toast-wrap" id="toastWrap" aria-live="polite"></div>
+
+<script src="./xlsx-export.js"></script>
+<script src="./riyansh-app.js"></script>
 </body>
-
 </html>

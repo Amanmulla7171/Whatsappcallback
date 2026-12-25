@@ -40,6 +40,9 @@ export interface StateRuleRow {
   send_end_hour: number | null;
   call_start_hour: number | null;
   call_end_hour: number | null;
+  day_type?: string;
+  skip_holidays?: boolean;
+  stop_on_yes?: boolean;
   is_active: boolean;
   created_at: string;
   updated_at: string;
@@ -227,6 +230,9 @@ export class DatabasePool {
       send_end_hour?: number | null;
       call_start_hour?: number | null;
       call_end_hour?: number | null;
+      day_type?: string;
+      skip_holidays?: boolean;
+      stop_on_yes?: boolean;
       is_active?: boolean;
     }
   ): Promise<StateRuleRow | null> {
@@ -234,6 +240,9 @@ export class DatabasePool {
       if (v === null || v === undefined || Number.isNaN(Number(v))) return null;
       return Math.min(Math.max(Math.trunc(Number(v)), min), max);
     };
+    const dayType = String(input.day_type || 'calendar').toLowerCase() === 'working' ? 'working' : 'calendar';
+    const skipHolidays = input.skip_holidays !== false;
+    const stopOnYes = input.stop_on_yes !== false;
     const res = await this.getPool().query<StateRuleRow>(
       `WITH t AS (
          SELECT id FROM cb_tenants WHERE tenant_slug = $1 LIMIT 1
@@ -241,9 +250,10 @@ export class DatabasePool {
        INSERT INTO cb_state_rules (
          tenant_id, state_name, language_code, day3_template_name, day5_template_name,
          day3_wait_days, day5_wait_days, escalation_call_days,
-         send_start_hour, send_end_hour, call_start_hour, call_end_hour, is_active
+         send_start_hour, send_end_hour, call_start_hour, call_end_hour,
+         day_type, skip_holidays, stop_on_yes, is_active
        )
-       SELECT t.id, TRIM($2), TRIM($3), TRIM($4), TRIM($5), $6::int, $7::int, $8::int, $9::int, $10::int, $11::int, $12::int, COALESCE($13::boolean, TRUE)
+       SELECT t.id, TRIM($2), TRIM($3), TRIM($4), TRIM($5), $6::int, $7::int, $8::int, $9::int, $10::int, $11::int, $12::int, $13, $14::boolean, $15::boolean, COALESCE($16::boolean, TRUE)
        FROM t
        ON CONFLICT (tenant_id, state_name) DO UPDATE SET
          language_code = EXCLUDED.language_code,
@@ -256,6 +266,9 @@ export class DatabasePool {
          send_end_hour = EXCLUDED.send_end_hour,
          call_start_hour = EXCLUDED.call_start_hour,
          call_end_hour = EXCLUDED.call_end_hour,
+         day_type = EXCLUDED.day_type,
+         skip_holidays = EXCLUDED.skip_holidays,
+         stop_on_yes = EXCLUDED.stop_on_yes,
          is_active = EXCLUDED.is_active,
          updated_at = NOW()
        RETURNING *;`,
@@ -272,6 +285,9 @@ export class DatabasePool {
         normalizeOptInt(input.send_end_hour, 1, 24),
         normalizeOptInt(input.call_start_hour, 0, 23),
         normalizeOptInt(input.call_end_hour, 1, 24),
+        dayType,
+        skipHolidays,
+        stopOnYes,
         input.is_active !== false,
       ]
     );
@@ -1362,6 +1378,256 @@ export class DatabasePool {
       anyDay5Sent: Boolean(row.any_day5_sent),
       replyText,
     };
+  }
+
+  public async resolveRiyanshTenantSlug(requestedSlug?: string): Promise<string> {
+    const cleaned = String(requestedSlug || '').trim() || 'default-client';
+    if (!this.isConfigured()) return cleaned === 'riyansh' ? 'default-client' : cleaned;
+    try {
+      const pool = this.getPool();
+      if (cleaned !== 'riyansh') {
+        const check = await pool.query<{ tenant_slug: string }>(
+          'SELECT tenant_slug FROM cb_tenants WHERE tenant_slug = $1 LIMIT 1;',
+          [cleaned]
+        );
+        return check.rows[0]?.tenant_slug || 'default-client';
+      }
+      const res = await pool.query<{ tenant_slug: string; cnt: number }>(
+        `SELECT t.tenant_slug,
+                (SELECT COUNT(*)::int FROM cb_vendor_groups g WHERE g.tenant_id = t.id) AS cnt
+         FROM cb_tenants t
+         WHERE t.tenant_slug IN ('riyansh', 'default-client')
+         ORDER BY CASE WHEN t.tenant_slug = 'riyansh' AND (SELECT COUNT(*) FROM cb_vendor_groups g WHERE g.tenant_id = t.id) > 0 THEN 0
+                       WHEN t.tenant_slug = 'default-client' THEN 1
+                       ELSE 2 END
+         LIMIT 1;`
+      );
+      return res.rows[0]?.tenant_slug || 'default-client';
+    } catch {
+      return 'default-client';
+    }
+  }
+
+  public async fetchRiyanshDashboardData(opts: {
+    tenantSlug: string;
+    dateIso: string;
+    allowedStates?: string[];
+    rowLimit?: number;
+  }): Promise<{
+    tenant: Record<string, unknown> | null;
+    groups: Array<Record<string, unknown>>;
+    calls: Array<Record<string, unknown>>;
+    tickets: Array<Record<string, unknown>>;
+    faqs: Array<Record<string, unknown>>;
+    stateRules: StateRuleRow[];
+    uploads: Array<Record<string, unknown>>;
+    paymentsSummary: Record<string, unknown>;
+    botStats: Record<string, unknown>;
+  }> {
+    const pool = this.getPool();
+    const tenantRes = await pool.query<Record<string, unknown>>(
+      `SELECT id, tenant_slug, tenant_name, brand_name, brand_short_code, day3_wait_days, day5_wait_days,
+              zero_order_days, escalation_call_days, call_start_hour, call_end_hour,
+              auto_call_on_dispatch, auto_call_no_reply, auto_call_zero_order
+       FROM cb_tenants
+       WHERE tenant_slug = $1
+       LIMIT 1;`,
+      [opts.tenantSlug]
+    );
+    const tenant = tenantRes.rows[0] || null;
+    if (!tenant) {
+      return {
+        tenant: null,
+        groups: [],
+        calls: [],
+        tickets: [],
+        faqs: [],
+        stateRules: [],
+        uploads: [],
+        paymentsSummary: {},
+        botStats: {},
+      };
+    }
+
+    const tenantId = String(tenant.id);
+    const allowedArr = Array.isArray(opts.allowedStates)
+      ? opts.allowedStates.map(s => String(s).trim().toLowerCase()).filter(Boolean)
+      : [];
+    const limit = Math.min(Math.max(Number(opts.rowLimit) || 500, 50), 2000);
+
+    const [groupsRes, callsRes, ticketsRes, faqsRes, rulesRes, uploadsRes, payRes, botRes] = await Promise.all([
+      pool.query<Record<string, unknown>>(
+        `SELECT id, rmf_code, enterprise_name, whatsapp_no, state, city, distributor_name,
+                TO_CHAR(billing_date, 'YYYY-MM-DD') AS billing_date,
+                TO_CHAR((COALESCE(day5_sent_at, day3_sent_at, created_at) AT TIME ZONE 'Asia/Kolkata')::date, 'YYYY-MM-DD') AS activity_date,
+                dispatch_nos, invoice_nos, courier_names, total_amount,
+                followup_stage, status, wa_delivery_status,
+                day3_sent_at, day5_sent_at, last_reply_text, last_replied_at,
+                last_call_status, last_call_disposition, dispatch_call_status, escalation_call_status,
+                created_at, updated_at
+         FROM cb_vendor_groups
+         WHERE tenant_id = $1::uuid
+           AND (COALESCE(ARRAY_LENGTH($2::text[], 1), 0) = 0 OR LOWER(COALESCE(state, '')) = ANY($2::text[]))
+           AND (
+             billing_date >= ($3::date - INTERVAL '45 days')::date
+             OR (day3_sent_at AT TIME ZONE 'Asia/Kolkata')::date = $3::date
+             OR (day5_sent_at AT TIME ZONE 'Asia/Kolkata')::date = $3::date
+             OR (created_at AT TIME ZONE 'Asia/Kolkata')::date = $3::date
+           )
+         ORDER BY billing_date DESC, created_at DESC
+         LIMIT $4::int;`,
+        [tenantId, allowedArr, opts.dateIso, limit]
+      ),
+      pool.query<Record<string, unknown>>(
+        `SELECT id, group_id, rmf_code, enterprise_name, whatsapp_no, state, city,
+                trigger_reason, language_code, call_topic, call_status, call_disposition,
+                duration_sec, recording_url, transcript_url, transcript_text, ai_summary,
+                department_routed, workflow_run_id, workflow_run_name,
+                TO_CHAR((created_at AT TIME ZONE 'Asia/Kolkata')::date, 'YYYY-MM-DD') AS call_date,
+                TO_CHAR(created_at AT TIME ZONE 'Asia/Kolkata', 'HH12:MI AM') AS call_time,
+                created_at
+         FROM cb_call_logs
+         WHERE tenant_id = $1::uuid
+           AND (COALESCE(ARRAY_LENGTH($2::text[], 1), 0) = 0 OR LOWER(COALESCE(state, '')) = ANY($2::text[]))
+           AND created_at >= ($3::date - INTERVAL '30 days')
+         ORDER BY created_at DESC
+         LIMIT $4::int;`,
+        [tenantId, allowedArr, opts.dateIso, limit]
+      ),
+      pool.query<Record<string, unknown>>(
+        `SELECT id, ticket_number, group_id, call_log_id, rmf_code, enterprise_name,
+                whatsapp_no, state, city, distributor_name, source_channel, issue_category,
+                department, priority, status, language_code, original_message, ai_summary,
+                suggested_reply, media_urls_json, assigned_agent,
+                TO_CHAR((created_at AT TIME ZONE 'Asia/Kolkata')::date, 'YYYY-MM-DD') AS ticket_date,
+                TO_CHAR((created_at AT TIME ZONE 'Asia/Kolkata')::date, 'DD-MM-YYYY') AS ticket_date_dmy,
+                TO_CHAR(created_at AT TIME ZONE 'Asia/Kolkata', 'HH12:MI AM') AS ticket_time,
+                created_at, updated_at
+         FROM cb_support_tickets
+         WHERE tenant_id = $1::uuid
+           AND (COALESCE(ARRAY_LENGTH($2::text[], 1), 0) = 0 OR LOWER(COALESCE(state, '')) = ANY($2::text[]))
+         ORDER BY created_at DESC
+         LIMIT $3::int;`,
+        [tenantId, allowedArr, Math.min(limit, 300)]
+      ),
+      pool.query<Record<string, unknown>>(
+        `SELECT id, category, language_code, question, keywords, answer_text, hit_count, is_active, updated_at
+         FROM cb_faqs
+         WHERE tenant_id = $1::uuid AND is_active = TRUE
+         ORDER BY hit_count DESC, updated_at DESC
+         LIMIT 200;`,
+        [tenantId]
+      ),
+      pool.query<StateRuleRow>(
+        `SELECT * FROM cb_state_rules WHERE tenant_id = $1::uuid ORDER BY state_name ASC;`,
+        [tenantId]
+      ),
+      pool.query<Record<string, unknown>>(
+        `SELECT id, file_name, total_rows, grouped_vendors, skipped_rows, status,
+                TO_CHAR(created_at AT TIME ZONE 'Asia/Kolkata', 'DD-MM-YYYY HH24:MI') AS created_fmt,
+                created_at
+         FROM cb_uploads
+         WHERE tenant_id = $1::uuid
+         ORDER BY created_at DESC
+         LIMIT 25;`,
+        [tenantId]
+      ),
+      pool.query<Record<string, unknown>>(
+        `SELECT
+           COUNT(*)::int AS total_invoices,
+           COUNT(*) FILTER (WHERE current_status = 'PAID')::int AS paid_count,
+           COUNT(*) FILTER (WHERE current_status <> 'PAID')::int AS unpaid_count,
+           COALESCE(SUM(balance_due) FILTER (WHERE current_status <> 'PAID'), 0)::text AS pending_amount
+         FROM cb_payment_invoices
+         WHERE tenant_id = $1::uuid;`,
+        [tenantId]
+      ).catch(() => ({ rows: [{}] })),
+      pool.query<Record<string, unknown>>(
+        `SELECT
+           COUNT(*) FILTER (WHERE direction = 'INBOUND' AND (created_at AT TIME ZONE 'Asia/Kolkata')::date = $2::date)::int AS inbound_today,
+           COUNT(*) FILTER (WHERE direction = 'OUTBOUND' AND resolved_by LIKE '%BOT%' AND (created_at AT TIME ZONE 'Asia/Kolkata')::date = $2::date)::int AS bot_replies_today
+         FROM cb_message_logs
+         WHERE tenant_id = $1::uuid;`,
+        [tenantId, opts.dateIso]
+      ).catch(() => ({ rows: [{}] })),
+    ]);
+
+    return {
+      tenant,
+      groups: groupsRes.rows,
+      calls: callsRes.rows,
+      tickets: ticketsRes.rows,
+      faqs: faqsRes.rows,
+      stateRules: rulesRes.rows,
+      uploads: uploadsRes.rows,
+      paymentsSummary: payRes.rows[0] || {},
+      botStats: botRes.rows[0] || {},
+    };
+  }
+
+  public async searchRiyanshReportRows(opts: {
+    tenantSlug: string;
+    dateFrom: string;
+    dateTo: string;
+    state?: string;
+    franchisee?: string;
+    response?: string;
+    waStatus?: string;
+    orderDate?: string;
+    search?: string;
+    allowedStates?: string[];
+    limit?: number;
+  }): Promise<Array<Record<string, unknown>>> {
+    const pool = this.getPool();
+    const tenantRes = await pool.query<{ id: string }>(
+      'SELECT id FROM cb_tenants WHERE tenant_slug = $1 LIMIT 1;',
+      [opts.tenantSlug]
+    );
+    const tenantId = tenantRes.rows[0]?.id;
+    if (!tenantId) return [];
+
+    const allowedArr = Array.isArray(opts.allowedStates)
+      ? opts.allowedStates.map(s => String(s).trim().toLowerCase()).filter(Boolean)
+      : [];
+    const limit = Math.min(Math.max(Number(opts.limit) || 1000, 1), 10000);
+
+    const res = await pool.query<Record<string, unknown>>(
+      `SELECT g.id, g.rmf_code, g.enterprise_name, g.whatsapp_no, g.state, g.city, g.distributor_name,
+              TO_CHAR(g.billing_date, 'YYYY-MM-DD') AS billing_date,
+              TO_CHAR(COALESCE((COALESCE(g.day5_sent_at, g.day3_sent_at, g.created_at) AT TIME ZONE 'Asia/Kolkata')::date, g.billing_date), 'YYYY-MM-DD') AS row_date,
+              g.dispatch_nos, g.invoice_nos, g.courier_names, g.total_amount,
+              g.followup_stage, g.status, g.wa_delivery_status,
+              g.day3_sent_at, g.day5_sent_at, g.last_call_status, g.dispatch_call_status, g.escalation_call_status
+       FROM cb_vendor_groups g
+       WHERE g.tenant_id = $1::uuid
+         AND (COALESCE(ARRAY_LENGTH($2::text[], 1), 0) = 0 OR LOWER(COALESCE(g.state, '')) = ANY($2::text[]))
+         AND COALESCE((COALESCE(g.day5_sent_at, g.day3_sent_at, g.created_at) AT TIME ZONE 'Asia/Kolkata')::date, g.billing_date) BETWEEN $3::date AND $4::date
+         AND ($5 = '' OR LOWER(COALESCE(g.state, '')) = LOWER($5))
+         AND ($6 = '' OR LOWER(g.enterprise_name) = LOWER($6))
+         AND ($7 = '' OR g.billing_date = $7::date)
+         AND (
+           $8 = ''
+           OR g.enterprise_name ILIKE '%' || $8 || '%'
+           OR g.rmf_code ILIKE '%' || $8 || '%'
+           OR COALESCE(g.whatsapp_no, '') ILIKE '%' || $8 || '%'
+           OR g.invoice_nos ILIKE '%' || $8 || '%'
+           OR g.dispatch_nos ILIKE '%' || $8 || '%'
+         )
+       ORDER BY g.billing_date DESC, g.created_at DESC
+       LIMIT $9::int;`,
+      [
+        tenantId,
+        allowedArr,
+        opts.dateFrom,
+        opts.dateTo,
+        String(opts.state || '').trim(),
+        String(opts.franchisee || '').trim(),
+        /^\d{4}-\d{2}-\d{2}$/.test(String(opts.orderDate || '').trim()) ? String(opts.orderDate).trim() : '',
+        String(opts.search || '').trim(),
+        limit,
+      ]
+    );
+    return res.rows;
   }
 
   public async close(): Promise<void> {

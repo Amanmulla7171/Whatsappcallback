@@ -933,3 +933,13 @@ CREATE INDEX IF NOT EXISTS idx_cb_background_jobs_created
 INSERT INTO cb_schema_migrations (version, description)
 VALUES ('v8_product_readiness_scale', 'White-label tenant branding, WhatsApp media metadata, and Postgres-persisted background jobs')
 ON CONFLICT (version) DO NOTHING;
+
+-- 6l. Riyansh UI State-Rule Options (calendar/working day mode, skip holidays, stop on YES)
+ALTER TABLE cb_state_rules
+  ADD COLUMN IF NOT EXISTS day_type TEXT NOT NULL DEFAULT 'calendar',
+  ADD COLUMN IF NOT EXISTS skip_holidays BOOLEAN NOT NULL DEFAULT TRUE,
+  ADD COLUMN IF NOT EXISTS stop_on_yes BOOLEAN NOT NULL DEFAULT TRUE;
+
+INSERT INTO cb_schema_migrations (version, description)
+VALUES ('v9_riyansh_ui_adapter', 'State rule calendar/working day mode, skip_holidays, and stop_on_yes options for Riyansh UI')
+ON CONFLICT (version) DO NOTHING;

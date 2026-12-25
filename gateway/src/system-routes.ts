@@ -1113,11 +1113,11 @@ export async function handleSystemRoutes(
       return true;
     }
     if (method === 'POST' && url.pathname === '/api/system/payments/upload') {
-      await proxyToN8n(req, res, config, 'POST', '/webhook/cb-payment-upload', true);
+      await proxyToN8n(req, res, config, '/webhook/cb-payment-upload', true);
       return true;
     }
     if (method === 'POST' && url.pathname === '/api/system/payments/dispatch') {
-      await proxyToN8n(req, res, config, 'POST', '/webhook/cb-payment-dispatch', false);
+      await proxyToN8n(req, res, config, '/webhook/cb-payment-dispatch', false);
       return true;
     }
     if (

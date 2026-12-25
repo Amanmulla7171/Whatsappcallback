@@ -28,28 +28,32 @@ jobs:
         working-directory: gateway
         run: |
           npm ci --no-audit --no-fund
-          node --test test/gateway.spec.ts
+          npm test
 
       - name: Verify client-ui JS syntax & DOM IDs
         run: |
           node --check client-ui/app.js
-          node --check client-ui/xlsx-export.js
+          node --check client-ui/riyansh-app.js
           node << 'EOF'
           const fs = require('node:fs');
-          const html = fs.readFileSync('client-ui/index.html', 'utf8');
-          const cbHtml = fs.readFileSync('client-ui/callback.html', 'utf8');
-          const js = fs.readFileSync('client-ui/app.js', 'utf8');
-          const ids = new Set([
-            ...[...html.matchAll(/id="([^"]+)"/g)].map(m => m[1]),
-            ...[...cbHtml.matchAll(/id="([^"]+)"/g)].map(m => m[1]),
-          ]);
-          const used = [...js.matchAll(/getElementById\('([^']+)'\)/g)].map(m => m[1]);
-          const missing = [...new Set(used.filter(u => !ids.has(u)))];
-          if (missing.length) {
-            console.error('Missing DOM IDs:', missing);
-            process.exit(1);
+          function checkDom(htmlFiles, jsFile, matcher) {
+            const ids = new Set();
+            for (const f of htmlFiles) {
+              const html = fs.readFileSync(f, 'utf8');
+              for (const m of html.matchAll(/id="([^"]+)"/g)) ids.add(m[1]);
+            }
+            const js = fs.readFileSync(jsFile, 'utf8');
+            const used = [...js.matchAll(matcher)].map(m => m[1]);
+            const missing = [...new Set(used.filter(u => !ids.has(u)))];
+            if (missing.length) {
+              console.error(`Missing DOM IDs in ${htmlFiles.join('+')} for ${jsFile}:`, missing);
+              process.exit(1);
+            }
+            console.log(`DOM check passed for ${htmlFiles.join('+')} + ${jsFile}:`, ids.size, 'IDs');
           }
-          console.log('DOM check passed:', ids.size, 'IDs');
+          checkDom(['client-ui/ops-classic.html', 'client-ui/care.html', 'client-ui/payments.html'], 'client-ui/app.js', /getElementById\('([^']+)'\)/g);
+          checkDom(['client-ui/index.html'], 'client-ui/riyansh-app.js', /\$\('([^']+)'\)/g);
+          checkDom(['client-ui/callback.html'], 'client-ui/riyansh-app.js', /\$\('([^']+)'\)/g);
           EOF
 
       - name: Install Care Engine dependencies & run pytest

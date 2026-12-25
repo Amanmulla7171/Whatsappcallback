@@ -754,7 +754,7 @@ test('Meta Cloud API: quick-reply button payloads, HMAC signature, delivery stat
 
   const authRoot = await fetch(`${baseUrl}/`, { headers: { Cookie: cookiePair } });
   assert.equal(authRoot.status, 200);
-  assert.match(await authRoot.text(), /Live Vendor Dispatch Tracker/);
+  assert.match(await authRoot.text(), /Riyansh .*Smart Follow-up System/);
 
   // 3. Meta webhook rejects invalid signature and accepts valid HMAC + forwards buttonPayload & statuses
   const metaBodyObj = {
@@ -1547,11 +1547,11 @@ test('Dedicated /care portal serves care.html and CARE_MANAGER session preserves
   assert.equal(isRoleAllowed(parsed, ['SUPER_ADMIN', 'CALLBACK_MANAGER']), false);
 });
 
-test('All portals (index.html, callback.html, care.html, payments.html) boot app.js with zero null-DOM crashes & working Dark Mode toggle', async () => {
+test('All classic/dept portals (ops-classic.html, care.html, payments.html) boot app.js with zero null-DOM crashes & working Dark Mode toggle', async () => {
   const uiDir = path.resolve(import.meta.dirname, '../../client-ui');
   const appJs = fs.readFileSync(path.join(uiDir, 'app.js'), 'utf8');
 
-  for (const pageFile of ['index.html', 'callback.html', 'care.html', 'payments.html']) {
+  for (const pageFile of ['ops-classic.html', 'care.html', 'payments.html']) {
     const html = fs.readFileSync(path.join(uiDir, pageFile), 'utf8');
     const idSet = new Set<string>();
     for (const m of html.matchAll(/\bid="([^"]+)"/g)) {

@@ -56,6 +56,7 @@ import {
   renderLoginPage,
 } from './ui.ts';
 import { handleSystemRoutes } from './system-routes.ts';
+import { handleRiyanshRoutes } from './riyansh-routes.ts';
 import { logger } from './logger.ts';
 
 const MAX_BODY_BYTES = 5 * 1024 * 1024;
@@ -816,6 +817,17 @@ export function createHttpServer(
       return;
     }
 
+    // 7b. Riyansh Marathi Client UI Adapter Routes (/api/riyansh/*)
+    if (
+      await handleRiyanshRoutes(req, res, url, method, config, sender, settingsStore, {
+        db,
+        jobManager,
+        sendTemplate: executeOutboundTemplate,
+      })
+    ) {
+      return;
+    }
+
     const hasEnvDeptAdmins = envDeptAdmins.some(a => a.password.length > 0);
     const roleHomePath = (role?: string): string => {
       if (role === 'CALLBACK_MANAGER' || role === 'CALLBACK_OPERATOR') return '/callback';
@@ -1242,8 +1254,25 @@ export function createHttpServer(
       }
     }
 
+    if (method === 'GET' && url.pathname === '/riyansh-app.js') {
+      if (await serveStaticFile(res, path.join(config.CLIENT_UI_DIR, 'riyansh-app.js'), 'application/javascript; charset=utf-8')) {
+        return;
+      }
+    }
+
     if (method === 'GET' && url.pathname === '/xlsx-export.js') {
       if (await serveStaticFile(res, path.join(config.CLIENT_UI_DIR, 'xlsx-export.js'), 'application/javascript; charset=utf-8')) {
+        return;
+      }
+    }
+
+    if (method === 'GET' && url.pathname === '/ops-classic') {
+      if (session && !isRoleAllowed(session, ['SUPER_ADMIN'])) {
+        res.writeHead(302, { Location: roleHomePath(session.role) });
+        res.end();
+        return;
+      }
+      if (await serveStaticFile(res, path.join(config.CLIENT_UI_DIR, 'ops-classic.html'), 'text/html; charset=utf-8')) {
         return;
       }
     }
