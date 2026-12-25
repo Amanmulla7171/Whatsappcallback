@@ -564,11 +564,14 @@ export function buildRiyanshSnapshot(params: {
   const botTokensToday = Number(botStats.inbound_today || 0);
   const botSolvedToday = Number(botStats.bot_replies_today || 0);
 
+  const rawBrand = String(tenant?.brand_name || '').trim();
+  const displayBrand = !rawBrand || rawBrand === 'CB Ops Suite' ? 'Riyansh' : rawBrand;
+
   return {
     ok: true,
     date: dateIso,
     tenant: tenantSlug,
-    brandName: String(tenant?.brand_name || 'Riyansh'),
+    brandName: displayBrand,
     user: session
       ? {
           username: session.username,
@@ -586,17 +589,17 @@ export function buildRiyanshSnapshot(params: {
         { key: 'calling', label: 'आजचे कॉल', value: dcMappedCalls.length, total: Math.max(dcMappedCalls.length, totalDispatchDay), sub: 'Dispatch Day Calls', tone: 'teal', icon: 'phone' },
       ],
       workStatus: [
-        { label: 'Dispatch Calling', value: dcSuccess, total: Math.max(1, dcMappedCalls.length || totalDispatchDay), tone: 'green' },
-        { label: 'आजचे WhatsApp Follow-up', value: fuSent, total: Math.max(1, dueRows.length), tone: 'blue' },
-        { label: 'Chatbot Solved', value: tkSolved, total: Math.max(1, tkMapped.length), tone: 'teal' },
-        { label: 'AI Calling Resolved', value: aiAnswered, total: Math.max(1, aiCallsMapped.length), tone: 'amber' },
+        { label: 'Dispatch Calling', value: dcSuccess, total: dcMappedCalls.length || totalDispatchDay, tone: 'green' },
+        { label: 'आजचे WhatsApp Follow-up', value: fuSent, total: dueRows.length, tone: 'blue' },
+        { label: 'Chatbot Solved', value: tkSolved, total: tkMapped.length, tone: 'teal' },
+        { label: 'AI Calling Resolved', value: aiAnswered, total: aiCallsMapped.length, tone: 'amber' },
       ],
       todayTasks: [
-        { label: 'आजचे Vendor Calls', value: dcSuccess, total: Math.max(1, dcMappedCalls.length), tone: 'green' },
-        { label: 'पहिला WhatsApp Follow-up', value: groups.filter(g => g.day3_sent_at).length, total: Math.max(1, groups.length), tone: 'green' },
-        { label: 'दुसरा WhatsApp Follow-up', value: groups.filter(g => g.day5_sent_at).length, total: Math.max(1, groups.length), tone: 'amber' },
-        { label: 'Chatbot Questions', value: botTokensToday || tkMapped.length, total: Math.max(1, botTokensToday || tkMapped.length), tone: 'teal' },
-        { label: 'Solved by Bot', value: botSolvedToday || tkSolved, total: Math.max(1, botTokensToday || tkMapped.length), tone: 'blue' },
+        { label: 'आजचे Vendor Calls', value: dcSuccess, total: dcMappedCalls.length, tone: 'green' },
+        { label: 'पहिला WhatsApp Follow-up', value: groups.filter(g => g.day3_sent_at).length, total: groups.length, tone: 'green' },
+        { label: 'दुसरा WhatsApp Follow-up', value: groups.filter(g => g.day5_sent_at).length, total: groups.length, tone: 'amber' },
+        { label: 'Chatbot Questions', value: botTokensToday || tkMapped.length, total: botTokensToday || tkMapped.length, tone: 'teal' },
+        { label: 'Solved by Bot', value: botSolvedToday || tkSolved, total: botTokensToday || tkMapped.length, tone: 'blue' },
       ],
       bot: {
         tokens: botTokensToday || tkMapped.length,

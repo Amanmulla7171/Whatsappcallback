@@ -113,6 +113,7 @@ test('Riyansh UI portals (index.html and callback.html) match all DOM IDs and bo
 
   for (const pageFile of ['index.html', 'callback.html']) {
     const html = fs.readFileSync(path.join(uiDir, pageFile), 'utf8');
+    assert.ok(!html.includes('à¤') && !html.includes('â€“'), `${pageFile} contains UTF-8 mojibake`);
     const idSet = new Set<string>();
     for (const m of html.matchAll(/\bid="([^"]+)"/g)) {
       if (m[1]) idSet.add(m[1]);
