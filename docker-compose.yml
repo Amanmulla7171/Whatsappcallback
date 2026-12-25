@@ -6,6 +6,8 @@ services:
     image: postgres:16-alpine
     container_name: cb-postgres
     restart: unless-stopped
+    mem_limit: 512m
+    command: [ "postgres", "-c", "max_connections=200" ]
     environment:
       - POSTGRES_DB=${POSTGRES_DB:-dispatch_callback}
       - POSTGRES_USER=${POSTGRES_USER:-postgres}
@@ -38,6 +40,7 @@ services:
       dockerfile: Dockerfile
     container_name: cb-whatsapp-gateway
     restart: unless-stopped
+    mem_limit: 512m
     environment:
       - NODE_ENV=production
       - PORT=3000
@@ -116,6 +119,7 @@ services:
       dockerfile: Dockerfile
     container_name: cb-care-engine
     restart: unless-stopped
+    mem_limit: 1g
     environment:
       - PORT=8000
       - POSTGRES_HOST=${POSTGRES_HOST:-postgres}
@@ -157,6 +161,7 @@ services:
     image: n8nio/n8n:2.49.9
     container_name: cb-n8n-engine
     restart: unless-stopped
+    mem_limit: 1g
     environment:
       - GENERIC_TIMEZONE=${GENERIC_TIMEZONE:-Asia/Kolkata}
       - TZ=${GENERIC_TIMEZONE:-Asia/Kolkata}
@@ -206,6 +211,7 @@ services:
     image: caddy:2-alpine
     container_name: cb-caddy-tls
     restart: unless-stopped
+    mem_limit: 128m
     profiles: [ "tls" ]
     environment:
       - PORTAL_DOMAIN=${PORTAL_DOMAIN:-localhost}

@@ -1001,11 +1001,46 @@ Billing Date, Invoice No, Product Name, Qty, Amount, Dispatch Doc No</div>
     <section class="view" id="view-n8n">
       <div class="grid grid-2">
         <article class="card">
+          <div class="card-head"><h2>Go-Live Readiness व 1-Click Self-Test</h2><span class="tag" id="sysReadyScore">—</span></div>
+          <div class="kv" id="sysReadyList"><p class="empty">तपासणी लोड होत आहे…</p></div>
+          <div style="display:flex;gap:10px;margin-top:14px;flex-wrap:wrap">
+            <button class="btn btn-primary" id="sysSelfTestBtn" type="button">Run 1-Click Self-Test</button>
+            <button class="btn" id="sysReadyRefreshBtn" type="button">Readiness तपासा</button>
+          </div>
+          <div class="codeblock" id="sysSelfTestOut" style="margin-top:12px">Self-test चालवण्यासाठी वरचे बटण दाबा.</div>
+        </article>
+        <article class="card">
+          <div class="card-head"><h2>White-Label Branding व क्लायंट सेटअप</h2><span class="tag">Tenant</span></div>
+          <div class="form-grid">
+            <div class="field">
+              <label for="brandNameInput">कंपनी / ब्रँड नाव</label>
+              <input type="text" id="brandNameInput" placeholder="उदा. Riyansh Ops Suite">
+            </div>
+            <div class="field">
+              <label for="brandCodeInput">Short Code (2-3 अक्षरे)</label>
+              <input type="text" id="brandCodeInput" maxlength="4" placeholder="RY">
+            </div>
+            <div class="field field-full">
+              <label for="brandEmailInput">Support / Reports Email</label>
+              <input type="text" id="brandEmailInput" placeholder="support@company.com">
+            </div>
+            <div class="field-full">
+              <div class="switch"><span>Client Onboarding पूर्ण झाले</span><input type="checkbox" id="brandOnboardedChk"></div>
+            </div>
+          </div>
+          <div style="display:flex;gap:10px;margin-top:14px">
+            <button class="btn btn-primary" id="brandSaveBtn" type="button">Branding जतन करा</button>
+          </div>
+        </article>
+      </div>
+      <div class="grid grid-2">
+        <article class="card">
           <div class="card-head"><h2>सिस्टम स्थिती व नियंत्रण</h2><span class="tag">Same-Origin</span></div>
           <p class="card-note" style="margin-top:0">हा डॅशबोर्ड थेट सर्व्हरच्या सुरक्षित <code class="mono">/api/riyansh</code> अ‍ॅडॉप्टरशी जोडलेला आहे (सेशन कुकीद्वारे संरक्षित).</p>
           <div style="display:flex;gap:10px;margin-top:14px;flex-wrap:wrap">
             <a class="btn btn-primary" href="/control-plane">Control Plane</a>
             <a class="btn" href="/api-keys">API Keys &amp; n8n</a>
+            <a class="btn" href="/gateway">WhatsApp Cloud / QR</a>
             <a class="btn" href="/ops-classic">Classic Ops View</a>
           </div>
           <div class="codeblock" id="n8nLog" style="margin-top:14px">कनेक्शन: /api/riyansh (सुरक्षित)</div>
@@ -1015,6 +1050,48 @@ Billing Date, Invoice No, Product Name, Qty, Amount, Dispatch Doc No</div>
           <div id="endpointList"></div>
         </article>
       </div>
+      <article class="card" style="margin-top:16px">
+        <div class="card-head"><h2>Department Team Logins (RBAC)</h2><span class="tag">cb_users</span></div>
+        <div class="form-grid" style="margin-bottom:14px">
+          <div class="field">
+            <label for="tuUsername">Username (lowercase)</label>
+            <input type="text" id="tuUsername" placeholder="उदा. mh_callback_1">
+          </div>
+          <div class="field">
+            <label for="tuFullName">पूर्ण नाव</label>
+            <input type="text" id="tuFullName" placeholder="उदा. राहुल पाटील">
+          </div>
+          <div class="field">
+            <label for="tuPassword">Password (किमान 6 अक्षरे)</label>
+            <input type="password" id="tuPassword" placeholder="नवीन / अपडेट पासवर्ड">
+          </div>
+          <div class="field">
+            <label for="tuRole">Department Role</label>
+            <select id="tuRole">
+              <option value="CALLBACK_OPERATOR">CALLBACK_OPERATOR (/callback)</option>
+              <option value="CALLBACK_MANAGER">CALLBACK_MANAGER (/callback)</option>
+              <option value="CARE_AGENT">CARE_AGENT (/care)</option>
+              <option value="CARE_MANAGER">CARE_MANAGER (/care)</option>
+              <option value="ACCOUNTS_EXEC">ACCOUNTS_EXEC (/payments)</option>
+              <option value="ACCOUNTS_MANAGER">ACCOUNTS_MANAGER (/payments)</option>
+              <option value="SUPER_ADMIN">SUPER_ADMIN (/ सर्व पोर्टल्स)</option>
+            </select>
+          </div>
+          <div class="field field-full">
+            <label for="tuStates">Allowed States (पर्यायी, स्वल्पविरामाने विभक्त)</label>
+            <input type="text" id="tuStates" placeholder="उदा. Maharashtra, Gujarat (सर्व राज्यांसाठी रिकामे ठेवा)">
+          </div>
+        </div>
+        <div style="display:flex;gap:10px;margin-bottom:14px">
+          <button class="btn btn-primary" id="tuCreateBtn" type="button">युजर तयार / अपडेट करा</button>
+        </div>
+        <div class="table-wrap">
+          <table>
+            <thead><tr><th>Username</th><th>नाव</th><th>Role</th><th>Allowed States</th><th>स्थिती</th><th>कृती</th></tr></thead>
+            <tbody id="teamUsersTable"><tr><td colspan="6" class="empty">लोड होत आहे…</td></tr></tbody>
+          </table>
+        </div>
+      </article>
     </section>
   </main>
 </div>

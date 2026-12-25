@@ -100,7 +100,7 @@ docker exec -i \
   ' > "$TMP_CREDS"
 
 echo "========================================================"
-echo "  3. Preparing CB-00..CB-06 Workflows & Error Linking"
+echo "  3. Preparing CB-00..CB-08 Workflows & Error Linking"
 echo "========================================================"
 (
   for f in \
@@ -110,7 +110,9 @@ echo "========================================================"
     workflows/CB-03-reply-handler.json \
     workflows/CB-04-daily-report.json \
     workflows/CB-05-client-settings.json \
-    workflows/CB-06-calling-agent.json
+    workflows/CB-06-calling-agent.json \
+    workflows/CB-07-payment-upload.json \
+    workflows/CB-08-payment-dispatch.json
   do
     cat "$f"
     printf '\n===CB_SPLIT===\n'
@@ -125,7 +127,9 @@ echo "========================================================"
     "0NmCqbmJVVXI121x",
     "tF3spuxVW6Lb82q6",
     "cb05ClientSettings01",
-    "CB06CallingAgent01"
+    "CB06CallingAgent01",
+    "cb07PaymentUpload01",
+    "cb08PaymentSweep01"
   ];
   const out = rawList.filter(s => s.trim()).map((txt, idx) => {
     const wf = JSON.parse(txt);
@@ -159,6 +163,8 @@ WF_IDS=(
   "tF3spuxVW6Lb82q6"
   "cb05ClientSettings01"
   "CB06CallingAgent01"
+  "cb07PaymentUpload01"
+  "cb08PaymentSweep01"
 )
 for wfid in "${WF_IDS[@]}"; do
   echo "Publishing workflow $wfid..."
@@ -223,7 +229,16 @@ else
   assert_ok "CB-05 webhook + n8n Postgres credential ($CB05_RES)" 0
 fi
 
-# Test 3: Read-only DB & v5 Concurrency Schema Verification (no dummy rows written)
+# Test 3: CB-07 & CB-08 Payment Webhook Registration (non-destructive GET probe)
+CB07_PROBE=$(curl -sS "http://127.0.0.1:${N8N_PORT}/webhook/cb-payment-upload" || true)
+CB08_PROBE=$(curl -sS "http://127.0.0.1:${N8N_PORT}/webhook/cb-payment-dispatch" || true)
+if echo "$CB07_PROBE" | grep -qi "not registered for GET" && echo "$CB08_PROBE" | grep -qi "not registered for GET"; then
+  assert_ok "CB-07 & CB-08 Payment webhooks active & registered (read-only)" 1
+else
+  assert_ok "CB-07 & CB-08 Payment webhook registration (cb07=${CB07_PROBE}, cb08=${CB08_PROBE})" 0
+fi
+
+# Test 4: Read-only DB & v5 Concurrency Schema Verification (no dummy rows written)
 SCHEMA_RES=$(docker compose exec -T postgres psql -U "${POSTGRES_USER}" -d "${POSTGRES_DB}" -tAc \
   "SELECT (SELECT COUNT(*) FROM pg_indexes WHERE indexname = 'idx_cb_message_logs_inbound_wamid')
         + (SELECT COUNT(*) FROM information_schema.columns WHERE table_name = 'cb_tenants' AND column_name = 'max_concurrent_calls');" | tr -d '[:space:]' || echo "0")

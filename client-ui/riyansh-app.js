@@ -1060,12 +1060,79 @@
       '<div class="kv-row"><span>Calling वेळ</span><strong>' + esc(r.callStart ?? 10) + ':00 – ' + esc(r.callEnd ?? 19) + ':00</strong></div>';
   }
 
+  function isSuperAdminView() {
+    var u = state.data.user;
+    var portalMode = document.body && document.body.getAttribute ? document.body.getAttribute('data-portal') : '';
+    return !portalMode && (!u || u.role === 'SUPER_ADMIN');
+  }
+
+  async function loadReadinessPanel() {
+    if (!isSuperAdminView()) return;
+    try {
+      var res = await fetch('/api/system/readiness?tenant_slug=' + encodeURIComponent(state.tenant || 'default-client'));
+      if (!res.ok) return;
+      var d = await res.json();
+      if ($('sysReadyScore')) $('sysReadyScore').textContent = (d.readyScore || '0/0') + ' तयार';
+      var listEl = $('sysReadyList');
+      if (listEl && Array.isArray(d.checks)) {
+        listEl.innerHTML = d.checks.map(function (c) {
+          var badge = c.ok ? '<span class="badge ok">OK</span>' : '<span class="badge warn">ACTION</span>';
+          return '<div class="kv-row"><span><strong>' + esc(c.label) + '</strong><br><small style="color:var(--muted)">' + esc(c.detail || '') + '</small></span>' + badge + '</div>';
+        }).join('');
+      }
+    } catch (e) { /* keep silent if unprivileged */ }
+  }
+
+  async function loadBrandingPanel() {
+    try {
+      var res = await fetch('/api/system/branding?tenant_slug=' + encodeURIComponent(state.tenant || 'default-client'));
+      if (!res.ok) return;
+      var d = await res.json();
+      var b = d.branding || {};
+      if (b.brand_name && $('brandTitle')) {
+        $('brandTitle').textContent = b.brand_name;
+        if ($('brandMark')) $('brandMark').textContent = (b.brand_short_code || b.brand_name.charAt(0)).toUpperCase();
+      }
+      if ($('brandNameInput')) $('brandNameInput').value = b.brand_name || '';
+      if ($('brandCodeInput')) $('brandCodeInput').value = b.brand_short_code || '';
+      if ($('brandEmailInput')) $('brandEmailInput').value = b.support_email || '';
+      if ($('brandOnboardedChk')) $('brandOnboardedChk').checked = Boolean(b.onboarding_completed);
+    } catch (e) { /* ignore */ }
+  }
+
+  async function loadTeamUsersPanel() {
+    if (!isSuperAdminView()) return;
+    try {
+      var res = await fetch('/api/system/users?tenant_slug=' + encodeURIComponent(state.tenant || 'default-client'));
+      if (!res.ok) return;
+      var d = await res.json();
+      var users = Array.isArray(d.users) ? d.users : [];
+      var tb = $('teamUsersTable');
+      if (!tb) return;
+      tb.innerHTML = users.length ? users.map(function (u) {
+        var statesTxt = Array.isArray(u.allowed_states) && u.allowed_states.length ? u.allowed_states.join(', ') : 'सर्व राज्ये';
+        return '<tr><td class="mono">' + esc(u.username) + '</td><td>' + esc(u.full_name || '-') + '</td>' +
+          '<td><span class="badge info">' + esc(u.role) + '</span></td><td>' + esc(statesTxt) + '</td>' +
+          '<td>' + (u.is_active !== false ? '<span class="badge ok">Active</span>' : '<span class="badge mute">Disabled</span>') + '</td>' +
+          '<td><button class="btn btn-sm" type="button" data-del-user="' + esc(u.id) + '" data-del-name="' + esc(u.username) + '">हटवा</button></td></tr>';
+      }).join('') : '<tr><td colspan="6" class="empty">कोणतेही team users आढळले नाहीत.</td></tr>';
+    } catch (e) { /* ignore */ }
+  }
+
+  function loadAdminSystemData() {
+    if (!isSuperAdminView()) return;
+    loadReadinessPanel();
+    loadBrandingPanel();
+    loadTeamUsersPanel();
+  }
+
   function renderN8n() {
     if (!$('endpointList')) return;
     $('endpointList').innerHTML = ENDPOINTS.map(function (e) {
       return '<div class="endpoint"><span class="method' + (e.m === 'POST' ? ' post' : '') + '">' + e.m + '</span>' +
         '<code>' + esc(e.p) + '</code><small>' + esc(e.d) + '</small></div>';
     }).join('');
+    if (state.view === 'n8n') loadAdminSystemData();
   }
 
   function updateConn() {
@@ -1105,6 +1172,7 @@
     document.querySelectorAll('.nav-item').forEach(function (b) { b.classList.toggle('is-active', b.getAttribute('data-view') === v); });
     $('viewTitle').textContent = VIEWS[v].title;
     $('viewSub').textContent = v === 'dashboard' ? (marathiDate(state.date) + ' चा कामकाज आढावा') : VIEWS[v].sub;
+    if (v === 'n8n') loadAdminSystemData();
     if (typeof window.scrollTo === 'function') window.scrollTo({ top: 0, behavior: 'smooth' });
   }
 
@@ -1502,6 +1570,109 @@
       $('botAnswer').textContent = 'विचार करत आहे…';
       var r = await postAction('chat-test', { question: q });
       $('botAnswer').textContent = (r && r.answer) ? r.answer : 'उत्तर उपलब्ध नाही.';
+    });
+
+    $('sysReadyRefreshBtn').addEventListener('click', function () { loadAdminSystemData(); });
+
+    $('sysSelfTestBtn').addEventListener('click', async function () {
+      var out = $('sysSelfTestOut');
+      $('sysSelfTestBtn').disabled = true;
+      if (out) out.textContent = 'Self-test सुरू आहे…';
+      try {
+        var res = await fetch('/api/system/self-test?tenant_slug=' + encodeURIComponent(state.tenant || 'default-client'), { method: 'POST' });
+        var d = await res.json().catch(function () { return {}; });
+        if (out) {
+          var lines = Array.isArray(d.results)
+            ? d.results.map(function (r) { return (r.passed ? '[PASS] ' : '[FAIL] ') + r.suite; })
+            : [];
+          out.textContent = 'Passed: ' + (d.passedCount || 0) + '/' + (d.totalCount || 0) + (lines.length ? '\n' + lines.join('\n') : '');
+        }
+        toast(d.ok ? 'Self-test यशस्वी!' : 'काही तपासण्या अयशस्वी झाल्या.');
+        loadReadinessPanel();
+      } catch (err) {
+        if (out) out.textContent = 'Error: ' + (err.message || err);
+        toast('Self-test त्रुटी.');
+      } finally {
+        $('sysSelfTestBtn').disabled = false;
+      }
+    });
+
+    $('brandSaveBtn').addEventListener('click', async function () {
+      $('brandSaveBtn').disabled = true;
+      try {
+        var res = await fetch('/api/system/branding', {
+          method: 'PATCH',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({
+            tenant_slug: state.tenant || 'default-client',
+            brand_name: ($('brandNameInput').value || '').trim() || 'Riyansh',
+            brand_short_code: ($('brandCodeInput').value || '').trim() || 'RY',
+            support_email: ($('brandEmailInput').value || '').trim(),
+            onboarding_completed: $('brandOnboardedChk').checked
+          })
+        });
+        var d = await res.json().catch(function () { return {}; });
+        if (!res.ok) throw new Error(d.error || ('HTTP ' + res.status));
+        toast('Branding जतन झाले!');
+        loadBrandingPanel();
+      } catch (err) {
+        toast('Branding जतन फसले: ' + (err.message || err));
+      } finally {
+        $('brandSaveBtn').disabled = false;
+      }
+    });
+
+    $('tuCreateBtn').addEventListener('click', async function () {
+      var username = ($('tuUsername').value || '').trim().toLowerCase();
+      var fullName = ($('tuFullName').value || '').trim() || username;
+      var password = ($('tuPassword').value || '');
+      var role = ($('tuRole').value || 'CALLBACK_OPERATOR');
+      var allowedStates = ($('tuStates').value || '').trim();
+      if (!username) { toast('Username भरा.'); return; }
+      $('tuCreateBtn').disabled = true;
+      try {
+        var res = await fetch('/api/system/users', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({
+            tenant_slug: state.tenant || 'default-client',
+            username: username,
+            full_name: fullName,
+            ...(password ? { password: password } : {}),
+            role: role,
+            allowed_states: allowedStates
+          })
+        });
+        var d = await res.json().catch(function () { return {}; });
+        if (!res.ok) throw new Error(d.error || ('HTTP ' + res.status));
+        $('tuUsername').value = ''; $('tuFullName').value = ''; $('tuPassword').value = ''; $('tuStates').value = '';
+        toast('युजर जतन झाला: ' + username);
+        loadTeamUsersPanel();
+        loadReadinessPanel();
+      } catch (err) {
+        toast('युजर जतन फसले: ' + (err.message || err));
+      } finally {
+        $('tuCreateBtn').disabled = false;
+      }
+    });
+
+    $('teamUsersTable').addEventListener('click', async function (e) {
+      var btn = e.target.closest('[data-del-user]');
+      if (!btn) return;
+      var id = btn.getAttribute('data-del-user');
+      var uname = btn.getAttribute('data-del-name') || id;
+      try {
+        var res = await fetch('/api/system/users/' + encodeURIComponent(id) + '?tenant_slug=' + encodeURIComponent(state.tenant || 'default-client'), {
+          method: 'DELETE'
+        });
+        var d = await res.json().catch(function () { return {}; });
+        if (!res.ok) throw new Error(d.error || ('HTTP ' + res.status));
+        toast('युजर हटवला: ' + uname);
+        loadTeamUsersPanel();
+        loadReadinessPanel();
+      } catch (err) {
+        toast('हटवणे फसले: ' + (err.message || err));
+      }
     });
   }
 

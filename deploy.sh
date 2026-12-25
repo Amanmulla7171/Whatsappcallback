@@ -110,6 +110,21 @@ if [ "$GATEWAY_OK" -ne 1 ]; then
     exit 1
 fi
 
+# 5. Ensure helper scripts are executable & install daily DB backup cron if available
+[ -f scripts/backup_db.sh ] && chmod +x scripts/backup_db.sh || true
+[ -f scripts/vps-setup-and-test-n8n.sh ] && chmod +x scripts/vps-setup-and-test-n8n.sh || true
+BACKUP_CRON_STATUS="Skipped (crontab not found)"
+if command -v crontab >/dev/null 2>&1 && [ -f scripts/backup_db.sh ]; then
+    APP_DIR="$(pwd)"
+    EXISTING_CRON=$(crontab -l 2>/dev/null || true)
+    if echo "$EXISTING_CRON" | grep -q "scripts/backup_db.sh"; then
+        BACKUP_CRON_STATUS="Already scheduled"
+    else
+        (printf '%s\n' "$EXISTING_CRON"; echo "30 2 * * * ${APP_DIR}/scripts/backup_db.sh >> /var/log/cb_pg_backup.log 2>&1") | grep -v '^$' | crontab - || true
+        BACKUP_CRON_STATUS="Installed (02:30 daily -> /opt/cb-backups)"
+    fi
+fi
+
 SERVER_IP=$(curl -s -m 5 https://api.ipify.org || curl -s -m 5 https://ifconfig.me || echo "<YOUR-SERVER-IP>")
 
 echo ""
@@ -120,7 +135,8 @@ echo "1. Password-Protected Dashboard : http://${SERVER_IP}:${GATEWAY_PORT:-1300
 echo "   Login Password               : (set in .env DASHBOARD_PASSWORD)"
 echo ""
 echo "2. n8n Workflow Engine          : http://${SERVER_IP}:${N8N_PORT:-15678}"
-echo "   Workflows in ./workflows/    : CB-00 .. CB-06"
+echo "   Workflows in ./workflows/    : CB-00 .. CB-08"
+echo "   Daily Postgres Backup Cron   : ${BACKUP_CRON_STATUS}"
 echo ""
 echo "3. Customer Care & Dograh Engine: Internal http://care-engine:8000 (proxied via Gateway)"
 echo ""
