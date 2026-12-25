@@ -33,6 +33,8 @@ from .utils import compute_available_call_slots as _compute_available_call_slots
 from .utils import compute_sla_due as _compute_sla_due
 from .utils import is_small_talk_greeting as _is_small_talk_greeting
 from .utils import match_best_faq as _match_best_faq
+from .utils import render_payment_paid_message as _render_payment_paid_message
+from .utils import render_payment_unpaid_reminder as _render_payment_unpaid_reminder
 from .utils import match_best_faq_scored as _match_best_faq_scored
 from .zero_orders import fetch_zero_order_franchisees
 
@@ -3113,6 +3115,15 @@ class PaymentNotifyPaidRequest(BaseModel):
     limit: int = Field(default=200, ge=1, le=500)
 
 
+class PaymentNotifyUnpaidRequest(BaseModel):
+    tenant_slug: str = "default-client"
+    invoice_ids: list[str] = Field(default_factory=list)
+    ptp_due_only: bool = False
+    force_template: bool = False
+    custom_message: str | None = None
+    limit: int = Field(default=100, ge=1, le=300)
+
+
 class PaymentEnqueueCallsRequest(BaseModel):
     tenant_slug: str = "default-client"
     invoice_ids: list[str] = Field(default_factory=list)
@@ -3131,23 +3142,7 @@ class PaymentInvoicePatchRequest(BaseModel):
     collected_utr: str | None = None
     promise_to_pay_date: str | None = None
     vendor_remark: str | None = None
-
-
-def _render_payment_paid_message(template_str: str, inv: dict[str, Any]) -> str:
-    amt_val = float(inv.get("paid_amount") or inv.get("total_amount") or inv.get("invoice_amount") or 0)
-    replacements = {
-        "{{enterprise_name}}": str(inv.get("enterprise_name") or "Vendor"),
-        "{{rmf_code}}": str(inv.get("rmf_code") or "-"),
-        "{{invoice_no}}": str(inv.get("invoice_no") or "-"),
-        "{{amount}}": f"{amt_val:,.2f}",
-        "{{utr_no}}": str(inv.get("collected_utr") or inv.get("utr_no") or "-"),
-        "{{state}}": str(inv.get("state") or "-"),
-        "{{city}}": str(inv.get("city") or "-"),
-    }
-    msg = template_str
-    for token, value in replacements.items():
-        msg = msg.replace(token, value)
-    return msg
+    send_paid_receipt: bool = False
 
 
 @app.get("/api/payments/config")
@@ -3201,6 +3196,7 @@ def list_payment_invoices(
     state: str = "ALL",
     upload_id: str | None = None,
     ptp_filter: str = "ALL",
+    aging_filter: str = "ALL",
     search: str = "",
     limit: int = Query(default=200, ge=1, le=1000),
     offset: int = Query(default=0, ge=0),
@@ -3210,6 +3206,7 @@ def list_payment_invoices(
     call_status_norm = call_status.strip().upper()
     state_norm = state.strip()
     ptp_norm = ptp_filter.strip().upper()
+    aging_norm = aging_filter.strip().upper()
     q_like = f"%{search.strip()}%"
 
     with db.connection() as conn:
@@ -3221,6 +3218,7 @@ def list_payment_invoices(
                    p.balance_due AS pending_amount,
                    p.billing_date AS invoice_date,
                    p.excel_payment_status AS initial_status,
+                   GREATEST(0, ((NOW() AT TIME ZONE 'Asia/Kolkata')::date - COALESCE(p.due_date, p.billing_date, (p.created_at AT TIME ZONE 'Asia/Kolkata')::date)))::int AS aging_days,
                    c.workflow_run_id,
                    c.recording_url,
                    c.transcript_text,
@@ -3228,10 +3226,24 @@ def list_payment_invoices(
                    c.language_label AS call_language_label,
                    c.duration_sec AS call_duration_sec,
                    t.ticket_number AS care_ticket_number,
-                   t.status AS care_ticket_status
+                   t.status AS care_ticket_status,
+                   ml.message_body AS last_wa_reply_text,
+                   ml.media_id AS last_wa_media_id,
+                   ml.media_type AS last_wa_media_type,
+                   ml.created_at AS last_wa_reply_at
             FROM cb_payment_invoices p
             LEFT JOIN cb_call_logs c ON c.id = p.call_log_id
             LEFT JOIN cb_support_tickets t ON t.id = p.care_ticket_id
+            LEFT JOIN LATERAL (
+              SELECT m.message_body, m.media_id, m.media_type, m.created_at
+              FROM cb_message_logs m
+              WHERE m.tenant_id = p.tenant_id
+                AND m.direction = 'INBOUND'
+                AND LENGTH(REGEXP_REPLACE(COALESCE(p.whatsapp_no, ''), '\\D', '', 'g')) >= 10
+                AND RIGHT(REGEXP_REPLACE(COALESCE(m.whatsapp_no, ''), '\\D', '', 'g'), 10) = RIGHT(REGEXP_REPLACE(COALESCE(p.whatsapp_no, ''), '\\D', '', 'g'), 10)
+              ORDER BY m.created_at DESC
+              LIMIT 1
+            ) ml ON TRUE
             WHERE p.tenant_id = %s::uuid
               AND (%s = 'ALL' OR p.current_status = %s)
               AND (%s = 'ALL' OR p.call_status = %s)
@@ -3243,6 +3255,14 @@ def list_payment_invoices(
                 OR (%s = 'TODAY' AND p.promise_to_pay_date = (NOW() AT TIME ZONE 'Asia/Kolkata')::date)
                 OR (%s = 'OVERDUE' AND p.promise_to_pay_date < (NOW() AT TIME ZONE 'Asia/Kolkata')::date AND p.current_status <> 'PAID')
                 OR (%s = 'UPCOMING' AND p.promise_to_pay_date >= (NOW() AT TIME ZONE 'Asia/Kolkata')::date)
+              )
+              AND (
+                %s = 'ALL'
+                OR (%s = '0_7' AND p.current_status <> 'PAID' AND ((NOW() AT TIME ZONE 'Asia/Kolkata')::date - COALESCE(p.due_date, p.billing_date, (p.created_at AT TIME ZONE 'Asia/Kolkata')::date)) BETWEEN 0 AND 7)
+                OR (%s = '8_15' AND p.current_status <> 'PAID' AND ((NOW() AT TIME ZONE 'Asia/Kolkata')::date - COALESCE(p.due_date, p.billing_date, (p.created_at AT TIME ZONE 'Asia/Kolkata')::date)) BETWEEN 8 AND 15)
+                OR (%s = '16_30' AND p.current_status <> 'PAID' AND ((NOW() AT TIME ZONE 'Asia/Kolkata')::date - COALESCE(p.due_date, p.billing_date, (p.created_at AT TIME ZONE 'Asia/Kolkata')::date)) BETWEEN 16 AND 30)
+                OR (%s = '30_PLUS' AND p.current_status <> 'PAID' AND ((NOW() AT TIME ZONE 'Asia/Kolkata')::date - COALESCE(p.due_date, p.billing_date, (p.created_at AT TIME ZONE 'Asia/Kolkata')::date)) > 30)
+                OR (%s = 'BROKEN_PTP' AND p.current_status <> 'PAID' AND p.promise_to_pay_date < (NOW() AT TIME ZONE 'Asia/Kolkata')::date)
               )
               AND (
                 %s = '%%'
@@ -3284,6 +3304,12 @@ def list_payment_invoices(
                 ptp_norm,
                 ptp_norm,
                 ptp_norm,
+                aging_norm,
+                aging_norm,
+                aging_norm,
+                aging_norm,
+                aging_norm,
+                aging_norm,
                 q_like,
                 q_like,
                 q_like,
@@ -3312,7 +3338,24 @@ def list_payment_invoices(
               COUNT(*) FILTER (WHERE current_status = 'PTP_PROMISED' OR call_outcome = 'WILL_PAY_PTP')::int AS ptp_count,
               COUNT(*) FILTER (WHERE current_status = 'ALREADY_PAID_CLAIMED' OR call_outcome = 'ALREADY_PAID_UTR')::int AS utr_claimed_count,
               COUNT(*) FILTER (WHERE current_status = 'DISPUTED' OR call_outcome = 'BILLING_DISPUTE')::int AS disputed_count,
-              COUNT(*) FILTER (WHERE promise_to_pay_date = (NOW() AT TIME ZONE 'Asia/Kolkata')::date AND current_status <> 'PAID')::int AS ptp_due_today
+              COUNT(*) FILTER (WHERE promise_to_pay_date = (NOW() AT TIME ZONE 'Asia/Kolkata')::date AND current_status <> 'PAID')::int AS ptp_due_today,
+              COUNT(*) FILTER (WHERE promise_to_pay_date < (NOW() AT TIME ZONE 'Asia/Kolkata')::date AND current_status <> 'PAID')::int AS ptp_overdue,
+              COUNT(*) FILTER (WHERE current_status <> 'PAID' AND ((NOW() AT TIME ZONE 'Asia/Kolkata')::date - COALESCE(due_date, billing_date, (created_at AT TIME ZONE 'Asia/Kolkata')::date)) BETWEEN 0 AND 7)::int AS aging_0_7_count,
+              COALESCE(SUM(balance_due) FILTER (WHERE current_status <> 'PAID' AND ((NOW() AT TIME ZONE 'Asia/Kolkata')::date - COALESCE(due_date, billing_date, (created_at AT TIME ZONE 'Asia/Kolkata')::date)) BETWEEN 0 AND 7), 0)::numeric(14,2) AS aging_0_7_amount,
+              COUNT(*) FILTER (WHERE current_status <> 'PAID' AND ((NOW() AT TIME ZONE 'Asia/Kolkata')::date - COALESCE(due_date, billing_date, (created_at AT TIME ZONE 'Asia/Kolkata')::date)) BETWEEN 8 AND 15)::int AS aging_8_15_count,
+              COALESCE(SUM(balance_due) FILTER (WHERE current_status <> 'PAID' AND ((NOW() AT TIME ZONE 'Asia/Kolkata')::date - COALESCE(due_date, billing_date, (created_at AT TIME ZONE 'Asia/Kolkata')::date)) BETWEEN 8 AND 15), 0)::numeric(14,2) AS aging_8_15_amount,
+              COUNT(*) FILTER (WHERE current_status <> 'PAID' AND ((NOW() AT TIME ZONE 'Asia/Kolkata')::date - COALESCE(due_date, billing_date, (created_at AT TIME ZONE 'Asia/Kolkata')::date)) BETWEEN 16 AND 30)::int AS aging_16_30_count,
+              COALESCE(SUM(balance_due) FILTER (WHERE current_status <> 'PAID' AND ((NOW() AT TIME ZONE 'Asia/Kolkata')::date - COALESCE(due_date, billing_date, (created_at AT TIME ZONE 'Asia/Kolkata')::date)) BETWEEN 16 AND 30), 0)::numeric(14,2) AS aging_16_30_amount,
+              COUNT(*) FILTER (WHERE current_status <> 'PAID' AND ((NOW() AT TIME ZONE 'Asia/Kolkata')::date - COALESCE(due_date, billing_date, (created_at AT TIME ZONE 'Asia/Kolkata')::date)) > 30)::int AS aging_30_plus_count,
+              COALESCE(SUM(balance_due) FILTER (WHERE current_status <> 'PAID' AND ((NOW() AT TIME ZONE 'Asia/Kolkata')::date - COALESCE(due_date, billing_date, (created_at AT TIME ZONE 'Asia/Kolkata')::date)) > 30), 0)::numeric(14,2) AS aging_30_plus_amount_count,
+              COUNT(*) FILTER (WHERE current_status <> 'PAID' AND ((NOW() AT TIME ZONE 'Asia/Kolkata')::date - COALESCE(due_date, billing_date, (created_at AT TIME ZONE 'Asia/Kolkata')::date)) BETWEEN 0 AND 7)::int AS aging_0_7_count,
+              COALESCE(SUM(balance_due) FILTER (WHERE current_status <> 'PAID' AND ((NOW() AT TIME ZONE 'Asia/Kolkata')::date - COALESCE(due_date, billing_date, (created_at AT TIME ZONE 'Asia/Kolkata')::date)) BETWEEN 0 AND 7), 0)::numeric(14,2) AS aging_0_7_amount,
+              COUNT(*) FILTER (WHERE current_status <> 'PAID' AND ((NOW() AT TIME ZONE 'Asia/Kolkata')::date - COALESCE(due_date, billing_date, (created_at AT TIME ZONE 'Asia/Kolkata')::date)) BETWEEN 8 AND 15)::int AS aging_8_15_count,
+              COALESCE(SUM(balance_due) FILTER (WHERE current_status <> 'PAID' AND ((NOW() AT TIME ZONE 'Asia/Kolkata')::date - COALESCE(due_date, billing_date, (created_at AT TIME ZONE 'Asia/Kolkata')::date)) BETWEEN 8 AND 15), 0)::numeric(14,2) AS aging_8_15_amount,
+              COUNT(*) FILTER (WHERE current_status <> 'PAID' AND ((NOW() AT TIME ZONE 'Asia/Kolkata')::date - COALESCE(due_date, billing_date, (created_at AT TIME ZONE 'Asia/Kolkata')::date)) BETWEEN 16 AND 30)::int AS aging_16_30_count,
+              COALESCE(SUM(balance_due) FILTER (WHERE current_status <> 'PAID' AND ((NOW() AT TIME ZONE 'Asia/Kolkata')::date - COALESCE(due_date, billing_date, (created_at AT TIME ZONE 'Asia/Kolkata')::date)) BETWEEN 16 AND 30), 0)::numeric(14,2) AS aging_16_30_amount,
+              COUNT(*) FILTER (WHERE current_status <> 'PAID' AND ((NOW() AT TIME ZONE 'Asia/Kolkata')::date - COALESCE(due_date, billing_date, (created_at AT TIME ZONE 'Asia/Kolkata')::date)) > 30)::int AS aging_30_plus_count,
+              COALESCE(SUM(balance_due) FILTER (WHERE current_status <> 'PAID' AND ((NOW() AT TIME ZONE 'Asia/Kolkata')::date - COALESCE(due_date, billing_date, (created_at AT TIME ZONE 'Asia/Kolkata')::date)) > 30), 0)::numeric(14,2) AS aging_30_plus_amount
             FROM cb_payment_invoices
             WHERE tenant_id = %s::uuid
               AND (COALESCE(ARRAY_LENGTH(%s::text[], 1), 0) = 0 OR LOWER(COALESCE(state, '')) = ANY(%s::text[]))
@@ -3439,6 +3482,103 @@ async def notify_paid_payment_invoices(
     }
 
 
+@app.post("/api/payments/notify-unpaid")
+async def notify_unpaid_payment_invoices(
+    request: Request,
+    req: PaymentNotifyUnpaidRequest,
+) -> dict[str, Any]:
+    """Send polite WhatsApp payment reminder for UNPAID / PTP-due-today invoices before Voice escalation."""
+    allowed_states = _allowed_states_from_request(request)
+
+    def _load_due() -> tuple[dict[str, Any], list[dict[str, Any]]]:
+        with db.connection() as conn:
+            tenant, _ = _load_dograh_runtime(conn, req.tenant_slug)
+            rows = conn.execute(
+                """
+                SELECT p.*
+                FROM cb_payment_invoices p
+                WHERE p.tenant_id = %s::uuid
+                  AND p.current_status IN ('UNPAID', 'PARTIAL', 'OVERDUE', 'PTP_PROMISED')
+                  AND COALESCE(NULLIF(TRIM(p.whatsapp_no), ''), '') <> ''
+                  AND (COALESCE(ARRAY_LENGTH(%s::text[], 1), 0) = 0 OR p.id = ANY(%s::uuid[]))
+                  AND (NOT %s OR p.promise_to_pay_date <= (NOW() AT TIME ZONE 'Asia/Kolkata')::date)
+                  AND (COALESCE(ARRAY_LENGTH(%s::text[], 1), 0) = 0 OR LOWER(COALESCE(p.state, '')) = ANY(%s::text[]))
+                ORDER BY COALESCE(p.due_date, p.billing_date, p.created_at::date) ASC
+                LIMIT %s::int
+                """,
+                (
+                    tenant["id"],
+                    req.invoice_ids,
+                    req.invoice_ids or [],
+                    req.ptp_due_only,
+                    allowed_states,
+                    allowed_states,
+                    req.limit,
+                ),
+            ).fetchall()
+            return tenant, rows
+
+    tenant, due_rows = await asyncio.to_thread(_load_due)
+    if not due_rows:
+        return {"ok": True, "candidateCount": 0, "sentCount": 0, "failedCount": 0, "results": []}
+
+    sent_count = 0
+    failed_count = 0
+    results: list[dict[str, Any]] = []
+    for inv in due_rows:
+        msg_text = _render_payment_unpaid_reminder(inv, req.custom_message)
+        send_res = await _send_via_gateway(
+            phone_or_chat_id=str(inv["whatsapp_no"]),
+            text=msg_text,
+            is_support_alert=False,
+            use_template_if_expired=req.force_template,
+            buttons=[
+                {"id": f"PAY_UTR:{inv['id']}", "title": "Already Paid / UTR"},
+                {"id": f"PAY_PTP:{inv['id']}", "title": "Need More Time"},
+            ],
+        )
+        ok_sent = bool(send_res.get("ok"))
+        if ok_sent:
+            sent_count += 1
+        else:
+            failed_count += 1
+        err_msg = None if ok_sent else str((send_res.get("data") or {}).get("error") or send_res.get("error") or f"HTTP {send_res.get('status')}")
+
+        def _log_reminder(row: dict[str, Any] = inv, sent_ok: bool = ok_sent, err: str | None = err_msg) -> None:
+            with db.connection() as conn:
+                if sent_ok:
+                    conn.execute(
+                        """
+                        INSERT INTO cb_message_logs (tenant_id, direction, whatsapp_no, stage, message_body, resolved_by, delivery_status, status_updated_at)
+                        VALUES (%s::uuid, 'OUTBOUND', %s, 'PAYMENT_REMINDER', %s, 'PAYMENT_REMINDER', 'SENT', NOW())
+                        """,
+                        (tenant["id"], str(row.get("whatsapp_no") or ""), msg_text[:500]),
+                    )
+                conn.execute(
+                    """
+                    UPDATE cb_payment_invoices
+                    SET vendor_remark = COALESCE(NULLIF(%s, ''), vendor_remark),
+                        updated_at = NOW()
+                    WHERE id = %s::uuid
+                    """,
+                    (f"WA Reminder Sent ({datetime.now(timezone(timedelta(hours=5, minutes=30))).date().isoformat()})" if sent_ok else f"WA Reminder Failed: {(err or '')[:140]}", row["id"]),
+                )
+                conn.commit()
+
+        await asyncio.to_thread(_log_reminder)
+        results.append(
+            {
+                "invoiceId": str(inv["id"]),
+                "invoiceNo": inv.get("invoice_no"),
+                "whatsappNo": inv.get("whatsapp_no"),
+                "status": "SENT" if ok_sent else "FAILED",
+                "error": err_msg,
+            }
+        )
+
+    return {"ok": True, "candidateCount": len(due_rows), "sentCount": sent_count, "failedCount": failed_count, "results": results}
+
+
 @app.post("/api/payments/enqueue-calls")
 async def enqueue_payment_calls(request: Request, req: PaymentEnqueueCallsRequest) -> dict[str, Any]:
     return await enqueue_calling_batch(
@@ -3457,37 +3597,76 @@ async def enqueue_payment_calls(request: Request, req: PaymentEnqueueCallsReques
 
 
 @app.patch("/api/payments/invoices/{invoice_id}")
-def patch_payment_invoice(invoice_id: str, req: PaymentInvoicePatchRequest) -> dict[str, Any]:
-    with db.connection() as conn:
-        tenant, _ = _load_dograh_runtime(conn, req.tenant_slug)
-        updated = conn.execute(
-            """
-            UPDATE cb_payment_invoices
-            SET current_status = COALESCE(%s, current_status),
-                paid_amount = COALESCE(%s, paid_amount),
-                balance_due = COALESCE(%s, balance_due),
-                collected_utr = COALESCE(NULLIF(TRIM(%s), ''), collected_utr),
-                promise_to_pay_date = COALESCE(NULLIF(TRIM(%s), '')::date, promise_to_pay_date),
-                vendor_remark = COALESCE(%s, vendor_remark),
-                updated_at = NOW()
-            WHERE id = %s::uuid AND tenant_id = %s::uuid
-            RETURNING *, total_amount AS invoice_amount, balance_due AS pending_amount
-            """,
-            (
-                req.current_status.strip().upper() if req.current_status else None,
-                req.paid_amount,
-                req.pending_amount,
-                req.collected_utr,
-                req.promise_to_pay_date,
-                req.vendor_remark,
-                invoice_id,
-                tenant["id"],
-            ),
-        ).fetchone()
-        conn.commit()
-    if not updated:
-        raise HTTPException(status_code=404, detail="Payment invoice not found")
-    return {"ok": True, "invoice": updated}
+async def patch_payment_invoice(invoice_id: str, req: PaymentInvoicePatchRequest) -> dict[str, Any]:
+    def _update_row() -> tuple[dict[str, Any], dict[str, Any]]:
+        with db.connection() as conn:
+            tenant, _ = _load_dograh_runtime(conn, req.tenant_slug)
+            updated = conn.execute(
+                """
+                UPDATE cb_payment_invoices
+                SET current_status = COALESCE(%s, current_status),
+                    paid_amount = COALESCE(%s, paid_amount),
+                    balance_due = COALESCE(%s, balance_due),
+                    collected_utr = COALESCE(NULLIF(TRIM(%s), ''), collected_utr),
+                    promise_to_pay_date = COALESCE(NULLIF(TRIM(%s), '')::date, promise_to_pay_date),
+                    vendor_remark = COALESCE(%s, vendor_remark),
+                    updated_at = NOW()
+                WHERE id = %s::uuid AND tenant_id = %s::uuid
+                RETURNING *, total_amount AS invoice_amount, balance_due AS pending_amount
+                """,
+                (
+                    req.current_status.strip().upper() if req.current_status else None,
+                    req.paid_amount,
+                    req.pending_amount,
+                    req.collected_utr,
+                    req.promise_to_pay_date,
+                    req.vendor_remark,
+                    invoice_id,
+                    tenant["id"],
+                ),
+            ).fetchone()
+            conn.commit()
+        if not updated:
+            raise HTTPException(status_code=404, detail="Payment invoice not found")
+        return tenant, updated
+
+    tenant, updated = await asyncio.to_thread(_update_row)
+    paid_receipt_sent = False
+    if req.send_paid_receipt and str(updated.get("current_status") or "").upper() == "PAID" and str(updated.get("whatsapp_no") or "").strip():
+        template_name = str(tenant.get("payment_paid_template_name") or "cb_payment_paid_v1")
+        message_tmpl = str(tenant.get("payment_paid_message_template") or "")
+        rendered_text = _render_payment_paid_message(message_tmpl, updated)
+        send_res = await _send_via_gateway(
+            phone_or_chat_id=str(updated["whatsapp_no"]),
+            text=rendered_text,
+            is_support_alert=False,
+            use_template_if_expired=False,
+            template_name=None,
+        )
+        paid_receipt_sent = bool(send_res.get("ok"))
+        notify_status = "SENT" if paid_receipt_sent else "FAILED"
+
+        def _mark() -> dict[str, Any] | None:
+            with db.connection() as conn:
+                row = conn.execute(
+                    """
+                    UPDATE cb_payment_invoices
+                    SET wa_paid_notify_status = %s,
+                        wa_paid_notified_at = CASE WHEN %s = 'SENT' THEN NOW() ELSE wa_paid_notified_at END,
+                        updated_at = NOW()
+                    WHERE id = %s::uuid
+                    RETURNING *, total_amount AS invoice_amount, balance_due AS pending_amount
+                    """,
+                    (notify_status, notify_status, invoice_id),
+                ).fetchone()
+                conn.commit()
+                return row
+
+        refreshed = await asyncio.to_thread(_mark)
+        if refreshed:
+            updated = refreshed
+
+    return {"ok": True, "paidReceiptSent": paid_receipt_sent, "invoice": updated}
 
 
 @app.get("/api/payments/report-summary")
@@ -3515,7 +3694,15 @@ def payment_report_summary(
               COUNT(*) FILTER (WHERE current_status = 'ALREADY_PAID_CLAIMED')::int AS already_paid_claimed_count,
               COUNT(*) FILTER (WHERE current_status = 'DISPUTED')::int AS disputed_count,
               COUNT(*) FILTER (WHERE promise_to_pay_date = (NOW() AT TIME ZONE 'Asia/Kolkata')::date AND current_status <> 'PAID')::int AS ptp_due_today,
-              COUNT(*) FILTER (WHERE promise_to_pay_date < (NOW() AT TIME ZONE 'Asia/Kolkata')::date AND current_status <> 'PAID')::int AS ptp_overdue
+              COUNT(*) FILTER (WHERE promise_to_pay_date < (NOW() AT TIME ZONE 'Asia/Kolkata')::date AND current_status <> 'PAID')::int AS ptp_overdue,
+              COUNT(*) FILTER (WHERE current_status <> 'PAID' AND ((NOW() AT TIME ZONE 'Asia/Kolkata')::date - COALESCE(due_date, billing_date, (created_at AT TIME ZONE 'Asia/Kolkata')::date)) BETWEEN 0 AND 7)::int AS aging_0_7_count,
+              COALESCE(SUM(balance_due) FILTER (WHERE current_status <> 'PAID' AND ((NOW() AT TIME ZONE 'Asia/Kolkata')::date - COALESCE(due_date, billing_date, (created_at AT TIME ZONE 'Asia/Kolkata')::date)) BETWEEN 0 AND 7), 0)::numeric(14,2) AS aging_0_7_amount,
+              COUNT(*) FILTER (WHERE current_status <> 'PAID' AND ((NOW() AT TIME ZONE 'Asia/Kolkata')::date - COALESCE(due_date, billing_date, (created_at AT TIME ZONE 'Asia/Kolkata')::date)) BETWEEN 8 AND 15)::int AS aging_8_15_count,
+              COALESCE(SUM(balance_due) FILTER (WHERE current_status <> 'PAID' AND ((NOW() AT TIME ZONE 'Asia/Kolkata')::date - COALESCE(due_date, billing_date, (created_at AT TIME ZONE 'Asia/Kolkata')::date)) BETWEEN 8 AND 15), 0)::numeric(14,2) AS aging_8_15_amount,
+              COUNT(*) FILTER (WHERE current_status <> 'PAID' AND ((NOW() AT TIME ZONE 'Asia/Kolkata')::date - COALESCE(due_date, billing_date, (created_at AT TIME ZONE 'Asia/Kolkata')::date)) BETWEEN 16 AND 30)::int AS aging_16_30_count,
+              COALESCE(SUM(balance_due) FILTER (WHERE current_status <> 'PAID' AND ((NOW() AT TIME ZONE 'Asia/Kolkata')::date - COALESCE(due_date, billing_date, (created_at AT TIME ZONE 'Asia/Kolkata')::date)) BETWEEN 16 AND 30), 0)::numeric(14,2) AS aging_16_30_amount,
+              COUNT(*) FILTER (WHERE current_status <> 'PAID' AND ((NOW() AT TIME ZONE 'Asia/Kolkata')::date - COALESCE(due_date, billing_date, (created_at AT TIME ZONE 'Asia/Kolkata')::date)) > 30)::int AS aging_30_plus_count,
+              COALESCE(SUM(balance_due) FILTER (WHERE current_status <> 'PAID' AND ((NOW() AT TIME ZONE 'Asia/Kolkata')::date - COALESCE(due_date, billing_date, (created_at AT TIME ZONE 'Asia/Kolkata')::date)) > 30), 0)::numeric(14,2) AS aging_30_plus_amount
             FROM cb_payment_invoices
             WHERE tenant_id = %s::uuid
               AND created_at >= NOW() - (%s * INTERVAL '1 day')

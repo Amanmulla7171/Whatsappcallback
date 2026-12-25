@@ -1,635 +1,371 @@
 <!DOCTYPE html>
-<html lang="en" data-theme="light">
-
+<html lang="mr">
 <head>
-  <meta charset="UTF-8" />
-  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
-  <title>Customer Care Department &mdash; Omnichannel SLA Workspace</title>
-  <script>
-    (function () {
-      try {
-        var saved = localStorage.getItem('cb_portal_theme_v1');
-        var theme = saved === 'dark' || saved === 'light'
-          ? saved
-          : (window.matchMedia && window.matchMedia('(prefers-color-scheme: dark)').matches ? 'dark' : 'light');
-        document.documentElement.setAttribute('data-theme', theme);
-      } catch (e) { }
-    })();
-  </script>
-  <link rel="stylesheet" href="./styles.css" />
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<meta name="description" content="Riyansh Customer Care Desk | Customer Care Department">
+<title>Riyansh – Customer Care Desk</title>
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+<link href="https://fonts.googleapis.com/css2?family=Mukta:wght@400;500;600;700;800&family=Plus+Jakarta+Sans:wght@500;600;700;800&family=Azeret+Mono:wght@400;500&display=swap" rel="stylesheet">
+<style>
+:root{
+  --navy:#0d1f3a; --navy-2:#17365f; --navy-ink:#c3d3ea; --navy-dim:#8ea5c4;
+  --bg:#eef3fa; --surface:#ffffff; --surface-2:#f6f9fe;
+  --ink:#12233f; --muted:#5b6b86; --line:rgba(18,35,63,.10); --line-strong:rgba(18,35,63,.18);
+  --blue:#1b58c9; --blue-soft:#e6eefd;
+  --green:#0e8a5f; --green-soft:#e1f5ec;
+  --amber:#b0670a; --amber-soft:#fdf1dd;
+  --teal:#0d7490; --teal-soft:#dff0f6;
+  --red:#c0392b; --red-soft:#fbe9e6;
+  --slate:#64748b; --slate-soft:#eef1f6;
+  --radius:14px;
+  --shadow:0 1px 2px rgba(13,31,58,.05), 0 14px 30px -24px rgba(13,31,58,.5);
+  --font-body:'Mukta','Plus Jakarta Sans',system-ui,sans-serif;
+  --font-display:'Plus Jakarta Sans','Mukta',system-ui,sans-serif;
+  --font-mono:'Azeret Mono',ui-monospace,monospace;
+}
+*{box-sizing:border-box}
+html,body{margin:0;padding:0}
+body{
+  font-family:var(--font-body); color:var(--ink); font-size:15px; line-height:1.45;
+  background:
+    radial-gradient(1100px 520px at 88% -10%, #dce9fb 0%, transparent 62%),
+    radial-gradient(760px 420px at 2% 108%, #e2f2f5 0%, transparent 60%),
+    var(--bg);
+  min-height:100vh;
+}
+button,input,select,textarea{font:inherit;color:inherit}
+a{color:inherit}
+.app{display:grid;grid-template-columns:246px minmax(0,1fr);min-height:100vh}
+.sidebar{
+  position:sticky; top:0; align-self:start; height:100vh; overflow-y:auto;
+  background:linear-gradient(180deg,#0c1c35 0%,#12294b 60%,#16345e 100%);
+  color:var(--navy-ink); padding:18px 14px 16px; display:flex; flex-direction:column; gap:16px;
+}
+.brand{display:flex;align-items:center;gap:10px;padding:2px 6px 8px}
+.brand-mark{
+  width:38px;height:38px;border-radius:11px;display:grid;place-items:center;flex:none;
+  background:linear-gradient(140deg,#2f6fe0,#1b58c9); color:#fff;
+  font-family:var(--font-display); font-weight:800; font-size:20px;
+  box-shadow:inset 0 1px 0 rgba(255,255,255,.35);
+}
+.brand strong{display:block;font-family:var(--font-display);font-size:17px;letter-spacing:.2px;color:#fff;line-height:1.15}
+.brand span{display:block;font-size:12px;color:var(--navy-dim);letter-spacing:.3px}
+.nav{display:flex;flex-direction:column;gap:3px}
+.nav-label{font-size:11px;letter-spacing:.14em;text-transform:uppercase;color:var(--navy-dim);padding:8px 8px 4px}
+.nav-item{
+  display:flex;align-items:center;gap:10px;width:100%;text-align:left;text-decoration:none;
+  padding:9px 11px;border:0;border-radius:10px;background:transparent;color:var(--navy-ink);
+  cursor:pointer;font-size:14.5px;font-weight:500;transition:background .16s ease,color .16s ease;
+}
+.nav-item svg{width:18px;height:18px;flex:none;opacity:.9}
+.nav-item:hover{background:rgba(255,255,255,.08);color:#fff}
+.nav-item.is-active{background:linear-gradient(120deg,#2b6adf,#1b58c9);color:#fff;box-shadow:0 10px 22px -14px rgba(27,88,201,.9)}
+.side-foot{margin-top:auto;display:flex;flex-direction:column;gap:8px;padding-top:12px;border-top:1px solid rgba(255,255,255,.1)}
+.side-note{font-size:12px;color:var(--navy-dim);line-height:1.35}
+.side-ver{font-family:var(--font-mono);font-size:11px;color:var(--navy-dim)}
+.side-logout{width:100%;padding:7px 10px;border-radius:9px;border:1px solid rgba(255,255,255,.18);background:rgba(255,255,255,.07);color:#eef4ff;cursor:pointer;font-size:13px;font-weight:600;text-align:center}
+.side-logout:hover{background:rgba(255,255,255,.15)}
+.main{padding:22px 26px 40px;min-width:0}
+.topbar{display:flex;align-items:flex-end;justify-content:space-between;gap:18px;flex-wrap:wrap;margin-bottom:18px}
+.topbar h1{margin:0;font-size:27px;line-height:1.2;font-weight:800;letter-spacing:-.2px}
+.topbar p{margin:2px 0 0;color:var(--muted);font-size:14.5px}
+.top-actions{display:flex;align-items:center;gap:10px;flex-wrap:wrap}
+.pill{display:inline-flex;align-items:center;gap:7px;border-radius:999px;padding:7px 13px;font-size:13px;font-weight:600;border:1px solid var(--line);background:var(--surface)}
+.pill .dot{width:8px;height:8px;border-radius:50%;background:var(--slate)}
+.pill.is-live{background:var(--green-soft);border-color:rgba(14,138,95,.28);color:#0b6b4a}
+.pill.is-live .dot{background:var(--green)}
+.pill.is-demo{background:var(--amber-soft);border-color:rgba(176,103,10,.28);color:#8a5208}
+.pill.is-demo .dot{background:var(--amber)}
+.view{display:none}
+.view.is-active{display:block;animation:viewIn .25s ease both}
+@keyframes viewIn{from{opacity:0;transform:translateY(6px)}to{opacity:1;transform:none}}
+.grid{display:grid;gap:16px;margin-bottom:16px}
+.grid-2{grid-template-columns:repeat(2,minmax(0,1fr))}
+.grid-2-1{grid-template-columns:minmax(0,1.5fr) minmax(0,1fr)}
+.kpi-grid-6{display:grid;gap:12px;grid-template-columns:repeat(6,minmax(0,1fr));margin-bottom:16px}
+.kpi{display:flex;gap:10px;align-items:center;border-radius:var(--radius);padding:13px 14px;border:1px solid var(--line);box-shadow:var(--shadow)}
+.kpi-ico{width:36px;height:36px;border-radius:10px;display:grid;place-items:center;flex:none;background:#fff;border:1px solid var(--line)}
+.kpi-ico svg{width:18px;height:18px}
+.kpi-text{display:flex;flex-direction:column;min-width:0}
+.kpi-label{font-size:12.5px;color:var(--muted);font-weight:500;line-height:1.25}
+.kpi-value{font-family:var(--font-display);font-size:22px;font-weight:800;line-height:1.15;letter-spacing:-.4px}
+.kpi-sub{font-size:11.5px;color:var(--muted)}
+.kpi.tone-blue{background:linear-gradient(150deg,#eaf1fe,#f7faff)} .kpi.tone-blue .kpi-ico{color:var(--blue)}
+.kpi.tone-green{background:linear-gradient(150deg,#e4f6ee,#f7fdf9)} .kpi.tone-green .kpi-ico{color:var(--green)}
+.kpi.tone-amber{background:linear-gradient(150deg,#fdf1de,#fffaf2)} .kpi.tone-amber .kpi-ico{color:var(--amber)}
+.kpi.tone-teal{background:linear-gradient(150deg,#e2f2f8,#f6fbfd)} .kpi.tone-teal .kpi-ico{color:var(--teal)}
+.kpi.tone-red{background:linear-gradient(150deg,#fbeae7,#fff8f7)} .kpi.tone-red .kpi-ico{color:var(--red)}
+.kpi.tone-slate{background:linear-gradient(150deg,#eef1f7,#fafbfd)} .kpi.tone-slate .kpi-ico{color:var(--slate)}
+.card{background:var(--surface);border:1px solid var(--line);border-radius:var(--radius);padding:18px;box-shadow:var(--shadow);min-width:0}
+.card-head{display:flex;align-items:center;justify-content:space-between;gap:10px;margin-bottom:14px}
+.card-head h2{margin:0;font-size:16.5px;font-weight:700}
+.tag{font-family:var(--font-mono);font-size:11px;letter-spacing:.06em;text-transform:uppercase;color:var(--muted);background:var(--surface-2);border:1px solid var(--line);border-radius:999px;padding:3px 9px}
+.card-note{margin:10px 0 0;font-size:13px;color:var(--muted)}
+.btn{display:inline-flex;align-items:center;justify-content:center;gap:7px;border-radius:10px;padding:9px 15px;border:1px solid var(--line);background:var(--surface);cursor:pointer;font-size:14px;font-weight:600}
+.btn:hover{border-color:var(--line-strong)}
+.btn-primary{background:linear-gradient(120deg,#2b6adf,#1b58c9);border-color:#1b58c9;color:#fff}
+.btn-auto{background:var(--green);border-color:var(--green);color:#fff}
+.btn-sm{padding:6px 11px;font-size:13px;border-radius:9px}
+.btn:disabled{opacity:.55;cursor:not-allowed}
+.table-wrap{overflow-x:auto;border:1px solid var(--line);border-radius:12px;background:var(--surface)}
+table{width:100%;border-collapse:collapse;font-size:14px;min-width:540px}
+thead th{text-align:left;font-size:11.5px;letter-spacing:.08em;text-transform:uppercase;color:var(--muted);font-weight:700;padding:10px 14px;background:var(--surface-2);border-bottom:1px solid var(--line);white-space:nowrap}
+tbody td{padding:11px 14px;border-bottom:1px solid var(--line);vertical-align:middle}
+tbody tr:last-child td{border-bottom:0}
+tbody tr:hover{background:#f8fbff}
+td.num,th.num{text-align:right;font-family:var(--font-display);font-weight:700}
+.mono{font-family:var(--font-mono);font-size:12.5px;white-space:nowrap}
+.badge{display:inline-flex;align-items:center;gap:6px;border-radius:999px;padding:3px 10px;font-size:12.5px;font-weight:600;white-space:nowrap}
+.badge::before{content:"";width:6px;height:6px;border-radius:50%;background:currentColor}
+.badge.ok{background:var(--green-soft);color:#0b6b4a} .badge.warn{background:var(--amber-soft);color:#8a5208} .badge.bad{background:var(--red-soft);color:#9c2f23} .badge.info{background:var(--blue-soft);color:#17479f} .badge.mute{background:var(--slate-soft);color:#4b5a70}
+.zo-controls{display:flex;gap:10px;flex-wrap:wrap;align-items:center}
+.zo-controls select,.zo-controls input[type=search]{border:1px solid var(--line-strong);border-radius:10px;padding:9px 12px;background:var(--surface);outline:none;font-size:14px}
+.zo-controls input[type=search]{flex:1;min-width:200px}
+.form-grid{display:grid;gap:14px;grid-template-columns:repeat(2,minmax(0,1fr))}
+.field{display:flex;flex-direction:column;gap:6px;min-width:0}
+.field label{font-size:13px;font-weight:600;color:var(--muted)}
+.field input,.field select,.field textarea{width:100%;border:1px solid var(--line-strong);border-radius:10px;padding:9px 12px;background:var(--surface);outline:none}
+.field-full{grid-column:1/-1}
+.progress-list{display:flex;flex-direction:column;gap:14px}
+.prog-top{display:flex;justify-content:space-between;font-size:14px;margin-bottom:5px}
+.prog-track{height:9px;border-radius:999px;background:#e6ecf6;overflow:hidden}
+.prog-fill{display:block;height:100%;border-radius:999px;background:var(--blue)}
+.prog-fill.tone-green{background:var(--green)} .prog-fill.tone-amber{background:var(--amber)} .prog-fill.tone-red{background:var(--red)} .prog-fill.tone-teal{background:var(--teal)}
+.pager{display:flex;align-items:center;justify-content:flex-end;gap:8px;margin-top:12px;flex-wrap:wrap}
+.pager-info{font-size:13px;color:var(--muted);margin-right:auto}
+.empty{padding:22px 12px;text-align:center;color:var(--muted);font-size:14px}
+.kv{display:flex;flex-direction:column;gap:9px}
+.kv-row{display:flex;justify-content:space-between;gap:10px;border-bottom:1px dashed var(--line);padding-bottom:8px;font-size:14px}
+.kv-row:last-child{border-bottom:0;padding-bottom:0}
+.codeblock{background:#0f1f38;color:#d8e6fb;border-radius:11px;padding:12px 14px;font-family:var(--font-mono);font-size:12px;line-height:1.55;white-space:pre-wrap;overflow-wrap:anywhere;max-height:220px;overflow:auto}
+.ry-modal-backdrop{position:fixed;inset:0;background:rgba(13,31,58,.52);display:none;align-items:center;justify-content:center;padding:18px;z-index:80}
+.ry-modal-backdrop.is-open{display:flex}
+.ry-modal{background:var(--surface);border-radius:16px;max-width:720px;width:100%;max-height:92vh;overflow:auto;padding:20px 22px;box-shadow:0 24px 48px -18px rgba(13,31,58,.6);border:1px solid var(--line)}
+.ry-modal-head{display:flex;align-items:center;justify-content:space-between;gap:12px;margin-bottom:14px}
+.ry-modal-head h3{margin:0;font-size:18px}
+.toast-wrap{position:fixed;right:18px;bottom:18px;display:flex;flex-direction:column;gap:8px;z-index:90;max-width:340px}
+.toast{background:var(--navy);color:#eef4ff;border-radius:11px;padding:11px 14px;font-size:14px;box-shadow:0 18px 32px -18px rgba(0,0,0,.7)}
+@media (max-width:1320px){.kpi-grid-6{grid-template-columns:repeat(3,minmax(0,1fr))}}
+@media (max-width:1080px){.grid-2,.grid-2-1{grid-template-columns:1fr}}
+@media (max-width:900px){
+  .app{grid-template-columns:1fr}
+  .sidebar{position:static;height:auto;flex-direction:row;align-items:center;gap:12px;overflow-x:auto;padding:12px}
+  .nav{flex-direction:row;flex-wrap:nowrap;overflow-x:auto}
+  .nav-item{white-space:nowrap}
+  .nav-label,.side-foot{display:none}
+  .main{padding:16px}
+}
+@media (max-width:720px){.kpi-grid-6,.form-grid{grid-template-columns:1fr}}
+</style>
 </head>
-
 <body>
-  <div id="sidebarBackdrop" class="sidebar-backdrop hidden" aria-hidden="true"></div>
-
-  <div class="saas-layout" id="saasLayout">
-    <aside class="sidebar" id="appSidebar" aria-label="Customer Care Navigation">
-      <div class="sidebar-header">
-        <div class="brand-lockup">
-          <div class="brand-mark" aria-hidden="true">CC</div>
-          <div class="brand-text">
-            <span class="brand-name">Care Desk</span>
-            <span class="brand-sub">Customer Care Dept</span>
-          </div>
-        </div>
-        <button id="sidebarCollapseBtn" class="icon-btn sidebar-collapse-btn" type="button" title="Collapse sidebar"
-          aria-label="Collapse sidebar">
-          <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"
-            stroke-linecap="round" stroke-linejoin="round">
-            <rect width="18" height="18" x="3" y="3" rx="2" />
-            <path d="M9 3v18" />
-            <path d="m15 15-3-3 3-3" />
-          </svg>
-        </button>
-      </div>
-
-      <nav class="sidebar-nav tabs" role="tablist" aria-label="Customer Care Modules">
-        <div class="nav-group-label">Care Operations</div>
-
-        <button class="tab nav-item active" data-tab="care" type="button" role="tab" aria-selected="true">
-          <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
-            <path d="M21 15a2 2 0 0 1-2 2H7l-4 4V5a2 2 0 0 1 2-2h14a2 2 0 0 1 2 2z" />
-          </svg>
-          <span class="nav-label">Care Ticket Inbox</span>
-          <span class="nav-pill nav-pill-red" id="navCareCount">0</span>
-        </button>
-
-        <button class="tab nav-item" data-tab="faq" type="button" role="tab" aria-selected="false">
-          <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
-            <circle cx="12" cy="12" r="10" />
-            <path d="M9.09 9a3 3 0 0 1 5.83 1c0 2-3 3-3 3" />
-            <path d="M12 17h.01" />
-          </svg>
-          <span class="nav-label">FAQ Bot &amp; Macros</span>
-        </button>
-
-        <button class="tab nav-item" data-tab="calling" type="button" role="tab" aria-selected="false">
-          <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
-            <path d="M22 16.92v3a2 2 0 0 1-2.18 2 19.79 19.79 0 0 1-8.63-3.07 19.5 19.5 0 0 1-6-6 19.79 19.79 0 0 1-3.07-8.67A2 2 0 0 1 4.11 2h3a2 2 0 0 1 2 1.72 12.84 12.84 0 0 0 .7 2.81 2 2 0 0 1-.45 2.11L8.09 9.91a16 16 0 0 0 6 6l1.27-1.27a2 2 0 0 1 2.11-.45 12.84 12.84 0 0 0 2.81.7A2 2 0 0 1 22 16.92z" />
-          </svg>
-          <span class="nav-label">Voice Call Logs</span>
-          <span class="nav-pill nav-pill-amber" id="navCallingCount">0</span>
-        </button>
-
-        <div class="nav-group-label">MIS &amp; Exports</div>
-
-        <button class="tab nav-item" data-tab="reports" type="button" role="tab" aria-selected="false">
-          <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
-            <path d="M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8z" />
-            <polyline points="14 2 14 8 20 8" />
-          </svg>
-          <span class="nav-label">SLA &amp; Analytics</span>
-        </button>
-      </nav>
-
-      <div class="sidebar-footer">
-        <div class="sidebar-links hidden" id="superAdminLinksWrap">
-          <a href="/portal" class="sidebar-util-link" title="Full Multi-Department Suite">
-            <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
-              <path d="M5 12h14" />
-              <path d="m12 5 7 7-7 7" />
-            </svg>
-            <span class="nav-label">All Departments</span>
-          </a>
-          <a href="/callback" class="sidebar-util-link" title="Callback Service Portal">
-            <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
-              <path d="M16 21v-2a4 4 0 0 0-4-4H6a4 4 0 0 0-4 4v2" />
-              <circle cx="9" cy="7" r="4" />
-            </svg>
-            <span class="nav-label">Callback Portal</span>
-          </a>
-        </div>
-
-        <div class="sidebar-actions-bottom">
-          <button id="themeToggleBtn" class="btn btn-ghost btn-sm sidebar-theme-btn" type="button">
-            <svg id="themeIconSun" class="hidden" width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
-              <circle cx="12" cy="12" r="4" />
-            </svg>
-            <svg id="themeIconMoon" width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
-              <path d="M12 3a6 6 0 0 0 9 9 9 9 0 1 1-9-9Z" />
-            </svg>
-            <span id="themeToggleLabel" class="nav-label">Dark Mode</span>
-          </button>
-
-          <form id="portalLogoutForm" method="POST" action="/logout" style="margin:0; width:100%;">
-            <button class="btn btn-ghost btn-sm sidebar-lock-btn" type="submit" title="Sign Out">
-              <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
-                <rect width="18" height="11" x="3" y="11" rx="2" ry="2" />
-                <path d="M7 11V7a5 5 0 0 1 10 0v4" />
-              </svg>
-              <span class="nav-label">Sign Out</span>
-            </button>
-          </form>
-        </div>
-      </div>
-    </aside>
-
-    <div class="workspace-main">
-      <header class="topbar">
-        <div class="topbar-left">
-          <button id="mobileMenuBtn" class="icon-btn mobile-only" type="button" aria-label="Open menu">
-            <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
-              <line x1="4" x2="20" y1="12" y2="12" />
-              <line x1="4" x2="20" y1="6" y2="6" />
-              <line x1="4" x2="20" y1="18" y2="18" />
-            </svg>
-          </button>
-          <div>
-            <div class="page-breadcrumb">
-              <span id="activeDeptCrumb">Customer Care Department</span>
-              <span class="crumb-sep">/</span>
-              <span id="activeTenantCrumb">default-client</span>
-            </div>
-            <h1 id="activePageTitle">Customer Care Ticket Inbox</h1>
-          </div>
-        </div>
-
-        <div class="status-bar">
-          <span id="userIdentityBar" class="role-chip">
-            <span id="userDisplayName">Care Agent</span>
-            <span class="muted" id="userRoleBadge">CARE</span>
-            <span class="muted" id="userStateScopeBadge">• ALL States</span>
-          </span>
-          <button id="waStatusBtn" class="pill pill-warn" type="button">
-            <span class="dot"></span>
-            <span id="waStatusText">WhatsApp: Checking...</span>
-          </button>
-          <button id="exportXlsxTopBtn" class="btn btn-primary btn-sm" type="button">
-            <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
-              <path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4" />
-              <polyline points="7 10 12 15 17 10" />
-              <line x1="12" x2="12" y1="15" y2="3" />
-            </svg>
-            Export MIS (.xlsx)
-          </button>
-        </div>
-      </header>
-
-      <main class="container">
-        <!-- TAB 1: CUSTOMER CARE OMNICHANNEL INBOX -->
-        <section id="tab-care" class="tab-panel active">
-          <div class="kpi-grid">
-            <div class="kpi-card kpi-blue">
-              <div class="kpi-top"><span class="kpi-label">Open Tickets</span><span class="kpi-dot dot-blue"></span></div>
-              <strong class="kpi-value tabular" id="careKpiOpen">-</strong>
-              <span class="kpi-sub">Active care queue</span>
-            </div>
-            <div class="kpi-card kpi-red">
-              <div class="kpi-top"><span class="kpi-label">Urgent Open</span><span class="kpi-dot dot-red"></span></div>
-              <strong class="kpi-value tabular" id="careKpiUrgent">-</strong>
-              <span class="kpi-sub">2h SLA priority</span>
-            </div>
-            <div class="kpi-card kpi-amber">
-              <div class="kpi-top"><span class="kpi-label">SLA Breached</span><span class="kpi-dot dot-amber"></span></div>
-              <strong class="kpi-value tabular" id="careKpiBreached">-</strong>
-              <span class="kpi-sub">Overdue tickets</span>
-            </div>
-            <div class="kpi-card kpi-blue">
-              <div class="kpi-top"><span class="kpi-label">Logistics / Whse</span><span class="kpi-dot dot-blue"></span></div>
-              <strong class="kpi-value tabular"><span id="careKpiLogistics">-</span> / <span id="careKpiWarehouse">-</span></strong>
-              <span class="kpi-sub">Delay vs Stock claims</span>
-            </div>
-            <div class="kpi-card kpi-green">
-              <div class="kpi-top"><span class="kpi-label">Avg FRT / Resolved</span><span class="kpi-dot dot-green"></span></div>
-              <strong class="kpi-value tabular"><span id="careKpiFrt">-</span>m / <span id="careKpiResolved">-</span></strong>
-              <span class="kpi-sub">First response &amp; closed</span>
-            </div>
-            <div class="kpi-card kpi-green">
-              <div class="kpi-top"><span class="kpi-label">CSAT Rating</span><span class="kpi-dot dot-green"></span></div>
-              <strong class="kpi-value tabular" id="careKpiCsat">-</strong>
-              <span class="kpi-sub">Vendor satisfaction</span>
-            </div>
-          </div>
-
-          <div class="split-pane">
-            <div class="card pane-master">
-              <div class="card-head">
-                <div>
-                  <h2>Omnichannel Ticket Queue</h2>
-                  <p class="muted">Resilient LangGraph triage with auto-assign &amp; human takeover lock</p>
-                </div>
-                <div class="actions-row">
-                  <button id="careAutoAssignBtn" class="btn btn-primary btn-sm" type="button">Auto-Assign</button>
-                  <button id="careCheckSlaBtn" class="btn btn-ghost btn-sm" type="button">Run SLA Check</button>
-                  <button id="careRefreshBtn" class="btn btn-ghost btn-sm" type="button">Refresh</button>
-                </div>
-              </div>
-
-              <div class="multi-filter-bar">
-                <select id="careFilterDept" class="compact-select">
-                  <option value="ALL">All Departments</option>
-                  <option value="LOGISTICS">LOGISTICS</option>
-                  <option value="WAREHOUSE">WAREHOUSE</option>
-                  <option value="SUPPORT">SUPPORT</option>
-                  <option value="ACCOUNTS">ACCOUNTS</option>
-                </select>
-                <select id="careFilterStatus" class="compact-select">
-                  <option value="ALL">All Statuses</option>
-                  <option value="OPEN">OPEN</option>
-                  <option value="IN_PROGRESS">IN_PROGRESS</option>
-                  <option value="WAITING_VENDOR">WAITING_VENDOR</option>
-                  <option value="RESOLVED">RESOLVED</option>
-                  <option value="CLOSED">CLOSED</option>
-                </select>
-                <select id="careFilterPriority" class="compact-select">
-                  <option value="ALL">All Priorities</option>
-                  <option value="URGENT">URGENT</option>
-                  <option value="HIGH">HIGH</option>
-                  <option value="MEDIUM">MEDIUM</option>
-                  <option value="LOW">LOW</option>
-                </select>
-                <select id="careFilterSla" class="compact-select">
-                  <option value="ALL">All SLA</option>
-                  <option value="TRUE">SLA Breached</option>
-                  <option value="FALSE">Within SLA</option>
-                </select>
-                <select id="careFilterAgent" class="compact-select">
-                  <option value="ALL">All Assignees</option>
-                  <option value="UNASSIGNED">Unassigned Only</option>
-                  <option value="MINE">My Assigned</option>
-                </select>
-                <input id="careFilterSearch" class="compact-date" type="search" placeholder="Search ticket #, vendor..." style="min-width:150px;" />
-              </div>
-
-              <div class="table-wrap">
-                <table class="data-table">
-                  <thead>
-                    <tr>
-                      <th>Ticket &amp; Dept</th>
-                      <th>Vendor / Location</th>
-                      <th>Quoted Issue</th>
-                      <th>Priority / SLA</th>
-                      <th>Status</th>
-                    </tr>
-                  </thead>
-                  <tbody id="careTicketsBody">
-                    <tr><td colspan="5" class="empty-cell">Loading Customer Care queue...</td></tr>
-                  </tbody>
-                </table>
-              </div>
-            </div>
-
-            <div class="card pane-detail">
-              <div class="card-head care-sticky-head">
-                <div>
-                  <h2 id="careDetailTitle">Select a Ticket to Inspect &amp; Reply</h2>
-                  <p class="muted" id="careDetailMeta">Click any ticket row on the left to inspect issue timeline, item claims &amp; reply via WhatsApp.</p>
-                </div>
-                <div class="actions-row">
-                  <span id="careCollisionBanner" class="pill pill-warn hidden"></span>
-                  <span id="careWindowBadge" class="care-window-exp hidden">Checking 24h Window</span>
-                </div>
-              </div>
-
-              <div id="careDetailEmpty" class="empty-state-box">
-                <div class="empty-title">No Ticket Selected</div>
-                <p class="muted">Select a ticket to inspect WhatsApp history, add private internal notes, apply canned macros, or send a reply.</p>
-              </div>
-
-              <div id="careDetailPanel" class="hidden">
-                <blockquote id="careDetailMsg" class="quote-box" style="margin-bottom:10px;"></blockquote>
-                <div class="ai-summary-strip">
-                  <strong>AI Triage Summary:</strong> <span id="careDetailSummary">-</span>
-                </div>
-
-                <div class="form-grid-3">
-                  <div>
-                    <label for="careEditDept">Department</label>
-                    <select id="careEditDept">
-                      <option value="LOGISTICS">LOGISTICS</option>
-                      <option value="WAREHOUSE">WAREHOUSE</option>
-                      <option value="SUPPORT">SUPPORT</option>
-                      <option value="ACCOUNTS">ACCOUNTS</option>
-                    </select>
-                  </div>
-                  <div>
-                    <label for="careEditPriority">Priority</label>
-                    <select id="careEditPriority">
-                      <option value="URGENT">URGENT</option>
-                      <option value="HIGH">HIGH</option>
-                      <option value="MEDIUM">MEDIUM</option>
-                      <option value="LOW">LOW</option>
-                    </select>
-                  </div>
-                  <div>
-                    <label for="careEditStatus">Status</label>
-                    <select id="careEditStatus">
-                      <option value="OPEN">OPEN</option>
-                      <option value="IN_PROGRESS">IN_PROGRESS</option>
-                      <option value="WAITING_VENDOR">WAITING_VENDOR</option>
-                      <option value="RESOLVED">RESOLVED</option>
-                      <option value="CLOSED">CLOSED</option>
-                    </select>
-                  </div>
-                </div>
-
-                <div class="form-grid-2">
-                  <div>
-                    <label for="careEditAgent">Assigned Agent</label>
-                    <input id="careEditAgent" type="text" placeholder="Agent username" />
-                  </div>
-                  <div>
-                    <label for="careEditResolution">Resolution Code</label>
-                    <select id="careEditResolution">
-                      <option value="">(None / Pending)</option>
-                      <option value="RESOLVED_DELIVERED">RESOLVED_DELIVERED</option>
-                      <option value="DELIVERED_CONFIRMED">DELIVERED_CONFIRMED</option>
-                      <option value="REPLACEMENT_DISPATCHED">REPLACEMENT_DISPATCHED</option>
-                      <option value="REPLACEMENT_SENT">REPLACEMENT_SENT</option>
-                      <option value="CREDIT_NOTE_RAISED">CREDIT_NOTE_RAISED</option>
-                      <option value="CREDIT_NOTE_ISSUED">CREDIT_NOTE_ISSUED</option>
-                      <option value="COURIER_FOLLOWUP_DONE">COURIER_FOLLOWUP_DONE</option>
-                      <option value="COURIER_FOLLOWUP">COURIER_FOLLOWUP</option>
-                      <option value="CLOSED_UNREACHABLE">CLOSED_UNREACHABLE</option>
-                    </select>
-                  </div>
-                </div>
-
-                <div class="actions-row" style="justify-content:space-between; margin-bottom:12px;">
-                  <div>
-                    <label class="checkbox-row" style="margin-bottom:4px;">
-                      <input id="careSyncGroupYes" type="checkbox" />
-                      <span>Close-loop mark dispatch batch as <strong>YES (Arrived)</strong> when resolved</span>
-                    </label>
-                    <label class="checkbox-row" style="margin-bottom:0;">
-                      <input id="careSendCsat" type="checkbox" checked />
-                      <span>Send <strong>WhatsApp CSAT Check</strong> (Yes / Reopen) when marked RESOLVED</span>
-                    </label>
-                  </div>
-                  <button id="careSaveTicketBtn" class="btn btn-primary btn-sm" type="button">Save Ticket Update</button>
-                </div>
-
-                <div class="composer-box">
-                  <div class="actions-row" style="justify-content:space-between; margin-bottom:6px;">
-                    <label for="careReplyText" style="margin-bottom:0;">WhatsApp Reply Composer (auto-switches to Utility Template if &gt; 24h)</label>
-                    <select id="careMacroSelect" class="compact-select" title="Insert Canned Macro">
-                      <option value="">Insert Canned Macro...</option>
-                    </select>
-                  </div>
-                  <textarea id="careReplyText" rows="3" placeholder="Type WhatsApp message to vendor..."></textarea>
-                  <div class="actions-row" style="justify-content:space-between;">
-                    <select id="careReplyStatusSelect" class="compact-select">
-                      <option value="WAITING_VENDOR">Set Status: WAITING_VENDOR</option>
-                      <option value="IN_PROGRESS">Set Status: IN_PROGRESS</option>
-                      <option value="RESOLVED">Set Status: RESOLVED</option>
-                    </select>
-                    <button id="careSendReplyBtn" class="btn btn-green btn-sm" type="button">Send WhatsApp Reply</button>
-                  </div>
-                </div>
-
-                <div class="composer-box" style="margin-top:10px; border-color:rgba(217,119,6,.35);">
-                  <label for="careInternalNoteText">Private Internal Department Note (never sent to vendor)</label>
-                  <div class="actions-row">
-                    <input id="careInternalNoteText" type="text" placeholder="e.g. Checked with BlueDart hub — replacement approved by Warehouse..." style="flex:1;" />
-                    <button id="careAddNoteBtn" class="btn btn-ghost btn-sm" type="button">Add Private Note</button>
-                  </div>
-                </div>
-
-                <div id="careItemsSection" class="hidden" style="margin-bottom:14px; margin-top:12px;">
-                  <label>Dispatch Line Items (Flag Short / Damaged / Wrong Item)</label>
-                  <div class="table-wrap">
-                    <table class="data-table">
-                      <thead>
-                        <tr><th>Product</th><th>Qty</th><th>Exception</th><th>Issue Qty</th><th>Action</th></tr>
-                      </thead>
-                      <tbody id="careItemsBody"></tbody>
-                    </table>
-                  </div>
-                </div>
-
-                <label style="margin-top:12px;">Conversation &amp; Audit Timeline</label>
-                <div id="careTimelineBody" class="ticket-timeline"></div>
-              </div>
-            </div>
-          </div>
-        </section>
-
-        <!-- TAB 2: FAQ KNOWLEDGE BASE & CANNED MACROS -->
-        <section id="tab-faq" class="tab-panel">
-          <div class="two-col">
-            <div class="card">
-              <h2>WhatsApp FAQ Knowledge Base</h2>
-              <p class="muted" style="margin-bottom:12px;">Vendors texting policy/invoice/tracking questions on WhatsApp are answered automatically with Helpful / Talk-to-Agent buttons.</p>
-              <input id="faqEditId" type="hidden" />
-              <div class="form-grid-2">
-                <div>
-                  <label for="faqCategory">Category</label>
-                  <select id="faqCategory">
-                    <option value="GENERAL">GENERAL</option>
-                    <option value="TRACKING">TRACKING / COURIER</option>
-                    <option value="RETURNS">RETURNS / DAMAGE</option>
-                    <option value="BILLING">INVOICE / GST</option>
-                  </select>
-                </div>
-                <div>
-                  <label for="faqLang">Language</label>
-                  <select id="faqLang">
-                    <option value="en">English (en)</option>
-                    <option value="hi">Hindi (hi)</option>
-                    <option value="mr">Marathi (mr)</option>
-                    <option value="gu">Gujarati (gu)</option>
-                  </select>
-                </div>
-              </div>
-              <label for="faqQuestion">Question / Topic Title</label>
-              <input id="faqQuestion" type="text" placeholder="How do I report a damaged or short box?" />
-              <label for="faqKeywords">Trigger Keywords (comma-separated)</label>
-              <input id="faqKeywords" type="text" placeholder="policy, damaged, broken, claim, shortage" />
-              <label for="faqAnswer">WhatsApp Bot Reply Answer</label>
-              <textarea id="faqAnswer" rows="3" placeholder="Share photo & invoice number here within 48 hours..."></textarea>
-              <div class="actions-row" style="margin-top:10px;">
-                <button id="faqSaveBtn" class="btn btn-green btn-sm" type="button">Save FAQ</button>
-                <button id="faqResetFormBtn" class="btn btn-ghost btn-sm" type="button">Clear Form</button>
-              </div>
-              <hr style="border:none;border-top:1px solid var(--border);margin:14px 0;" />
-              <h3 style="margin:0 0 6px;">Test WhatsApp Bot Reply</h3>
-              <div class="actions-row">
-                <input id="faqTestPhone" type="text" placeholder="Optional phone (9198...)" style="max-width:170px;" />
-                <input id="faqTestInput" type="text" placeholder="e.g. What is your damaged goods policy?" style="flex:1;" />
-                <button id="faqTestBtn" class="btn btn-primary btn-sm" type="button">Simulate Bot</button>
-              </div>
-              <pre id="faqTestOut" class="wa-bubble hidden" style="margin-top:10px;white-space:pre-wrap;"></pre>
-            </div>
-
-            <div class="card">
-              <div class="card-head">
-                <div><h2>Active FAQs &amp; Canned Care Macros</h2></div>
-                <button id="faqRefreshBtn" class="btn btn-ghost btn-sm" type="button">Refresh</button>
-              </div>
-              <div class="table-wrap" style="margin-bottom:14px;">
-                <table class="data-table">
-                  <thead><tr><th>Category &amp; Lang</th><th>Question &amp; Answer</th><th>Hits</th><th>Action</th></tr></thead>
-                  <tbody id="faqTableBody"><tr><td colspan="4" class="empty-cell">Loading FAQs...</td></tr></tbody>
-                </table>
-              </div>
-
-              <h3 style="margin:12px 0 6px;">Quick Add Care Reply Macro</h3>
-              <div class="form-grid-2">
-                <div><label for="macroTitle">Macro Title</label><input id="macroTitle" type="text" placeholder="e.g. E-Way Bill Shared" /></div>
-                <div>
-                  <label for="macroDept">Department</label>
-                  <select id="macroDept">
-                    <option value="ALL">ALL</option>
-                    <option value="LOGISTICS">LOGISTICS</option>
-                    <option value="WAREHOUSE">WAREHOUSE</option>
-                    <option value="ACCOUNTS">ACCOUNTS</option>
-                    <option value="SUPPORT">SUPPORT</option>
-                  </select>
-                </div>
-              </div>
-              <label for="macroBody">Macro Message</label>
-              <textarea id="macroBody" rows="2" placeholder="We have attached/verified your document..."></textarea>
-              <button id="macroSaveBtn" class="btn btn-primary btn-sm" type="button" style="margin-top:8px;">Save Canned Macro</button>
-              <div id="macroListWrap" class="muted" style="margin-top:10px;"></div>
-            </div>
-          </div>
-        </section>
-
-        <!-- TAB 3: VOICE CALL LOGS (READ-ONLY REFERENCE FOR CARE) -->
-        <section id="tab-calling" class="tab-panel">
-          <div class="split-pane">
-            <div class="card pane-master">
-              <div class="card-head">
-                <div>
-                  <h2>Dograh Voice Call Records &amp; Recordings</h2>
-                  <p class="muted">Listen to vendor call recordings &amp; transcripts linked to escalated tickets.</p>
-                </div>
-                <button id="callRefreshBtn" class="btn btn-ghost btn-sm" type="button">Refresh</button>
-              </div>
-              <div class="multi-filter-bar">
-                <select id="callStatusFilter" class="compact-select">
-                  <option value="ALL">All Call Records</option>
-                  <option value="COMPLETED">Completed Calls</option>
-                  <option value="INITIATED">Queued / Live</option>
-                  <option value="NO_ANSWER">No Answer</option>
-                </select>
-                <select id="callFilterState" class="compact-select"><option value="ALL">All States</option></select>
-                <select id="callFilterLang" class="compact-select">
-                  <option value="ALL">All Languages</option>
-                  <option value="hi">Hindi</option>
-                  <option value="mr">Marathi</option>
-                  <option value="gu">Gujarati</option>
-                  <option value="en">English</option>
-                </select>
-                <input id="callSearchInput" class="compact-date" type="search" placeholder="Search vendor, run..." />
-              </div>
-              <div class="table-wrap">
-                <table class="data-table">
-                  <thead><tr><th>Vendor &amp; Run</th><th>Location &amp; Language</th><th>Reason &amp; Phone</th><th>Disposition</th></tr></thead>
-                  <tbody id="callTableBody"><tr><td colspan="4" class="empty-cell">Loading calls...</td></tr></tbody>
-                </table>
-              </div>
-            </div>
-
-            <div class="card pane-detail">
-              <div class="card-head">
-                <div>
-                  <h2 id="callDetailTitle">Call Recording &amp; Transcript</h2>
-                  <p class="muted" id="callDetailMeta">Select a voice call row to play recording &amp; read transcript.</p>
-                </div>
-                <span id="callProviderBadge" class="badge badge-pending">READY</span>
-              </div>
-              <div id="callDetailEmpty" class="empty-state-box">
-                <div class="empty-title">No Call Selected</div>
-                <p class="muted">Select any call record on the left to inspect its AI summary, duration, transcript, and audio recording.</p>
-              </div>
-              <div id="callDetailPanel" class="hidden">
-                <div class="ai-summary-strip" id="callSummaryBox">-</div>
-                <div class="actions-row" style="margin:10px 0;">
-                  <button id="callSyncRunBtn" class="btn btn-primary btn-sm" type="button">Sync Status &amp; Recording from Dograh</button>
-                </div>
-                <div class="call-audio-card">
-                  <div class="call-audio-meta">
-                    <span id="callAudioStatus" class="muted">No audio loaded</span>
-                    <span id="callDurationChip" class="badge badge-yes">0:00</span>
-                  </div>
-                  <audio id="callAudioPlayer" controls class="hidden" style="width:100%;margin-top:8px;"></audio>
-                </div>
-                <label>Voice Transcript</label>
-                <div id="callTranscriptBox" class="ticket-timeline"></div>
-              </div>
-            </div>
-          </div>
-        </section>
-
-        <!-- TAB 4: INDUSTRY REPORTS & SLA ANALYTICS -->
-        <section id="tab-reports" class="tab-panel">
-          <div class="card" id="repAnalyticsSection" style="margin-bottom:16px;">
-            <div class="card-head">
-              <div>
-                <h2>Industry MIS &amp; Department SLA Analytics</h2>
-                <p class="muted">Live scorecards across Dispatch Funnel, Couriers, Customer Care FRT/MTTR/CSAT, Bot Deflection &amp; Calling</p>
-              </div>
-              <div class="actions-row">
-                <button id="repRefreshAnalyticsBtn" class="btn btn-ghost btn-sm" type="button">Refresh Scorecards</button>
-                <button id="repDownloadXlsxBtn" class="btn btn-primary btn-sm" type="button">Download Full 9-Sheet MIS (.xlsx)</button>
-                <button id="repDownloadCsvBtn" class="btn btn-ghost btn-sm" type="button">CSV</button>
-              </div>
-            </div>
-            <div class="kpi-grid" style="margin-bottom:12px;">
-              <div class="kpi-card kpi-blue"><div class="kpi-top"><span class="kpi-label">Total Batches</span></div><strong class="kpi-value tabular" id="anaTotalBatches">-</strong></div>
-              <div class="kpi-card kpi-green"><div class="kpi-top"><span class="kpi-label">Confirm Rate</span></div><strong class="kpi-value tabular" id="anaConfirmRate">-</strong></div>
-              <div class="kpi-card kpi-red"><div class="kpi-top"><span class="kpi-label">Value At Risk</span></div><strong class="kpi-value tabular" id="anaValueAtRisk">-</strong></div>
-              <div class="kpi-card kpi-green"><div class="kpi-top"><span class="kpi-label">Bot Deflection</span></div><strong class="kpi-value tabular" id="anaBotDeflectRate">-</strong></div>
-              <div class="kpi-card kpi-blue"><div class="kpi-top"><span class="kpi-label">Care Avg FRT</span></div><strong class="kpi-value tabular" id="anaCareAvgFrt">-</strong></div>
-              <div class="kpi-card kpi-green"><div class="kpi-top"><span class="kpi-label">Care CSAT</span></div><strong class="kpi-value tabular" id="anaCareCsat">-</strong></div>
-            </div>
-            <div class="multi-filter-bar" id="anaSubTabs" style="margin-bottom:10px;">
-              <button type="button" class="btn btn-primary btn-sm ana-sub-btn active" data-ana="care">Care SLA &amp; CSAT</button>
-              <button type="button" class="btn btn-ghost btn-sm ana-sub-btn" data-ana="courier">Courier Scorecard</button>
-              <button type="button" class="btn btn-ghost btn-sm ana-sub-btn" data-ana="state">State &amp; Risk</button>
-              <button type="button" class="btn btn-ghost btn-sm ana-sub-btn" data-ana="faq">Top FAQs</button>
-              <button type="button" class="btn btn-ghost btn-sm ana-sub-btn" data-ana="unmatched">Unmatched Bot Queries</button>
-              <button type="button" class="btn btn-ghost btn-sm ana-sub-btn" data-ana="calling">Calling Funnel</button>
-            </div>
-            <div class="table-wrap">
-              <table class="data-table">
-                <thead id="anaTableHead"></thead>
-                <tbody id="anaTableBody"><tr><td class="empty-cell">Loading analytics...</td></tr></tbody>
-              </table>
-            </div>
-          </div>
-
-          <div class="card">
-            <h2>Filter Controls for MIS Export</h2>
-            <div class="multi-filter-bar">
-              <select id="repDaysBack" class="compact-select">
-                <option value="7">Last 7 days</option>
-                <option value="15">Last 15 days</option>
-                <option value="30">Last 30 days</option>
-                <option value="60" selected>Last 60 days</option>
-                <option value="90">Last 90 days</option>
-                <option value="365">Last 365 days</option>
-              </select>
-              <input id="repTenantSlug" type="hidden" value="default-client" />
-              <select id="repStatusFilter" class="compact-select"><option value="ALL">All Statuses</option><option value="PENDING">Pending</option><option value="YES">YES</option><option value="NO">NO</option><option value="PARTIAL_ISSUE">Partial Issue</option><option value="NO_REPLY">No Reply</option></select>
-              <select id="repStateFilter" class="compact-select"><option value="ALL">All States</option></select>
-              <select id="repCityFilter" class="compact-select"><option value="ALL">All Locations</option></select>
-              <select id="repCourierFilter" class="compact-select"><option value="ALL">All Couriers</option></select>
-              <select id="repStageFilter" class="compact-select"><option value="ALL">All Stages</option><option value="UPLOADED">Uploaded</option><option value="DAY_3_SENT">Day +3 Sent</option><option value="DAY_5_SENT">Day +5 Sent</option></select>
-              <select id="repWaStatusFilter" class="compact-select"><option value="ALL">All WA Delivery</option><option value="SENT">Sent</option><option value="DELIVERED">Delivered</option><option value="READ">Read</option><option value="FAILED">Failed</option></select>
-              <select id="repDispatchCallFilter" class="compact-select"><option value="ALL">All Day-0 Calls</option></select>
-              <select id="repEscalationCallFilter" class="compact-select"><option value="ALL">All Escalation Calls</option></select>
-              <input id="repDateFrom" class="compact-date" type="date" />
-              <input id="repDateTo" class="compact-date" type="date" />
-              <input id="repSearch" class="compact-date" type="search" placeholder="Search..." />
-              <button id="repResetFiltersBtn" class="btn btn-ghost btn-sm" type="button">Reset</button>
-            </div>
-            <div class="hidden" aria-hidden="true">
-              <input id="repSendWhatsapp" type="checkbox" /><input id="repWaOverride" type="text" />
-              <input id="repSendEmail" type="checkbox" /><input id="repEmailTo" type="email" /><input id="repEmailSubject" type="text" />
-              <button id="repPreviewBtn" type="button"></button><button id="repSendNowBtn" type="button"></button>
-              <div id="repDigestPreview"></div><div id="repChannelStatus"></div>
-            </div>
-          </div>
-        </section>
-      </main>
+<div class="app">
+  <aside class="sidebar">
+    <div class="brand">
+      <div class="brand-mark" id="brandMark">R</div>
+      <div><strong id="brandTitle">Riyansh</strong><span id="brandSub">Customer Care Desk</span></div>
     </div>
+    <nav class="nav" id="nav" aria-label="कस्टमर केअर मेनू">
+      <span class="nav-label">Care Operations</span>
+      <button class="nav-item is-active" data-view="inbox">
+        <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M4 8a2 2 0 012-2h12a2 2 0 012 2v2a2 2 0 000 4v2a2 2 0 01-2 2H6a2 2 0 01-2-2v-2a2 2 0 000-4z"/><path d="M12 7v10"/></svg>मुख्य तिकीट इनबॉक्स</button>
+      <button class="nav-item" data-view="faq">
+        <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M20 12a8 8 0 01-11.6 7.1L4 20l1-4.2A8 8 0 1120 12z"/><path d="M9 11h6M9 14h4"/></svg>FAQ बॉट व तयार उत्तरे</button>
+      <button class="nav-item" data-view="calling">
+        <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M5 4h3l2 5-2.5 1.5a11 11 0 005 5L14 13l5 2v3a2 2 0 01-2 2A15 15 0 013 6a2 2 0 012-2z"/></svg>AI कॉलिंग व रेकॉर्डिंग</button>
+      <button class="nav-item" data-view="reports">
+        <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M5 20V10"/><path d="M11 20V4"/><path d="M17 20v-7"/><path d="M3 20h18"/></svg>SLA व विभाग अहवाल</button>
+
+      <span class="nav-label" id="superLinksLabel" style="display:none">इतर विभाग</span>
+      <div id="superAdminLinksWrap" style="display:none;flex-direction:column;gap:3px">
+        <a class="nav-item" href="/">Callback डॅशबोर्ड</a>
+        <a class="nav-item" href="/payments">पेमेंट्स (Payments)</a>
+        <a class="nav-item" href="/ops-classic">Classic Ops View</a>
+      </div>
+    </nav>
+    <div class="side-foot">
+      <div class="side-note" id="sideConn">लाइव्ह कनेक्ट होत आहे…</div>
+      <div class="side-ver" id="userBadge">—</div>
+      <form method="POST" action="/logout" style="margin:0">
+        <button class="side-logout" type="submit">साइन आउट (Sign Out)</button>
+      </form>
+    </div>
+  </aside>
+
+  <main class="main">
+    <header class="topbar">
+      <div>
+        <h1 id="viewTitle">मुख्य तिकीट इनबॉक्स</h1>
+        <p id="viewSub">तक्रार निवारण, नुकसान दावे, SLA आणि WhatsApp उत्तरे</p>
+      </div>
+      <div class="top-actions">
+        <span class="pill is-demo" id="connPill"><span class="dot"></span><span id="connText">कनेक्ट होत आहे</span></span>
+        <button class="btn btn-sm btn-auto" id="newTicketBtn" type="button">+ नवीन Ticket</button>
+        <button class="btn btn-sm btn-primary" id="careAutoAssignBtn" type="button">Auto-Assign</button>
+        <button class="btn btn-sm" id="checkSlaBtn" type="button">SLA तपासा</button>
+        <button class="btn btn-sm" id="refreshBtn" type="button">रिफ्रेश</button>
+      </div>
+    </header>
+
+    <!-- ============ TICKET INBOX ============ -->
+    <section class="view is-active" id="view-inbox">
+      <div class="kpi-grid-6" id="careKpiGrid"></div>
+      <article class="card">
+        <div class="card-head"><h2>सर्व तिकीट रांग (Omnichannel Queue)</h2><span class="tag" id="tktCountTag">—</span></div>
+        <div class="zo-controls" style="margin-bottom:12px">
+          <select id="careDeptFilter" aria-label="विभाग">
+            <option value="ALL">सर्व विभाग</option>
+            <option value="LOGISTICS">Logistics</option>
+            <option value="WAREHOUSE">Warehouse</option>
+            <option value="ACCOUNTS">Accounts</option>
+            <option value="SUPPORT">Support</option>
+          </select>
+          <select id="careStatusFilter" aria-label="स्थिती">
+            <option value="ALL">सर्व स्थिती</option>
+            <option value="OPEN">OPEN</option>
+            <option value="IN_PROGRESS">IN_PROGRESS</option>
+            <option value="WAITING_VENDOR">WAITING_VENDOR</option>
+            <option value="RESOLVED">RESOLVED</option>
+            <option value="CLOSED">CLOSED</option>
+          </select>
+          <select id="carePriorityFilter" aria-label="प्राधान्य">
+            <option value="ALL">सर्व प्राधान्य</option>
+            <option value="URGENT">URGENT</option>
+            <option value="HIGH">HIGH</option>
+            <option value="MEDIUM">MEDIUM</option>
+            <option value="LOW">LOW</option>
+          </select>
+          <select id="careSlaFilter" aria-label="SLA">
+            <option value="ALL">सर्व SLA</option>
+            <option value="TRUE">SLA Breached</option>
+            <option value="FALSE">Within SLA</option>
+          </select>
+          <input type="search" id="careSearchInput" placeholder="Ticket #, फ्रँचायझी, RMF, तक्रार…">
+          <button class="btn btn-primary" id="careSearchBtn" type="button">शोधा</button>
+          <button class="btn" id="careExportXlsxBtn" type="button">Excel</button>
+          <button class="btn" id="careExportCsvBtn" type="button">CSV</button>
+        </div>
+        <div class="table-wrap">
+          <table>
+            <thead>
+              <tr><th>Ticket #</th><th>फ्रँचायझी / शहर</th><th>तक्रार</th><th>विभाग / प्राधान्य</th><th>SLA / एजंट</th><th>स्थिती</th><th>Action</th></tr>
+            </thead>
+            <tbody id="careTableBody"></tbody>
+          </table>
+        </div>
+        <div class="pager" id="pager-careTableBody"></div>
+      </article>
+    </section>
+
+    <!-- ============ FAQ & MACROS ============ -->
+    <section class="view" id="view-faq">
+      <div class="grid grid-2-1" style="margin-bottom:16px">
+        <article class="card">
+          <div class="card-head"><h2>FAQ Knowledge Base</h2><span class="tag">Chatbot</span></div>
+          <div class="table-wrap">
+            <table>
+              <thead><tr><th>विभाग</th><th>भाषा</th><th>प्रश्न</th><th>कीवर्ड</th><th class="num">वापर</th><th>Action</th></tr></thead>
+              <tbody id="faqTableBody"></tbody>
+            </table>
+          </div>
+          <div class="pager" id="pager-faqTableBody"></div>
+        </article>
+        <article class="card">
+          <div class="card-head"><h2>बॉट चाचणी व नवीन FAQ</h2></div>
+          <div class="field"><label for="botTestMsg">बॉटला प्रश्न विचारा</label><textarea id="botTestMsg" rows="2" placeholder="उदा. माझा माल खराब आला आहे…"></textarea></div>
+          <button class="btn btn-primary btn-sm" id="botTestBtn" type="button" style="margin-top:8px">बॉट उत्तर पहा</button>
+          <div class="codeblock" id="botTestOut" style="margin-top:8px">उत्तर इथे दिसेल…</div>
+          <hr style="border:0;border-top:1px solid var(--line);margin:14px 0">
+          <div class="field"><label for="newFaqQ">नवीन FAQ प्रश्न</label><input type="text" id="newFaqQ"></div>
+          <div class="form-grid" style="margin-top:8px">
+            <div class="field"><label for="newFaqCat">प्रकार</label><select id="newFaqCat"><option value="RETURNS">RETURNS</option><option value="DELIVERY">DELIVERY</option><option value="BILLING">BILLING</option><option value="GENERAL">GENERAL</option></select></div>
+            <div class="field"><label for="newFaqLang">भाषा</label><select id="newFaqLang"><option value="mr">मराठी (mr)</option><option value="hi">हिंदी (hi)</option><option value="en">English (en)</option></select></div>
+          </div>
+          <div class="field" style="margin-top:8px"><label for="newFaqKws">कीवर्ड (स्वल्पविरामाने)</label><input type="text" id="newFaqKws" placeholder="damaged, broken, bill"></div>
+          <div class="field" style="margin-top:8px"><label for="newFaqAns">उत्तर</label><textarea id="newFaqAns" rows="2"></textarea></div>
+          <button class="btn btn-primary btn-sm" id="newFaqSaveBtn" type="button" style="margin-top:10px">FAQ जतन करा</button>
+        </article>
+      </div>
+
+      <div class="grid grid-2-1">
+        <article class="card">
+          <div class="card-head"><h2>तयार उत्तरे (Department Macros)</h2><span class="tag">1-Click Reply</span></div>
+          <div class="table-wrap">
+            <table>
+              <thead><tr><th>शीर्षक</th><th>विभाग</th><th>संदेश</th><th>Resolution</th><th>Action</th></tr></thead>
+              <tbody id="macroTableBody"></tbody>
+            </table>
+          </div>
+        </article>
+        <article class="card">
+          <div class="card-head"><h2>नवीन Macro जोडा</h2></div>
+          <div class="field"><label for="macroTitle">शीर्षक</label><input type="text" id="macroTitle" placeholder="उदा. Replacement Approved"></div>
+          <div class="form-grid" style="margin-top:8px">
+            <div class="field"><label for="macroDept">विभाग</label><select id="macroDept"><option value="SUPPORT">SUPPORT</option><option value="WAREHOUSE">WAREHOUSE</option><option value="LOGISTICS">LOGISTICS</option><option value="ACCOUNTS">ACCOUNTS</option></select></div>
+            <div class="field"><label for="macroResCode">Resolution Code</label><select id="macroResCode"><option value="">(None)</option><option value="REPLACEMENT_SENT">REPLACEMENT_SENT</option><option value="CREDIT_NOTE_ISSUED">CREDIT_NOTE_ISSUED</option><option value="COURIER_FOLLOWUP">COURIER_FOLLOWUP</option><option value="DELIVERED_CONFIRMED">DELIVERED_CONFIRMED</option></select></div>
+          </div>
+          <div class="field" style="margin-top:8px"><label for="macroBody">संदेश नमुना</label><textarea id="macroBody" rows="3"></textarea></div>
+          <button class="btn btn-primary btn-sm" id="macroSaveBtn" type="button" style="margin-top:10px">Macro जतन करा</button>
+        </article>
+      </div>
+    </section>
+
+    <!-- ============ CALLING LOGS ============ -->
+    <section class="view" id="view-calling">
+      <article class="card">
+        <div class="card-head"><h2>AI कॉलिंग व रेकॉर्डिंग</h2><span class="tag" id="careCallTag">—</span></div>
+        <div class="zo-controls" style="margin-bottom:12px">
+          <select id="careCallStatusFilter">
+            <option value="ALL">सर्व कॉल स्थिती</option>
+            <option value="COMPLETED">Completed</option>
+            <option value="INITIATED">Initiated</option>
+            <option value="NO_ANSWER">No Answer</option>
+            <option value="FAILED">Failed</option>
+          </select>
+          <input type="search" id="careCallSearch" placeholder="फ्रँचायझी, RMF, मोबाईल शोधा…">
+          <button class="btn btn-primary" id="careCallRefreshBtn" type="button">शोधा</button>
+        </div>
+        <div class="table-wrap">
+          <table>
+            <thead><tr><th>वेळ</th><th>फ्रँचायझी</th><th>मोबाईल</th><th>निकाल / समरी</th><th>विभाग</th><th>स्थिती</th><th class="num">कालावधी</th><th>Action</th></tr></thead>
+            <tbody id="careCallTableBody"></tbody>
+          </table>
+        </div>
+        <div class="pager" id="pager-careCallTableBody"></div>
+      </article>
+    </section>
+
+    <!-- ============ SLA & ANALYTICS ============ -->
+    <section class="view" id="view-reports">
+      <div class="grid grid-2">
+        <article class="card">
+          <div class="card-head"><h2>विभागनिहाय तिकीट भार (Department Load)</h2><button class="btn btn-sm" id="repCareExportBtn" type="button">MIS (.xlsx)</button></div>
+          <div class="progress-list" id="careDeptBars"></div>
+        </article>
+        <article class="card">
+          <div class="card-head"><h2>SLA आणि ग्राहक समाधान (CSAT)</h2></div>
+          <div class="kv" id="careSlaSummary"></div>
+        </article>
+      </div>
+    </section>
+  </main>
+</div>
+
+<div class="ry-modal-backdrop" id="careModalBackdrop" role="dialog" aria-modal="true" aria-labelledby="careModalTitle">
+  <div class="ry-modal">
+    <div class="ry-modal-head">
+      <h3 id="careModalTitle">Ticket तपशील</h3>
+      <button class="btn btn-sm" id="careModalClose" type="button">बंद करा ✕</button>
+    </div>
+    <div id="careModalBody"></div>
   </div>
+</div>
 
-  <div id="toast" class="toast hidden"></div>
-  <script src="./xlsx-export.js"></script>
-  <script src="./app.js"></script>
+<div class="toast-wrap" id="toastWrap" aria-live="polite"></div>
+
+<script src="./xlsx-export.js"></script>
+<script src="./care-app.js"></script>
 </body>
-
 </html>

@@ -249,3 +249,44 @@ def compute_available_call_slots(max_concurrent: int, active_count: int) -> int:
     safe_max = max(1, int(max_concurrent or 1))
     safe_active = max(0, int(active_count or 0))
     return max(0, safe_max - safe_active)
+
+
+def render_payment_paid_message(template_str: str, inv: dict[str, Any]) -> str:
+    """Render PAID confirmation WhatsApp message with invoice & UTR placeholders."""
+    amt_val = float(inv.get("paid_amount") or inv.get("total_amount") or inv.get("invoice_amount") or 0)
+    replacements = {
+        "{{enterprise_name}}": str(inv.get("enterprise_name") or "Vendor"),
+        "{{rmf_code}}": str(inv.get("rmf_code") or "-"),
+        "{{invoice_no}}": str(inv.get("invoice_no") or "-"),
+        "{{amount}}": f"{amt_val:,.2f}",
+        "{{utr_no}}": str(inv.get("collected_utr") or inv.get("utr_no") or "-"),
+        "{{state}}": str(inv.get("state") or "-"),
+        "{{city}}": str(inv.get("city") or "-"),
+    }
+    msg = template_str or "Namaste {{enterprise_name}} ji! Aapka payment ₹{{amount}} (Invoice {{invoice_no}}) PAID mark ho gaya hai. Dhanyavaad!"
+    for token, value in replacements.items():
+        msg = msg.replace(token, value)
+    return msg
+
+
+def render_payment_unpaid_reminder(inv: dict[str, Any], custom_template: str | None = None) -> str:
+    """Render polite UNPAID / PTP-due WhatsApp payment reminder before Voice call escalation."""
+    pending_val = float(inv.get("balance_due") or inv.get("pending_amount") or inv.get("total_amount") or 0)
+    due_txt = str(inv.get("promise_to_pay_date") or inv.get("due_date") or inv.get("billing_date") or "-")
+    if custom_template and custom_template.strip():
+        msg = custom_template.strip()
+    else:
+        msg = (
+            "Namaste {{enterprise_name}} ji! Aapka Invoice *{{invoice_no}}* ka *₹{{pending_amount}}* balance pending hai "
+            "(Due/PTP: {{due_date}}). Kripya payment karke UTR number / screenshot share karein. Dhanyavaad!"
+        )
+    replacements = {
+        "{{enterprise_name}}": str(inv.get("enterprise_name") or "Vendor"),
+        "{{rmf_code}}": str(inv.get("rmf_code") or "-"),
+        "{{invoice_no}}": str(inv.get("invoice_no") or "-"),
+        "{{pending_amount}}": f"{pending_val:,.2f}",
+        "{{due_date}}": due_txt,
+    }
+    for token, value in replacements.items():
+        msg = msg.replace(token, value)
+    return msg

@@ -34,12 +34,18 @@ jobs:
         run: |
           node --check client-ui/app.js
           node --check client-ui/riyansh-app.js
+          node --check client-ui/care-app.js
+          node --check client-ui/payments-app.js
           node << 'EOF'
           const fs = require('node:fs');
           function checkDom(htmlFiles, jsFile, matcher) {
             const ids = new Set();
             for (const f of htmlFiles) {
               const html = fs.readFileSync(f, 'utf8');
+              if (html.includes('à¤') || html.includes('â€“')) {
+                console.error(`UTF-8 mojibake detected in ${f}`);
+                process.exit(1);
+              }
               for (const m of html.matchAll(/id="([^"]+)"/g)) ids.add(m[1]);
             }
             const js = fs.readFileSync(jsFile, 'utf8');
@@ -51,9 +57,10 @@ jobs:
             }
             console.log(`DOM check passed for ${htmlFiles.join('+')} + ${jsFile}:`, ids.size, 'IDs');
           }
-          checkDom(['client-ui/ops-classic.html', 'client-ui/care.html', 'client-ui/payments.html'], 'client-ui/app.js', /getElementById\('([^']+)'\)/g);
           checkDom(['client-ui/index.html'], 'client-ui/riyansh-app.js', /\$\('([^']+)'\)/g);
           checkDom(['client-ui/callback.html'], 'client-ui/riyansh-app.js', /\$\('([^']+)'\)/g);
+          checkDom(['client-ui/care.html'], 'client-ui/care-app.js', /\$\('([^']+)'\)/g);
+          checkDom(['client-ui/payments.html'], 'client-ui/payments-app.js', /\$\('([^']+)'\)/g);
           EOF
 
       - name: Install Care Engine dependencies & run pytest

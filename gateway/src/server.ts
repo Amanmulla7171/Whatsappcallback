@@ -1260,6 +1260,18 @@ export function createHttpServer(
       }
     }
 
+    if (method === 'GET' && url.pathname === '/care-app.js') {
+      if (await serveStaticFile(res, path.join(config.CLIENT_UI_DIR, 'care-app.js'), 'application/javascript; charset=utf-8')) {
+        return;
+      }
+    }
+
+    if (method === 'GET' && url.pathname === '/payments-app.js') {
+      if (await serveStaticFile(res, path.join(config.CLIENT_UI_DIR, 'payments-app.js'), 'application/javascript; charset=utf-8')) {
+        return;
+      }
+    }
+
     if (method === 'GET' && url.pathname === '/xlsx-export.js') {
       if (await serveStaticFile(res, path.join(config.CLIENT_UI_DIR, 'xlsx-export.js'), 'application/javascript; charset=utf-8')) {
         return;

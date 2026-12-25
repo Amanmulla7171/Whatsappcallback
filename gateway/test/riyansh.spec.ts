@@ -428,3 +428,78 @@ test('Riyansh adapter endpoints (/dashboard, /state-settings, /upload, /action, 
   assert.equal(rcJson.ok, true);
   assert.match(String(rcJson.messageId || ''), /^sim_/);
 });
+
+test('Riyansh Care (care.html + care-app.js) and Payment (payments.html + payments-app.js) portals have clean UTF-8, 1:1 DOM IDs, and zero-crash boot', async () => {
+  const uiDir = path.resolve(import.meta.dirname, '../../client-ui');
+  const pairs: Array<{ htmlFile: string; jsFile: string; emptyAssertionId: string; expectedPhrase: string }> = [
+    { htmlFile: 'care.html', jsFile: 'care-app.js', emptyAssertionId: 'careTableBody', expectedPhrase: 'कोणतेही Ticket नाही' },
+    { htmlFile: 'payments.html', jsFile: 'payments-app.js', emptyAssertionId: 'invTableBody', expectedPhrase: 'बिले सापडली नाहीत' },
+  ];
+
+  for (const { htmlFile, jsFile, emptyAssertionId, expectedPhrase } of pairs) {
+    const html = fs.readFileSync(path.join(uiDir, htmlFile), 'utf8');
+    const js = fs.readFileSync(path.join(uiDir, jsFile), 'utf8');
+    assert.ok(!html.includes('à¤') && !html.includes('â€“'), `${htmlFile} contains UTF-8 mojibake`);
+    const ids = new Set([...html.matchAll(/\bid="([^"]+)"/g)].map(m => m[1] || ''));
+    const used = [...js.matchAll(/\$\('([^']+)'\)/g)].map(m => m[1] || '');
+    const missing = [...new Set(used.filter(id => !ids.has(id)))];
+    assert.deepEqual(missing, [], `${htmlFile} missing DOM IDs referenced by ${jsFile}`);
+
+    const elements = new Map<string, Record<string, unknown>>();
+    const makeEl = (id: string) => {
+      const classes = new Set<string>();
+      const listeners = new Map<string, Array<(ev: unknown) => void>>();
+      return {
+        id,
+        value: '',
+        textContent: '',
+        innerHTML: '',
+        checked: false,
+        disabled: false,
+        style: {},
+        classList: {
+          add: (...c: string[]) => c.forEach(x => classes.add(x)),
+          remove: (...c: string[]) => c.forEach(x => classes.delete(x)),
+          toggle: (c: string, f?: boolean) => (f ? classes.add(c) : classes.delete(c)),
+          contains: (c: string) => classes.has(c),
+        },
+        setAttribute: () => undefined,
+        getAttribute: () => null,
+        addEventListener: (ev: string, fn: (e: unknown) => void) => {
+          const arr = listeners.get(ev) || [];
+          arr.push(fn);
+          listeners.set(ev, arr);
+        },
+        closest: () => null,
+      };
+    };
+    for (const id of ids) elements.set(id, makeEl(id));
+
+    const sandbox: Record<string, unknown> = {
+      console, URLSearchParams, URL, FormData: class { append() {} }, Blob: class {}, setTimeout, clearTimeout,
+      encodeURIComponent, decodeURIComponent, Date, Math, JSON, Array, Object, Number, String, Boolean, Set, Map, Promise,
+      fetch: async () => ({
+        ok: true, status: 200,
+        json: async () => ({ ok: true, user: { username: 'admin', role: 'SUPER_ADMIN', tenantSlug: 'default-client' }, tickets: [], stats: {}, faqs: [], macros: [], calls: [], invoices: [], kpis: {}, uploads: [], byState: [], ptpCalendar: [], config: {} }),
+      }),
+      window: { location: { protocol: 'https:', hash: '', search: '' }, addEventListener: () => undefined, CBXlsxExport: { buildXlsxBlob: () => ({}) } } as Record<string, unknown>,
+      document: {
+        body: { appendChild: () => undefined },
+        getElementById: (id: string) => elements.get(id) ?? null,
+        querySelectorAll: () => [],
+        addEventListener: () => undefined,
+        createElement: () => makeEl('dyn'),
+      },
+    };
+    (sandbox.window as Record<string, unknown>).document = sandbox.document;
+    sandbox.globalThis = sandbox;
+
+    assert.doesNotThrow(() => {
+      vm.runInNewContext(js, sandbox, { filename: `${htmlFile}:${jsFile}` });
+    });
+
+    await new Promise(resolve => setTimeout(resolve, 25));
+    const tb = elements.get(emptyAssertionId) as { innerHTML: string } | undefined;
+    assert.ok(tb && tb.innerHTML.includes(expectedPhrase), `${htmlFile} should render clean empty table state`);
+  }
+});

@@ -239,3 +239,26 @@ def test_payment_calling_dispositions_extraction_and_simulation():
         dispatch_nos="INV-2026-102",
     )
     assert sim_dispute["call_disposition"] == "BILLING_DISPUTE"
+
+
+def test_payment_unpaid_reminder_rendering():
+    from app.utils import render_payment_unpaid_reminder, render_payment_paid_message
+
+    inv = {
+        "enterprise_name": "Sai Traders",
+        "rmf_code": "RMF-1024",
+        "invoice_no": "INV-909",
+        "balance_due": 14500,
+        "paid_amount": 14500,
+        "promise_to_pay_date": "2026-12-26",
+        "collected_utr": "UTR998811",
+    }
+    rem = render_payment_unpaid_reminder(inv)
+    assert "Sai Traders" in rem
+    assert "INV-909" in rem
+    assert "14,500.00" in rem
+    assert "2026-12-26" in rem
+
+    paid_msg = render_payment_paid_message("", inv)
+    assert "INV-909" in paid_msg
+    assert "14,500.00" in paid_msg
