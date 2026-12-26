@@ -70,10 +70,16 @@ def build_dograh_trigger_url(
     if not clean_base:
         return ""
     mode = (endpoint_mode or "test").strip().lower()
-    if trigger_uuid:
+    raw_uuid = (trigger_uuid or "").strip()
+    if raw_uuid.lower().startswith("workflow:"):
+        wf_ref = raw_uuid.split(":", 1)[1].strip()
         if mode == "production":
-            return f"{clean_base}/api/v1/public/agent/{trigger_uuid}"
-        return f"{clean_base}/api/v1/public/agent/test/{trigger_uuid}"
+            return f"{clean_base}/api/v1/public/agent/workflow/{wf_ref}"
+        return f"{clean_base}/api/v1/public/agent/test/workflow/{wf_ref}"
+    if raw_uuid:
+        if mode == "production":
+            return f"{clean_base}/api/v1/public/agent/{raw_uuid}"
+        return f"{clean_base}/api/v1/public/agent/test/{raw_uuid}"
     if mode == "production":
         return f"{clean_base}/api/v1/public/agent/workflow/{workflow_id}"
     return f"{clean_base}/api/v1/public/agent/test/workflow/{workflow_id}"
@@ -190,12 +196,23 @@ async def initiate_dograh_call(
         }
 
     try:
+        headers = {"Content-Type": "application/json", "X-API-Key": api_key}
         async with httpx.AsyncClient(timeout=20.0, follow_redirects=True) as client:
-            resp = await client.post(
-                url,
-                headers={"Content-Type": "application/json", "X-API-Key": api_key},
-                json=payload,
-            )
+            target_url = url
+            resp = await client.post(target_url, headers=headers, json=payload)
+            clean_uuid = (trigger_uuid or "").strip()
+            if (
+                resp.status_code == 404
+                and clean_uuid
+                and not clean_uuid.lower().startswith("workflow:")
+                and "/public/agent/workflow/" not in target_url
+                and "/public/agent/test/workflow/" not in target_url
+            ):
+                alt_url = build_dograh_trigger_url(base_url, f"workflow:{clean_uuid}", workflow_id, mode)
+                if alt_url and alt_url != target_url:
+                    target_url = alt_url
+                    resp = await client.post(target_url, headers=headers, json=payload)
+
             data = resp.json() if resp.content else {}
             if not resp.is_success:
                 err_msg = map_http_error_hint(resp.status_code, resp.text or str(data))
@@ -203,6 +220,7 @@ async def initiate_dograh_call(
                     "ok": False,
                     "status_code": resp.status_code,
                     "error": err_msg,
+                    "sent_url": target_url,
                     "sent_payload": payload,
                     "raw": data,
                 }
@@ -212,12 +230,13 @@ async def initiate_dograh_call(
                 "endpoint_mode": mode,
                 "workflow_run_id": data.get("workflow_run_id"),
                 "workflow_run_name": data.get("workflow_run_name"),
+                "sent_url": target_url,
                 "sent_payload": payload,
                 "raw": data,
             }
     except Exception as exc:
         logger.warning("Dograh trigger call failed: %s", exc)
-        return {"ok": False, "status_code": 0, "error": str(exc), "sent_payload": payload}
+        return {"ok": False, "status_code": 0, "error": str(exc), "sent_url": url, "sent_payload": payload}
 
 
 async def fetch_dograh_run_details(

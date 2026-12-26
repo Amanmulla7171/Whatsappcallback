@@ -294,6 +294,7 @@
     if ($('navPaymentsLink')) $('navPaymentsLink').style.display = isSuper ? '' : 'none';
     if ($('navCareLink')) $('navCareLink').style.display = isSuper ? '' : 'none';
     if ($('navSystemBtn')) $('navSystemBtn').style.display = isSuper ? '' : 'none';
+    if ($('aiDograhCfgBtn')) $('aiDograhCfgBtn').style.display = isSuper ? '' : 'none';
 
     if (u && $('userBadge')) {
       var statesLabel = (u.allowedStates && u.allowedStates.length) ? ' · ' + u.allowedStates.join(', ') : '';
@@ -1677,7 +1678,7 @@
         '<p class="card-note" style="margin-top:0">' + keyBadge + '</p>' +
         '<div class="form-grid" style="margin-top:10px">' +
           '<div class="field field-full"><label for="dcBaseUrl">Dograh Base URL</label><input type="url" id="dcBaseUrl" value="' + esc(cfg.baseUrl || '') + '" placeholder="https://your-dograh-domain"></div>' +
-          '<div class="field"><label for="dcTrigUuid">Trigger UUID</label><input type="text" id="dcTrigUuid" value="' + esc(cfg.triggerUuid || '') + '" placeholder="5660e09b-..."></div>' +
+          '<div class="field"><label for="dcTrigUuid">Trigger / Workflow UUID</label><input type="text" id="dcTrigUuid" value="' + esc(cfg.triggerUuid || '') + '" placeholder="058d4bce-1a3b-57df-849f-a50d2388572d"></div>' +
           '<div class="field"><label for="dcWfId">Workflow ID</label><input type="number" id="dcWfId" min="1" value="' + esc(cfg.workflowId || 1) + '"></div>' +
           '<div class="field"><label for="dcMode">Endpoint Mode</label><select id="dcMode"><option value="test"' + (cfg.endpointMode === 'test' ? ' selected' : '') + '>test (Draft)</option><option value="production"' + (cfg.endpointMode === 'production' ? ' selected' : '') + '>production (Published)</option><option value="simulator"' + (cfg.endpointMode === 'simulator' ? ' selected' : '') + '>simulator ($0 QA)</option></select></div>' +
           '<div class="field"><label for="dcMaxConc">Max Concurrent Calls</label><input type="number" id="dcMaxConc" min="1" max="20" value="' + esc(cfg.maxConcurrentCalls || 3) + '"></div>' +

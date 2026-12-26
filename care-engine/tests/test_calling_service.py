@@ -369,3 +369,47 @@ def test_webhook_gathered_context_and_rich_initial_context(monkeypatch):
     assert sim_res["ok"] is True
     assert sim_res["provider"] == "SIMULATOR"
     assert sim_res["sent_payload"]["initial_context"]["order_id"] == "INV-709"
+
+    # Workflow UUID fallback: if /agent/test/<uuid> returns 404, retries /agent/test/workflow/<uuid>
+    wf_calls = []
+
+    class WfFallbackClient:
+        def __init__(self, **kwargs):
+            pass
+        async def __aenter__(self):
+            return self
+        async def __aexit__(self, *args):
+            return False
+        async def post(self, url, headers=None, json=None):
+            wf_calls.append(url)
+            if "/workflow/" in url:
+                return MockResp()
+            class NotFoundResp:
+                status_code = 404
+                is_success = False
+                content = b'{"detail":"not found"}'
+                text = '{"detail":"not found"}'
+                def json(self):
+                    return {"detail": "not found"}
+            return NotFoundResp()
+
+    monkeypatch.setattr(httpx, "AsyncClient", WfFallbackClient)
+    wf_res = asyncio.run(
+        initiate_dograh_call(
+            base_url="https://191-215-48-107.sslip.io",
+            trigger_uuid="058d4bce-1a3b-57df-849f-a50d2388572d",
+            workflow_id=1,
+            endpoint_mode="test",
+            api_key="dograh_secret_key",
+            phone_number="9730971586",
+            customer_name="Patel Traders",
+            call_topic="Payment reminder",
+            language_label="Hindi",
+            session_id="cb-call-4",
+        )
+    )
+    assert wf_res["ok"] is True
+    assert len(wf_calls) == 2
+    assert wf_calls[0].endswith("/api/v1/public/agent/test/058d4bce-1a3b-57df-849f-a50d2388572d")
+    assert wf_calls[1].endswith("/api/v1/public/agent/test/workflow/058d4bce-1a3b-57df-849f-a50d2388572d")
+    assert wf_res["sent_url"].endswith("/api/v1/public/agent/test/workflow/058d4bce-1a3b-57df-849f-a50d2388572d")
