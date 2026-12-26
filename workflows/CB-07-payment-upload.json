@@ -336,13 +336,16 @@
         "sendBody": true,
         "specifyBody": "json",
         "jsonBody": "={{ JSON.stringify({ tenant_slug: $('Code: Validate & Classify Payment Rows').first().json.tenantSlug, invoice_ids: $('Code: Validate & Classify Payment Rows').first().json.autoWaEnabled ? ($json.paid_ids || []) : ['00000000-0000-0000-0000-000000000000'], only_unsent: true, force_template: $('Code: Validate & Classify Payment Rows').first().json.forceTemplate, limit: 250 }) }}",
-        "options": { "timeout": 20000 }
+        "options": { "timeout": 60000 }
       },
       "id": "cb07-http-notify-paid",
       "name": "HTTP: Notify Paid Vendors via WhatsApp",
       "type": "n8n-nodes-base.httpRequest",
       "typeVersion": 4.2,
       "position": [60, 140],
+      "retryOnFail": true,
+      "maxTries": 2,
+      "waitBetweenTries": 3000,
       "onError": "continueRegularOutput"
     },
     {
@@ -358,13 +361,16 @@
         "sendBody": true,
         "specifyBody": "json",
         "jsonBody": "={{ JSON.stringify({ tenant_slug: $('Code: Validate & Classify Payment Rows').first().json.tenantSlug, invoice_ids: $('Code: Validate & Classify Payment Rows').first().json.autoCallEnabled ? ($('Postgres: Upsert Payment Invoices').first().json.unpaid_ids || []) : ['00000000-0000-0000-0000-000000000000'], limit: 100, respect_auto_flag: true, respect_calling_hours: false, simulate_outcome: $('Code: Validate & Classify Payment Rows').first().json.simulateOutcome || null }) }}",
-        "options": { "timeout": 25000 }
+        "options": { "timeout": 45000 }
       },
       "id": "cb07-http-call-unpaid",
       "name": "HTTP: Enqueue Unpaid Dograh Calls",
       "type": "n8n-nodes-base.httpRequest",
       "typeVersion": 4.2,
       "position": [300, 140],
+      "retryOnFail": true,
+      "maxTries": 2,
+      "waitBetweenTries": 3000,
       "onError": "continueRegularOutput"
     },
     {
@@ -478,5 +484,6 @@
     }
   },
   "active": true,
-  "settings": { "executionOrder": "v1", "timezone": "Asia/Kolkata" }
+  "id": "cb07PaymentUpload01",
+  "settings": { "executionOrder": "v1", "timezone": "Asia/Kolkata", "errorWorkflow": "cb00GlobalErr001" }
 }

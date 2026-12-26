@@ -277,7 +277,7 @@
         "specifyBody": "json",
         "jsonBody": "={{ JSON.stringify({ chatId: $json.supportChatId, text: $json.digestText, isSupportAlert: true }) }}",
         "options": {
-          "timeout": 10000
+          "timeout": 15000
         }
       },
       "id": "9075018d-4e20-4c1d-b9c8-195416986586",
@@ -288,6 +288,9 @@
         2528,
         544
       ],
+      "retryOnFail": true,
+      "maxTries": 2,
+      "waitBetweenTries": 2000,
       "onError": "continueRegularOutput"
     },
     {
@@ -575,7 +578,8 @@
   "settings": {
     "executionOrder": "v1",
     "binaryMode": "separate",
-    "availableInMCP": true
+    "availableInMCP": true,
+    "errorWorkflow": "cb00GlobalErr001"
   },
   "id": "tF3spuxVW6Lb82q6",
   "tags": []

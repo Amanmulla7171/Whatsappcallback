@@ -52,13 +52,16 @@
         "sendBody": true,
         "specifyBody": "json",
         "jsonBody": "={{ JSON.stringify({ tenant_slug: $json.tenant_slug, only_unsent: true, limit: $json.limit }) }}",
-        "options": { "timeout": 15000 }
+        "options": { "timeout": 60000 }
       },
       "id": "cb08-http-notify",
       "name": "HTTP: Retry Unsent Paid WhatsApp Confirmations",
       "type": "n8n-nodes-base.httpRequest",
       "typeVersion": 4.2,
       "position": [-380, 220],
+      "retryOnFail": true,
+      "maxTries": 2,
+      "waitBetweenTries": 3000,
       "onError": "continueRegularOutput"
     },
     {
@@ -74,13 +77,16 @@
         "sendBody": true,
         "specifyBody": "json",
         "jsonBody": "={{ JSON.stringify({ tenant_slug: $('Code: Normalize Payment Sweep Request').first().json.tenant_slug, state_filter: $('Code: Normalize Payment Sweep Request').first().json.state_filter, limit: $('Code: Normalize Payment Sweep Request').first().json.limit, respect_auto_flag: $('Code: Normalize Payment Sweep Request').first().json.respect_auto_flag, respect_calling_hours: $('Code: Normalize Payment Sweep Request').first().json.respect_calling_hours }) }}",
-        "options": { "timeout": 20000 }
+        "options": { "timeout": 45000 }
       },
       "id": "cb08-http-calls",
       "name": "HTTP: Sweep Unpaid Invoices via Dograh",
       "type": "n8n-nodes-base.httpRequest",
       "typeVersion": 4.2,
       "position": [-120, 220],
+      "retryOnFail": true,
+      "maxTries": 2,
+      "waitBetweenTries": 3000,
       "onError": "continueRegularOutput"
     },
     {
@@ -93,13 +99,16 @@
             { "name": "X-Internal-Token", "value": "={{ $env.INTERNAL_SERVICE_SECRET || '' }}" }
           ]
         },
-        "options": { "timeout": 10000 }
+        "options": { "timeout": 15000 }
       },
       "id": "cb08-http-report",
       "name": "HTTP: Load Payment Report Summary",
       "type": "n8n-nodes-base.httpRequest",
       "typeVersion": 4.2,
       "position": [140, 220],
+      "retryOnFail": true,
+      "maxTries": 2,
+      "waitBetweenTries": 2000,
       "onError": "continueRegularOutput"
     },
     {
@@ -150,5 +159,6 @@
     }
   },
   "active": true,
-  "settings": { "executionOrder": "v1", "timezone": "Asia/Kolkata" }
+  "id": "cb08PaymentSweep01",
+  "settings": { "executionOrder": "v1", "timezone": "Asia/Kolkata", "errorWorkflow": "cb00GlobalErr001" }
 }

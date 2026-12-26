@@ -39,6 +39,74 @@
           "name": "Postgres account 2"
         }
       }
+    },
+    {
+      "parameters": {
+        "operation": "executeQuery",
+        "query": "SELECT REGEXP_REPLACE(COALESCE(support_whatsapp_no, ''), '\\D', '', 'g') AS support_digits FROM cb_tenants WHERE tenant_slug = 'default-client' LIMIT 1;",
+        "options": {}
+      },
+      "id": "cb00-pg-support-01",
+      "name": "Postgres: Load Support Alert Phone",
+      "type": "n8n-nodes-base.postgres",
+      "typeVersion": 2.5,
+      "position": [720, 240],
+      "alwaysOutputData": true,
+      "onError": "continueRegularOutput",
+      "credentials": {
+        "postgres": {
+          "id": "IB6g1iiCDs7UdgL4",
+          "name": "Postgres account 2"
+        }
+      }
+    },
+    {
+      "parameters": {
+        "conditions": {
+          "options": { "caseSensitive": true, "leftValue": "", "typeValidation": "strict", "version": 2 },
+          "conditions": [
+            {
+              "id": "cb00-has-support-cond",
+              "leftValue": "={{ String($json.support_digits || '').length >= 11 }}",
+              "rightValue": true,
+              "operator": { "type": "boolean", "operation": "equals" }
+            }
+          ],
+          "combinator": "and"
+        },
+        "options": {}
+      },
+      "id": "cb00-if-support-01",
+      "name": "IF: Has Admin Alert Phone?",
+      "type": "n8n-nodes-base.if",
+      "typeVersion": 2.2,
+      "position": [940, 240]
+    },
+    {
+      "parameters": {
+        "method": "POST",
+        "url": "http://whatsapp-gateway:3000/api/messages/send",
+        "sendHeaders": true,
+        "headerParameters": {
+          "parameters": [
+            { "name": "X-API-Key", "value": "={{ $env.GATEWAY_API_KEY || '' }}" },
+            { "name": "X-Internal-Token", "value": "={{ $env.INTERNAL_SERVICE_SECRET || '' }}" }
+          ]
+        },
+        "sendBody": true,
+        "specifyBody": "json",
+        "jsonBody": "={{ JSON.stringify({ chatId: `${$json.support_digits}@c.us`, isSupportAlert: true, text: `🚨 *n8n Workflow Alert*\\n⚙️ *Workflow:* ${$('Code: Format Execution Error').first().json.workflow_name}\\n📍 *Node:* ${$('Code: Format Execution Error').first().json.last_node || '-'}\\n❌ *Error:* ${$('Code: Format Execution Error').first().json.error_message}` }) }}",
+        "options": { "timeout": 10000 }
+      },
+      "id": "cb00-http-alert-01",
+      "name": "HTTP: Send Admin Workflow Alert",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [1180, 180],
+      "retryOnFail": true,
+      "maxTries": 2,
+      "waitBetweenTries": 2000,
+      "onError": "continueRegularOutput"
     }
   ],
   "pinData": {},
@@ -48,6 +116,18 @@
     },
     "Code: Format Execution Error": {
       "main": [[{"node": "Postgres: Log Workflow Error", "type": "main", "index": 0}]]
+    },
+    "Postgres: Log Workflow Error": {
+      "main": [[{"node": "Postgres: Load Support Alert Phone", "type": "main", "index": 0}]]
+    },
+    "Postgres: Load Support Alert Phone": {
+      "main": [[{"node": "IF: Has Admin Alert Phone?", "type": "main", "index": 0}]]
+    },
+    "IF: Has Admin Alert Phone?": {
+      "main": [
+        [{"node": "HTTP: Send Admin Workflow Alert", "type": "main", "index": 0}],
+        []
+      ]
     }
   },
   "active": true,

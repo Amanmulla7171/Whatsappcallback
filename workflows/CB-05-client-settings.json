@@ -134,7 +134,7 @@
     }
   },
   "active": true,
-  "settings": { "executionOrder": "v1", "binaryMode": "separate", "availableInMCP": true },
+  "settings": { "executionOrder": "v1", "binaryMode": "separate", "availableInMCP": true, "errorWorkflow": "cb00GlobalErr001" },
   "id": "cb05ClientSettings01",
   "tags": []
 }

@@ -407,7 +407,7 @@
           ]
         },
         "options": {
-          "timeout": 15000
+          "timeout": 25000
         }
       },
       "id": "cb06-http-hb-reconcile",
@@ -418,6 +418,9 @@
         -900,
         1040
       ],
+      "retryOnFail": true,
+      "maxTries": 2,
+      "waitBetweenTries": 3000,
       "onError": "continueRegularOutput"
     },
     {
@@ -434,7 +437,7 @@
           ]
         },
         "options": {
-          "timeout": 15000
+          "timeout": 20000
         }
       },
       "id": "cb06-http-hb-drain",
@@ -445,6 +448,9 @@
         -600,
         1040
       ],
+      "retryOnFail": true,
+      "maxTries": 2,
+      "waitBetweenTries": 3000,
       "onError": "continueRegularOutput"
     }
   ],
@@ -625,7 +631,8 @@
   "settings": {
     "executionOrder": "v1",
     "binaryMode": "separate",
-    "availableInMCP": true
+    "availableInMCP": true,
+    "errorWorkflow": "cb00GlobalErr001"
   },
   "id": "CB06CallingAgent01",
   "tags": []

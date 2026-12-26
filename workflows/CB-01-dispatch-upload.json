@@ -417,7 +417,7 @@
         "specifyBody": "json",
         "jsonBody": "={{ JSON.stringify({ tenant_slug: $('Code: Inspect File & SHA-256').first().json.tenantSlug, mode: 'DISPATCH_ALERT', group_ids: $json.vendor_group_ids || [], limit: 50, respect_auto_flag: !$('Code: Inspect File & SHA-256').first().json.autoCallOnDispatch, respect_calling_hours: true }) }}",
         "options": {
-          "timeout": 12000
+          "timeout": 20000
         }
       },
       "id": "cb01-http-dispatch-call",
@@ -428,6 +428,9 @@
         -1504,
         688
       ],
+      "retryOnFail": true,
+      "maxTries": 2,
+      "waitBetweenTries": 3000,
       "onError": "continueRegularOutput"
     },
     {
@@ -827,7 +830,8 @@
   "settings": {
     "executionOrder": "v1",
     "binaryMode": "separate",
-    "availableInMCP": true
+    "availableInMCP": true,
+    "errorWorkflow": "cb00GlobalErr001"
   },
   "id": "tCnVyCMyQlBWw7Ym",
   "tags": []

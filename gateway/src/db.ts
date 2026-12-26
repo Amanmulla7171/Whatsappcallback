@@ -1306,20 +1306,39 @@ export class DatabasePool {
         ORDER BY CASE WHEN g.id = $6::uuid THEN 0 WHEN g.id = qt.group_id THEN 1 ELSE 2 END, g.billing_date DESC, g.created_at DESC
         LIMIT 1
       ),
+      existing_wamid AS (
+        SELECT 1 AS hit FROM cb_message_logs ml
+        JOIN tenant_cfg tc ON tc.tenant_id = ml.tenant_id
+        WHERE NULLIF($4, '') IS NOT NULL AND ml.direction = 'INBOUND' AND ml.wa_message_id = $4
+        LIMIT 1
+      ),
+      should_handle AS (
+        SELECT EXISTS(
+          SELECT 1 FROM resolved_target rt
+          WHERE $2 IN ('YES', 'STOP') OR ($2 = 'NO' AND rt.followup_stage <> 'DAY_5_SENT')
+        ) AS can_handle
+      ),
       claim_wamid AS (
         INSERT INTO cb_message_logs (
           tenant_id, group_id, direction, wa_message_id, whatsapp_no, stage, message_body, parsed_intent, resolved_by, media_id, media_type, media_filename
         )
         SELECT tc.tenant_id, rt.id, 'INBOUND', NULLIF($4, ''), $1, COALESCE(rt.followup_stage, 'UNMATCHED'), $3, $2,
-               CASE WHEN rt.id IS NULL THEN 'FAST_PATH_UNMATCHED' WHEN $6::uuid IS NOT NULL THEN 'FAST_PATH_BTN' ELSE 'FAST_PATH_2OPT' END,
+               CASE WHEN $6::uuid IS NOT NULL THEN 'FAST_PATH_BTN' ELSE 'FAST_PATH_2OPT' END,
                NULLIF($8, ''), NULLIF($9, ''), NULLIF($10, '')
-        FROM tenant_cfg tc LEFT JOIN resolved_target rt ON TRUE
+        FROM tenant_cfg tc
+        JOIN resolved_target rt ON TRUE
+        CROSS JOIN should_handle sh
+        WHERE sh.can_handle = TRUE
         ON CONFLICT (tenant_id, wa_message_id) WHERE direction = 'INBOUND' AND wa_message_id IS NOT NULL
         DO NOTHING
         RETURNING id
       ),
       is_new_event AS (
-        SELECT (EXISTS(SELECT 1 FROM claim_wamid) OR NULLIF($4, '') IS NULL) AS fresh
+        SELECT CASE
+          WHEN EXISTS(SELECT 1 FROM should_handle WHERE can_handle = TRUE)
+            THEN (EXISTS(SELECT 1 FROM claim_wamid) OR NULLIF($4, '') IS NULL)
+          ELSE NOT EXISTS(SELECT 1 FROM existing_wamid)
+        END AS fresh
       ),
       upd AS (
         UPDATE cb_vendor_groups g
@@ -1327,8 +1346,10 @@ export class DatabasePool {
             last_reply_text = $3, last_replied_at = NOW(), last_inbound_wa_at = NOW(),
             quoted_status_note = '"' || LEFT(COALESCE(NULLIF($3, ''), $2), 140) || '"',
             updated_at = NOW()
-        FROM resolved_target rt CROSS JOIN is_new_event ine
-        WHERE g.id = rt.id AND ine.fresh = TRUE
+        FROM resolved_target rt
+        CROSS JOIN is_new_event ine
+        CROSS JOIN should_handle sh
+        WHERE g.id = rt.id AND ine.fresh = TRUE AND sh.can_handle = TRUE
         RETURNING g.id, g.enterprise_name, g.dispatch_nos, g.courier_names, g.followup_stage
       )
       SELECT (SELECT fresh FROM is_new_event) AS is_fresh,

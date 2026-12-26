@@ -378,6 +378,10 @@
         832,
         1280
       ],
+      "retryOnFail": true,
+      "maxTries": 2,
+      "waitBetweenTries": 2000,
+      "onError": "continueRegularOutput",
       "credentials": {
         "postgres": {
           "id": "IB6g1iiCDs7UdgL4",
@@ -401,6 +405,10 @@
         1088,
         1456
       ],
+      "retryOnFail": true,
+      "maxTries": 2,
+      "waitBetweenTries": 2000,
+      "onError": "continueRegularOutput",
       "credentials": {
         "postgres": {
           "id": "IB6g1iiCDs7UdgL4",
@@ -692,7 +700,8 @@
   "settings": {
     "executionOrder": "v1",
     "binaryMode": "separate",
-    "availableInMCP": true
+    "availableInMCP": true,
+    "errorWorkflow": "cb00GlobalErr001"
   },
   "id": "Z1vu6mh31C9fdxoA",
   "tags": []

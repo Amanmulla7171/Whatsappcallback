@@ -492,8 +492,20 @@ test('All 9 n8n Workflows (CB-00..CB-08): valid JSON, syntax-valid Code nodes, e
     const raw = fs.readFileSync(path.join(wfDir, file), 'utf8');
     assert.ok(!raw.includes('cbwa_f51639ffb3230a9faa1ad8bdec34a3b0ef3dbd1c0236d3b7'), `${file} still contains hardcoded API key`);
     const wf = JSON.parse(raw) as {
-      nodes: Array<{ name: string; type: string; parameters?: { jsCode?: string; query?: string; options?: { queryReplacement?: string } } }>;
+      id?: string;
+      settings?: { errorWorkflow?: string };
+      nodes: Array<{
+        name: string;
+        type: string;
+        onError?: string;
+        retryOnFail?: boolean;
+        parameters?: { jsCode?: string; query?: string; options?: { queryReplacement?: string; timeout?: number } };
+      }>;
     };
+    assert.ok(wf.id && wf.id.trim().length > 0, `${file} must have a fixed top-level id`);
+    if (!file.startsWith('CB-00')) {
+      assert.equal(wf.settings?.errorWorkflow, 'cb00GlobalErr001', `${file} must bind global errorWorkflow cb00GlobalErr001`);
+    }
     for (const node of wf.nodes) {
       if (node.type === 'n8n-nodes-base.code' && node.parameters?.jsCode) {
         new Function('$', '$input', `return (async () => { ${node.parameters.jsCode} })`);
@@ -505,10 +517,24 @@ test('All 9 n8n Workflows (CB-00..CB-08): valid JSON, syntax-valid Code nodes, e
         if (matches.length > 0) {
           assert.ok(node.parameters.options?.queryReplacement, `${file}: missing queryReplacement in ${node.name}`);
         }
+        if (file.startsWith('CB-02') && (node.name.includes('Update Stage') || node.name.includes('Unlock'))) {
+          assert.equal(node.onError, 'continueRegularOutput', `${file}: loop PG node ${node.name} must not halt batch on single-item error`);
+        }
+      }
+      if (file.startsWith('CB-03') && node.name === 'HTTP: Triage Care Issue') {
+        assert.ok((node.parameters?.options?.timeout ?? 0) >= 25000, 'CB-03 Triage timeout must be >= 25s');
+        assert.equal(node.retryOnFail, true, 'CB-03 Triage must retry transient LLM failures');
+      }
+      if ((file.startsWith('CB-07') || file.startsWith('CB-08')) && node.type === 'n8n-nodes-base.httpRequest') {
+        assert.equal(node.retryOnFail, true, `${file}: HTTP node ${node.name} must enable retryOnFail`);
       }
     }
   }
   assert.ok(codeCount >= 10 && pgCount >= 6);
+
+  // Verify Fast-Path SQL only claims WAMID when handled, never blocking CB-03 fallback
+  const dbTs = fs.readFileSync(path.resolve(import.meta.dirname, '../src/db.ts'), 'utf8');
+  assert.ok(dbTs.includes('should_handle AS') && dbTs.includes('existing_wamid AS'), 'applyFastPathReply must guard claim_wamid with should_handle & existing_wamid');
 
   // Verify CB-02 Cloud API fast pacing (0.2s) vs Baileys anti-ban pacing (4-9s)
   const cb02 = JSON.parse(fs.readFileSync(path.join(wfDir, 'CB-02-consolidated-followup.json'), 'utf8')) as {

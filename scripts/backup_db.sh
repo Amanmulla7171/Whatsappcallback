@@ -21,4 +21,9 @@ docker compose exec -T postgres pg_dump -U "$POSTGRES_USER" -d "$POSTGRES_DB" -F
 gzip -f "$OUT_FILE"
 find "$BACKUP_DIR" -name "cb_backup_*.dump.gz" -type f -mtime +"$RETENTION_DAYS" -delete
 
+# Prune old n8n filesystem binary upload artifacts (>7 days) to prevent disk bloat
+if docker ps --format '{{.Names}}' | grep -qx "cb-n8n-engine"; then
+  docker exec -u node cb-n8n-engine sh -c 'if [ -d /home/node/.n8n/binaryData ]; then find /home/node/.n8n/binaryData -type f -mtime +7 -delete 2>/dev/null || true; fi' || true
+fi
+
 echo "[$(date -Iseconds)] Backup saved: ${OUT_FILE}.gz"

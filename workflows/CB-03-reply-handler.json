@@ -167,6 +167,9 @@
         448,
         368
       ],
+      "retryOnFail": true,
+      "maxTries": 2,
+      "waitBetweenTries": 2000,
       "onError": "continueRegularOutput"
     },
     {
@@ -306,6 +309,9 @@
         -128,
         784
       ],
+      "retryOnFail": true,
+      "maxTries": 2,
+      "waitBetweenTries": 2000,
       "onError": "continueRegularOutput"
     },
     {
@@ -392,7 +398,7 @@
         "specifyBody": "json",
         "jsonBody": "={{ $('Code: Classify 1 / 2 / Custom Message').first().json.intent === 'NO' ? JSON.stringify({ tenant_slug: $('Code: Classify 1 / 2 / Custom Message').first().json.tenantSlug, group_id: $('Postgres: Update Active Vendor Batch').first().json.group_id || null, rmf_code: $('Postgres: Update Active Vendor Batch').first().json.rmf_code || null, enterprise_name: $('Postgres: Update Active Vendor Batch').first().json.enterprise_name || null, whatsapp_no: $('Code: Classify 1 / 2 / Custom Message').first().json.whatsappNo, state: $('Postgres: Update Active Vendor Batch').first().json.state || null, city: $('Postgres: Update Active Vendor Batch').first().json.city || null, courier_names: $('Postgres: Update Active Vendor Batch').first().json.courier_names || null, total_amount: Number($('Postgres: Update Active Vendor Batch').first().json.total_amount || 0), source_channel: 'DAY5_NO', message_text: $('Code: Classify 1 / 2 / Custom Message').first().json.text || 'Material Not Arrived', has_media: Boolean($('Code: Classify 1 / 2 / Custom Message').first().json.hasMedia), media_id: $('Code: Classify 1 / 2 / Custom Message').first().json.mediaId || null, media_type: $('Code: Classify 1 / 2 / Custom Message').first().json.mediaType || null, media_filename: $('Code: Classify 1 / 2 / Custom Message').first().json.mediaFilename || null, notify_department: true }) : JSON.stringify({ tenant_slug: $('Code: Classify 1 / 2 / Custom Message').first().json.tenantSlug, group_id: $('Postgres: Update Active Vendor Batch').first().json.group_id || null, whatsapp_no: $('Code: Classify 1 / 2 / Custom Message').first().json.whatsappNo, message_text: $('Code: Classify 1 / 2 / Custom Message').first().json.text || $('Code: Classify 1 / 2 / Custom Message').first().json.buttonPayload || 'menu', button_payload: $('Code: Classify 1 / 2 / Custom Message').first().json.buttonPayload || null, has_media: Boolean($('Code: Classify 1 / 2 / Custom Message').first().json.hasMedia), media_id: $('Code: Classify 1 / 2 / Custom Message').first().json.mediaId || null, media_type: $('Code: Classify 1 / 2 / Custom Message').first().json.mediaType || null, media_filename: $('Code: Classify 1 / 2 / Custom Message').first().json.mediaFilename || null, notify_department: true }) }}",
         "options": {
-          "timeout": 8000
+          "timeout": 25000
         }
       },
       "id": "cb03-http-care-triage",
@@ -403,6 +409,9 @@
         64,
         240
       ],
+      "retryOnFail": true,
+      "maxTries": 2,
+      "waitBetweenTries": 2000,
       "onError": "continueRegularOutput"
     }
   ],
@@ -609,7 +618,8 @@
   "settings": {
     "executionOrder": "v1",
     "binaryMode": "separate",
-    "availableInMCP": true
+    "availableInMCP": true,
+    "errorWorkflow": "cb00GlobalErr001"
   },
   "id": "0NmCqbmJVVXI121x",
   "tags": []

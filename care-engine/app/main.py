@@ -3482,52 +3482,46 @@ async def notify_paid_payment_invoices(
 
     template_name = str(tenant.get("payment_paid_template_name") or "cb_payment_paid_v1")
     message_tmpl = str(tenant.get("payment_paid_message_template") or "")
-    sent_count = 0
-    failed_count = 0
-    results: list[dict[str, Any]] = []
+    sem = asyncio.Semaphore(10)
 
-    for inv in due_rows:
-        rendered_text = _render_payment_paid_message(message_tmpl, inv)
-        send_res = await _send_via_gateway(
-            phone_or_chat_id=str(inv["whatsapp_no"]),
-            text=rendered_text,
-            is_support_alert=False,
-            use_template_if_expired=req.force_template,
-            template_name=template_name if req.force_template else None,
-            template_params=[
-                str(inv.get("enterprise_name") or "Vendor"),
-                f"{float(inv.get('paid_amount') or inv.get('total_amount') or inv.get('invoice_amount') or 0):,.2f}",
-                str(inv.get("invoice_no") or "-"),
-            ]
-            if req.force_template
-            else None,
-        )
-        ok_sent = bool(send_res.get("ok"))
-        notify_status = "SENT" if ok_sent else "FAILED"
-        if ok_sent:
-            sent_count += 1
-        else:
-            failed_count += 1
-        err_msg = None if ok_sent else str((send_res.get("data") or {}).get("error") or send_res.get("error") or f"HTTP {send_res.get('status')}")
+    async def _send_one_paid(inv: dict[str, Any]) -> dict[str, Any]:
+        async with sem:
+            rendered_text = _render_payment_paid_message(message_tmpl, inv)
+            send_res = await _send_via_gateway(
+                phone_or_chat_id=str(inv["whatsapp_no"]),
+                text=rendered_text,
+                is_support_alert=False,
+                use_template_if_expired=req.force_template,
+                template_name=template_name if req.force_template else None,
+                template_params=[
+                    str(inv.get("enterprise_name") or "Vendor"),
+                    f"{float(inv.get('paid_amount') or inv.get('total_amount') or inv.get('invoice_amount') or 0):,.2f}",
+                    str(inv.get("invoice_no") or "-"),
+                ]
+                if req.force_template
+                else None,
+            )
+            ok_sent = bool(send_res.get("ok"))
+            notify_status = "SENT" if ok_sent else "FAILED"
+            err_msg = None if ok_sent else str((send_res.get("data") or {}).get("error") or send_res.get("error") or f"HTTP {send_res.get('status')}")
 
-        def _mark_notify(inv_id: Any = inv["id"], st: str = notify_status, err: str | None = err_msg) -> None:
-            with db.connection() as conn:
-                conn.execute(
-                    """
-                    UPDATE cb_payment_invoices
-                    SET wa_paid_notify_status = %s,
-                        wa_paid_notified_at = CASE WHEN %s = 'SENT' THEN NOW() ELSE wa_paid_notified_at END,
-                        vendor_remark = COALESCE(%s, vendor_remark),
-                        updated_at = NOW()
-                    WHERE id = %s::uuid
-                    """,
-                    (st, st, f"WA Failed: {err[:180]}" if err else None, inv_id),
-                )
-                conn.commit()
+            def _mark_notify(inv_id: Any = inv["id"], st: str = notify_status, err: str | None = err_msg) -> None:
+                with db.connection() as conn:
+                    conn.execute(
+                        """
+                        UPDATE cb_payment_invoices
+                        SET wa_paid_notify_status = %s,
+                            wa_paid_notified_at = CASE WHEN %s = 'SENT' THEN NOW() ELSE wa_paid_notified_at END,
+                            vendor_remark = COALESCE(%s, vendor_remark),
+                            updated_at = NOW()
+                        WHERE id = %s::uuid
+                        """,
+                        (st, st, f"WA Failed: {err[:180]}" if err else None, inv_id),
+                    )
+                    conn.commit()
 
-        await asyncio.to_thread(_mark_notify)
-        results.append(
-            {
+            await asyncio.to_thread(_mark_notify)
+            return {
                 "invoiceId": str(inv["id"]),
                 "invoiceNo": inv.get("invoice_no"),
                 "enterpriseName": inv.get("enterprise_name"),
@@ -3535,7 +3529,10 @@ async def notify_paid_payment_invoices(
                 "status": notify_status,
                 "error": err_msg,
             }
-        )
+
+    results = list(await asyncio.gather(*[_send_one_paid(inv) for inv in due_rows]))
+    sent_count = sum(1 for r in results if r["status"] == "SENT")
+    failed_count = len(results) - sent_count
 
     return {
         "ok": True,
@@ -3586,59 +3583,57 @@ async def notify_unpaid_payment_invoices(
     if not due_rows:
         return {"ok": True, "candidateCount": 0, "sentCount": 0, "failedCount": 0, "results": []}
 
-    sent_count = 0
-    failed_count = 0
-    results: list[dict[str, Any]] = []
-    for inv in due_rows:
-        msg_text = _render_payment_unpaid_reminder(inv, req.custom_message)
-        send_res = await _send_via_gateway(
-            phone_or_chat_id=str(inv["whatsapp_no"]),
-            text=msg_text,
-            is_support_alert=False,
-            use_template_if_expired=req.force_template,
-            buttons=[
-                {"id": f"PAY_UTR:{inv['id']}", "title": "Already Paid / UTR"},
-                {"id": f"PAY_PTP:{inv['id']}", "title": "Need More Time"},
-            ],
-        )
-        ok_sent = bool(send_res.get("ok"))
-        if ok_sent:
-            sent_count += 1
-        else:
-            failed_count += 1
-        err_msg = None if ok_sent else str((send_res.get("data") or {}).get("error") or send_res.get("error") or f"HTTP {send_res.get('status')}")
+    sem = asyncio.Semaphore(10)
 
-        def _log_reminder(row: dict[str, Any] = inv, sent_ok: bool = ok_sent, err: str | None = err_msg) -> None:
-            with db.connection() as conn:
-                if sent_ok:
+    async def _send_one_unpaid(inv: dict[str, Any]) -> dict[str, Any]:
+        async with sem:
+            msg_text = _render_payment_unpaid_reminder(inv, req.custom_message)
+            send_res = await _send_via_gateway(
+                phone_or_chat_id=str(inv["whatsapp_no"]),
+                text=msg_text,
+                is_support_alert=False,
+                use_template_if_expired=req.force_template,
+                buttons=[
+                    {"id": f"PAY_UTR:{inv['id']}", "title": "Already Paid / UTR"},
+                    {"id": f"PAY_PTP:{inv['id']}", "title": "Need More Time"},
+                ],
+            )
+            ok_sent = bool(send_res.get("ok"))
+            err_msg = None if ok_sent else str((send_res.get("data") or {}).get("error") or send_res.get("error") or f"HTTP {send_res.get('status')}")
+
+            def _log_reminder(row: dict[str, Any] = inv, sent_ok: bool = ok_sent, err: str | None = err_msg, txt: str = msg_text) -> None:
+                with db.connection() as conn:
+                    if sent_ok:
+                        conn.execute(
+                            """
+                            INSERT INTO cb_message_logs (tenant_id, direction, whatsapp_no, stage, message_body, resolved_by, delivery_status, status_updated_at)
+                            VALUES (%s::uuid, 'OUTBOUND', %s, 'PAYMENT_REMINDER', %s, 'PAYMENT_REMINDER', 'SENT', NOW())
+                            """,
+                            (tenant["id"], str(row.get("whatsapp_no") or ""), txt[:500]),
+                        )
                     conn.execute(
                         """
-                        INSERT INTO cb_message_logs (tenant_id, direction, whatsapp_no, stage, message_body, resolved_by, delivery_status, status_updated_at)
-                        VALUES (%s::uuid, 'OUTBOUND', %s, 'PAYMENT_REMINDER', %s, 'PAYMENT_REMINDER', 'SENT', NOW())
+                        UPDATE cb_payment_invoices
+                        SET vendor_remark = COALESCE(NULLIF(%s, ''), vendor_remark),
+                            updated_at = NOW()
+                        WHERE id = %s::uuid
                         """,
-                        (tenant["id"], str(row.get("whatsapp_no") or ""), msg_text[:500]),
+                        (f"WA Reminder Sent ({datetime.now(timezone(timedelta(hours=5, minutes=30))).date().isoformat()})" if sent_ok else f"WA Reminder Failed: {(err or '')[:140]}", row["id"]),
                     )
-                conn.execute(
-                    """
-                    UPDATE cb_payment_invoices
-                    SET vendor_remark = COALESCE(NULLIF(%s, ''), vendor_remark),
-                        updated_at = NOW()
-                    WHERE id = %s::uuid
-                    """,
-                    (f"WA Reminder Sent ({datetime.now(timezone(timedelta(hours=5, minutes=30))).date().isoformat()})" if sent_ok else f"WA Reminder Failed: {(err or '')[:140]}", row["id"]),
-                )
-                conn.commit()
+                    conn.commit()
 
-        await asyncio.to_thread(_log_reminder)
-        results.append(
-            {
+            await asyncio.to_thread(_log_reminder)
+            return {
                 "invoiceId": str(inv["id"]),
                 "invoiceNo": inv.get("invoice_no"),
                 "whatsappNo": inv.get("whatsapp_no"),
                 "status": "SENT" if ok_sent else "FAILED",
                 "error": err_msg,
             }
-        )
+
+    results = list(await asyncio.gather(*[_send_one_unpaid(inv) for inv in due_rows]))
+    sent_count = sum(1 for r in results if r["status"] == "SENT")
+    failed_count = len(results) - sent_count
 
     return {"ok": True, "candidateCount": len(due_rows), "sentCount": sent_count, "failedCount": failed_count, "results": results}
 
