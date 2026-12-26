@@ -148,9 +148,23 @@ echo "========================================================"
 echo "========================================================"
 echo "  4. Deduplicating, Importing & Publishing in ${N8N_CONTAINER}"
 echo "========================================================"
+N8N_PG_DB=$(docker exec "$N8N_CONTAINER" printenv DB_POSTGRESDB_DATABASE 2>/dev/null || printf '%s' "$N8N_POSTGRES_DB")
+N8N_PG_SCHEMA=$(docker exec "$N8N_CONTAINER" printenv DB_POSTGRESDB_SCHEMA 2>/dev/null || printf 'public')
+N8N_PG_USER=$(docker exec "$N8N_CONTAINER" printenv DB_POSTGRESDB_USER 2>/dev/null || printf '%s' "$POSTGRES_USER")
+N8N_PG_PASS=$(docker exec "$N8N_CONTAINER" printenv DB_POSTGRESDB_PASSWORD 2>/dev/null || printf '%s' "$POSTGRES_PASSWORD")
+
 EXISTING_WFS=$(docker exec -u node "$N8N_CONTAINER" n8n list:workflow 2>/dev/null || true)
-DUP_IDS=$(printf '%s\n' "$EXISTING_WFS" | docker exec -i "$GW_CONTAINER" node -e '
+
+DUP_IDS=$(printf '%s\n' "$EXISTING_WFS" | docker exec -i \
+  -e N8N_PG_HOST="postgres" \
+  -e N8N_PG_DB="$N8N_PG_DB" \
+  -e N8N_PG_SCHEMA="$N8N_PG_SCHEMA" \
+  -e N8N_PG_USER="$N8N_PG_USER" \
+  -e N8N_PG_PASS="$N8N_PG_PASS" \
+  "$GW_CONTAINER" node -e '
   const fs = require("node:fs");
+  const { Client } = require("pg");
+
   const canonical = new Set([
     "cb00GlobalErr001",
     "tCnVyCMyQlBWw7Ym",
@@ -162,34 +176,111 @@ DUP_IDS=$(printf '%s\n' "$EXISTING_WFS" | docker exec -i "$GW_CONTAINER" node -e
     "cb07PaymentUpload01",
     "cb08PaymentSweep01"
   ]);
-  const lines = fs.readFileSync(0, "utf8").split(/\r?\n/);
-  const dups = [];
-  for (const line of lines) {
-    const idx = line.indexOf("|");
-    if (idx <= 0) continue;
-    const id = line.slice(0, idx).trim();
-    const name = line.slice(idx + 1).trim();
-    if (/^CB-0[0-8]:/i.test(name) && !canonical.has(id) && /^[A-Za-z0-9_-]+$/.test(id)) {
-      dups.push(id);
+  const cbPaths = [
+    "cb-dispatch-upload",
+    "cb-trigger-followup",
+    "cb-whatsapp-reply",
+    "cb-whatsapp-status",
+    "cb-daily-report",
+    "cb-client-settings",
+    "cb-calling-trigger",
+    "cb-calling-result",
+    "cb-payment-upload",
+    "cb-payment-dispatch"
+  ];
+  const isCbPath = (p) => {
+    const clean = String(p || "").trim().replace(/^\/+/, "");
+    return cbPaths.some(cp => clean === cp || clean.endsWith("/" + cp));
+  };
+
+  async function main() {
+    const dups = new Set();
+    const lines = fs.readFileSync(0, "utf8").split(/\r?\n/);
+    for (const line of lines) {
+      const idx = line.indexOf("|");
+      if (idx <= 0) continue;
+      const id = line.slice(0, idx).trim();
+      const name = line.slice(idx + 1).trim();
+      if (/^CB-0[0-8]:/i.test(name) && !canonical.has(id) && /^[A-Za-z0-9_-]+$/.test(id)) {
+        dups.add(id);
+      }
     }
+
+    const client = new Client({
+      host: process.env.N8N_PG_HOST || "postgres",
+      port: 5432,
+      database: process.env.N8N_PG_DB || "n8n_engine",
+      user: process.env.N8N_PG_USER || "postgres",
+      password: process.env.N8N_PG_PASS || ""
+    });
+
+    try {
+      await client.connect();
+      const schema = (process.env.N8N_PG_SCHEMA || "public").replace(/[^a-zA-Z0-9_]/g, "") || "public";
+      await client.query(`SET search_path TO "${schema}", public`);
+
+      const wfRows = await client.query(`SELECT id, name, active FROM workflow_entity`);
+      for (const r of wfRows.rows) {
+        if (/^CB-0[0-8]:/i.test(String(r.name || "")) && !canonical.has(r.id)) {
+          dups.add(r.id);
+        }
+      }
+
+      const whRows = await client.query(`SELECT "workflowId", "webhookPath", method FROM webhook_entity`);
+      for (const r of whRows.rows) {
+        if (isCbPath(r.webhookPath)) {
+          if (r.workflowId && !canonical.has(r.workflowId)) {
+            dups.add(r.workflowId);
+          }
+          console.error(`  Found webhook_entity row: workflowId=${r.workflowId} method=${r.method} path=${r.webhookPath}`);
+        }
+      }
+
+      // Remove all existing CB webhook registrations (stale canonical + non-canonical duplicates)
+      // before re-importing and re-publishing canonical workflows cleanly.
+      const toDelete = whRows.rows.filter(r => isCbPath(r.webhookPath));
+      for (const r of toDelete) {
+        await client.query(
+          `DELETE FROM webhook_entity WHERE "webhookPath" = $1 AND method = $2`,
+          [r.webhookPath, r.method]
+        );
+      }
+      if (toDelete.length) {
+        console.error(`  Cleared ${toDelete.length} existing CB webhook_entity row(s) prior to publish.`);
+      }
+
+      const colRes = await client.query(
+        `SELECT column_name FROM information_schema.columns WHERE table_schema = $1 AND table_name = 'workflow_entity'`,
+        [schema]
+      );
+      const cols = new Set(colRes.rows.map(r => r.column_name));
+      for (const dupId of dups) {
+        await client.query(`UPDATE workflow_entity SET active = false WHERE id = $1`, [dupId]);
+        if (cols.has("activeVersionId")) {
+          await client.query(`UPDATE workflow_entity SET "activeVersionId" = NULL WHERE id = $1`, [dupId]);
+        }
+        if (cols.has("isArchived")) {
+          await client.query(`UPDATE workflow_entity SET "isArchived" = true WHERE id = $1`, [dupId]);
+        }
+      }
+    } catch (err) {
+      console.error("WARNING: Could not inspect/clean n8n Postgres DB directly:", err.message);
+    } finally {
+      await client.end().catch(() => {});
+    }
+
+    process.stdout.write([...dups].join("\n"));
   }
-  process.stdout.write(dups.join("\n"));
+  main();
 ')
+
 if [ -n "$DUP_IDS" ]; then
-  echo "Found duplicate non-canonical CB workflows; unpublishing & archiving so webhook paths never conflict..."
+  echo "Deactivating non-canonical CB workflow IDs via n8n CLI..."
   while IFS= read -r dup_id; do
     [ -z "$dup_id" ] && continue
-    echo "  Cleaning duplicate workflow ID: $dup_id"
+    echo "  Unpublishing duplicate workflow ID: $dup_id"
     docker exec -u node "$N8N_CONTAINER" n8n unpublish:workflow --id="$dup_id" >/dev/null 2>&1 || \
       docker exec -u node "$N8N_CONTAINER" n8n update:workflow --id="$dup_id" --active=false >/dev/null 2>&1 || true
-    docker compose exec -T postgres psql -U "${POSTGRES_USER}" -d "${N8N_POSTGRES_DB}" \
-      -v dup_id="$dup_id" -c "DELETE FROM webhook_entity WHERE \"workflowId\" = :'dup_id';" >/dev/null 2>&1 || true
-    docker compose exec -T postgres psql -U "${POSTGRES_USER}" -d "${N8N_POSTGRES_DB}" \
-      -v dup_id="$dup_id" -c "UPDATE workflow_entity SET active = false WHERE id = :'dup_id';" >/dev/null 2>&1 || true
-    docker compose exec -T postgres psql -U "${POSTGRES_USER}" -d "${N8N_POSTGRES_DB}" \
-      -v dup_id="$dup_id" -c "UPDATE workflow_entity SET \"activeVersionId\" = NULL WHERE id = :'dup_id';" >/dev/null 2>&1 || true
-    docker compose exec -T postgres psql -U "${POSTGRES_USER}" -d "${N8N_POSTGRES_DB}" \
-      -v dup_id="$dup_id" -c "UPDATE workflow_entity SET \"isArchived\" = true WHERE id = :'dup_id';" >/dev/null 2>&1 || true
   done <<< "$DUP_IDS"
 fi
 
@@ -200,6 +291,50 @@ docker exec -u root "$N8N_CONTAINER" chown node:node /tmp/cb_creds.json /tmp/cb_
 docker exec -u node "$N8N_CONTAINER" n8n import:credentials --input=/tmp/cb_creds.json
 docker exec -u node "$N8N_CONTAINER" n8n import:workflow --input=/tmp/cb_wfs.json
 docker exec -u root "$N8N_CONTAINER" rm -f /tmp/cb_creds.json /tmp/cb_wfs.json
+
+# Clear any CB webhook_entity rows once more right before publishing (in case unpublish/import left any)
+docker exec -i \
+  -e N8N_PG_HOST="postgres" \
+  -e N8N_PG_DB="$N8N_PG_DB" \
+  -e N8N_PG_SCHEMA="$N8N_PG_SCHEMA" \
+  -e N8N_PG_USER="$N8N_PG_USER" \
+  -e N8N_PG_PASS="$N8N_PG_PASS" \
+  "$GW_CONTAINER" node -e '
+  const { Client } = require("pg");
+  const cbPaths = [
+    "cb-dispatch-upload","cb-trigger-followup","cb-whatsapp-reply","cb-whatsapp-status",
+    "cb-daily-report","cb-client-settings","cb-calling-trigger","cb-calling-result",
+    "cb-payment-upload","cb-payment-dispatch"
+  ];
+  const isCbPath = (p) => {
+    const clean = String(p || "").trim().replace(/^\/+/, "");
+    return cbPaths.some(cp => clean === cp || clean.endsWith("/" + cp));
+  };
+  (async () => {
+    const client = new Client({
+      host: process.env.N8N_PG_HOST || "postgres",
+      port: 5432,
+      database: process.env.N8N_PG_DB || "n8n_engine",
+      user: process.env.N8N_PG_USER || "postgres",
+      password: process.env.N8N_PG_PASS || ""
+    });
+    try {
+      await client.connect();
+      const schema = (process.env.N8N_PG_SCHEMA || "public").replace(/[^a-zA-Z0-9_]/g, "") || "public";
+      await client.query(`SET search_path TO "${schema}", public`);
+      const whRows = await client.query(`SELECT "webhookPath", method FROM webhook_entity`);
+      for (const r of whRows.rows) {
+        if (isCbPath(r.webhookPath)) {
+          await client.query(`DELETE FROM webhook_entity WHERE "webhookPath" = $1 AND method = $2`, [r.webhookPath, r.method]);
+        }
+      }
+    } catch (e) {
+      console.error("WARNING: Pre-publish webhook cleanup skipped:", e.message);
+    } finally {
+      await client.end().catch(() => {});
+    }
+  })();
+'
 
 WF_IDS=(
   "cb00GlobalErr001"
@@ -216,7 +351,34 @@ for wfid in "${WF_IDS[@]}"; do
   echo "Publishing workflow $wfid..."
   if ! docker exec -u node "$N8N_CONTAINER" n8n publish:workflow --id="$wfid"; then
     echo "Fallback activating workflow $wfid..."
-    docker exec -u node "$N8N_CONTAINER" n8n update:workflow --id="$wfid" --active=true
+    if ! docker exec -u node "$N8N_CONTAINER" n8n update:workflow --id="$wfid" --active=true; then
+      echo "ERROR: Could not activate $wfid. Current webhook_entity rows in ${N8N_PG_DB}:"
+      docker exec -i \
+        -e N8N_PG_HOST="postgres" \
+        -e N8N_PG_DB="$N8N_PG_DB" \
+        -e N8N_PG_SCHEMA="$N8N_PG_SCHEMA" \
+        -e N8N_PG_USER="$N8N_PG_USER" \
+        -e N8N_PG_PASS="$N8N_PG_PASS" \
+        "$GW_CONTAINER" node -e '
+        const { Client } = require("pg");
+        (async () => {
+          const client = new Client({
+            host: process.env.N8N_PG_HOST || "postgres",
+            port: 5432,
+            database: process.env.N8N_PG_DB || "n8n_engine",
+            user: process.env.N8N_PG_USER || "postgres",
+            password: process.env.N8N_PG_PASS || ""
+          });
+          await client.connect();
+          const schema = (process.env.N8N_PG_SCHEMA || "public").replace(/[^a-zA-Z0-9_]/g, "") || "public";
+          await client.query(`SET search_path TO "${schema}", public`);
+          const res = await client.query(`SELECT "workflowId", "webhookPath", method FROM webhook_entity`);
+          console.log(res.rows);
+          await client.end();
+        })().catch(e => console.error(e.message));
+      '
+      exit 1
+    fi
   fi
 done
 
