@@ -54,21 +54,66 @@ read_env_var() {
     fi
 }
 
+set_env_if_blank() {
+    local key="$1"
+    local val="$2"
+    [ -z "$val" ] || [ ! -f .env ] && return 0
+    local cur
+    cur=$(read_env_var "$key" "")
+    if [ -n "$cur" ] && [ "$cur" != "localhost" ]; then
+        return 0
+    fi
+    if grep -qE "^[[:space:]]*${key}=" .env; then
+        sed -i -E "s|^[[:space:]]*${key}=.*|${key}=${val}|g" .env
+    else
+        printf '\n%s=%s\n' "$key" "$val" >> .env
+    fi
+}
+
 POSTGRES_USER=$(read_env_var POSTGRES_USER postgres)
 POSTGRES_DB=$(read_env_var POSTGRES_DB dispatch_callback)
 PORTAL_DOMAIN=$(read_env_var PORTAL_DOMAIN "")
 N8N_DOMAIN=$(read_env_var N8N_DOMAIN "")
-if [ -n "${PORTAL_DOMAIN:-}" ] && [ -z "${N8N_DOMAIN:-}" ]; then
+N8N_PUBLIC_URL=$(read_env_var N8N_PUBLIC_URL "")
+DOGRAH_BASE_URL=$(read_env_var DOGRAH_BASE_URL "")
+
+HAS_ROOT_TRAEFIK=0
+if docker network inspect root_default >/dev/null 2>&1; then
+    HAS_ROOT_TRAEFIK=1
+fi
+
+if [ "$HAS_ROOT_TRAEFIK" -eq 1 ]; then
+    PUBLIC_IPV4=""
+    if [ -z "${PORTAL_DOMAIN:-}" ] || [ "${PORTAL_DOMAIN}" = "localhost" ] || [ -z "${DOGRAH_BASE_URL:-}" ]; then
+        PUBLIC_IPV4=$(curl -s -m 5 https://api.ipify.org || curl -s -m 5 https://ifconfig.me || true)
+        if ! printf '%s' "$PUBLIC_IPV4" | grep -qE '^[0-9]+\.[0-9]+\.[0-9]+\.[0-9]+$'; then
+            PUBLIC_IPV4=""
+        fi
+    fi
+    if { [ -z "${PORTAL_DOMAIN:-}" ] || [ "${PORTAL_DOMAIN}" = "localhost" ]; } && [ -n "$PUBLIC_IPV4" ]; then
+        IP_DASHED=$(printf '%s' "$PUBLIC_IPV4" | tr '.' '-')
+        PORTAL_DOMAIN="cb-wa.${IP_DASHED}.sslip.io"
+        set_env_if_blank "PORTAL_DOMAIN" "$PORTAL_DOMAIN"
+    fi
+    if [ -z "${DOGRAH_BASE_URL:-}" ] && [ -n "$PUBLIC_IPV4" ] && docker ps --format '{{.Names}}' | grep -q '^dograh-api'; then
+        IP_DASHED=$(printf '%s' "$PUBLIC_IPV4" | tr '.' '-')
+        DOGRAH_BASE_URL="https://${IP_DASHED}.sslip.io"
+        set_env_if_blank "DOGRAH_BASE_URL" "$DOGRAH_BASE_URL"
+    fi
+fi
+
+if [ -n "${PORTAL_DOMAIN:-}" ] && [ "${PORTAL_DOMAIN}" != "localhost" ] && { [ -z "${N8N_DOMAIN:-}" ] || [ "${N8N_DOMAIN}" = "localhost" ]; }; then
     case "$PORTAL_DOMAIN" in
         cb-wa.*) N8N_DOMAIN="cb-n8n.${PORTAL_DOMAIN#cb-wa.}" ;;
         portal.*) N8N_DOMAIN="n8n.${PORTAL_DOMAIN#portal.}" ;;
         *) N8N_DOMAIN="n8n.${PORTAL_DOMAIN}" ;;
     esac
+    set_env_if_blank "N8N_DOMAIN" "$N8N_DOMAIN"
 fi
-export PORTAL_DOMAIN N8N_DOMAIN
-N8N_PUBLIC_URL=$(read_env_var N8N_PUBLIC_URL "")
-if [ -n "${N8N_DOMAIN:-}" ] && [ -z "${N8N_PUBLIC_URL:-}" ]; then
+export PORTAL_DOMAIN N8N_DOMAIN DOGRAH_BASE_URL
+if [ -n "${N8N_DOMAIN:-}" ] && [ "${N8N_DOMAIN}" != "localhost" ] && { [ -z "${N8N_PUBLIC_URL:-}" ] || printf '%s' "$N8N_PUBLIC_URL" | grep -q 'localhost'; }; then
     N8N_PUBLIC_URL="https://${N8N_DOMAIN}"
+    set_env_if_blank "N8N_PUBLIC_URL" "$N8N_PUBLIC_URL"
     export N8N_PUBLIC_URL
 fi
 GATEWAY_PORT=$(read_env_var GATEWAY_PORT 13002)
