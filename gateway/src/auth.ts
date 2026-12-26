@@ -26,11 +26,13 @@ export function verifyPasswordHash(password: string, storedHash: string): boolea
   return crypto.timingSafeEqual(derived, expectedBuf);
 }
 
+const EPHEMERAL_SESSION_SECRET = crypto.randomBytes(32).toString('hex');
+
 function getSigningSecret(configOrPassword?: string): string {
   if (configOrPassword && configOrPassword.trim().length > 0) {
     return configOrPassword.trim();
   }
-  return 'cb_gateway_salt_v1_2026';
+  return EPHEMERAL_SESSION_SECRET;
 }
 
 export function computeSessionToken(password: string): string {
@@ -128,7 +130,7 @@ export function getSessionSigningKey(config: GatewayConfig): string {
     config.SESSION_SIGNING_SECRET ||
     config.DASHBOARD_PASSWORD ||
     config.GATEWAY_API_KEY ||
-    'cb_gateway_salt_v1_2026'
+    EPHEMERAL_SESSION_SECRET
   );
 }
 

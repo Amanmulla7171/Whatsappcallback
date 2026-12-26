@@ -66,7 +66,9 @@ def build_dograh_trigger_url(
     endpoint_mode: str,
 ) -> str:
     """Builds the Dograh Draft (/test/) or Published production trigger endpoint."""
-    clean_base = (base_url or "https://191-215-48-107.sslip.io").rstrip("/")
+    clean_base = (base_url or "").strip().rstrip("/")
+    if not clean_base:
+        return ""
     mode = (endpoint_mode or "test").strip().lower()
     if trigger_uuid:
         if mode == "production":
@@ -78,7 +80,9 @@ def build_dograh_trigger_url(
 
 
 def build_dograh_run_url(base_url: str, workflow_id: int, run_id: int | str) -> str:
-    clean_base = (base_url or "https://191-215-48-107.sslip.io").rstrip("/")
+    clean_base = (base_url or "").strip().rstrip("/")
+    if not clean_base:
+        return ""
     return f"{clean_base}/api/v1/workflow/{int(workflow_id)}/runs/{run_id}"
 
 
@@ -138,6 +142,8 @@ async def initiate_dograh_call(
         }
 
     url = build_dograh_trigger_url(base_url, trigger_uuid, workflow_id, mode)
+    if not url:
+        return {"ok": False, "status_code": 400, "error": "DOGRAH_BASE_URL not configured on server."}
     initial_ctx: dict[str, Any] = {
         "customer_name": customer_name,
         "call_topic": call_topic,
@@ -198,6 +204,8 @@ async def fetch_dograh_run_details(
         return {"ok": False, "status_code": 400, "error": "DOGRAH_API_KEY not configured on server."}
 
     run_url = build_dograh_run_url(base_url, workflow_id, run_id)
+    if not run_url:
+        return {"ok": False, "status_code": 400, "error": "DOGRAH_BASE_URL not configured on server."}
     headers = {"X-API-Key": api_key}
     try:
         async with httpx.AsyncClient(timeout=20.0, follow_redirects=True) as client:

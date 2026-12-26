@@ -29,9 +29,9 @@ if [ ! -f .env ]; then
     echo "Creating .env from .env.example..."
     cp .env.example .env
 
-    PUBLIC_IP=$(curl -s -m 5 https://api.ipify.org || curl -s -m 5 https://ifconfig.me || echo "localhost")
-    if [ "$PUBLIC_IP" != "localhost" ]; then
-        sed -i "s|N8N_PUBLIC_URL=http://localhost:15678|N8N_PUBLIC_URL=http://${PUBLIC_IP}:15678|g" .env
+    PUBLIC_IP=$(curl -s -m 5 https://api.ipify.org || curl -s -m 5 https://ifconfig.me || echo "127.0.0.1")
+    if [ "$PUBLIC_IP" != "127.0.0.1" ]; then
+        sed -i -E "s|^N8N_PUBLIC_URL=.*|N8N_PUBLIC_URL=http://${PUBLIC_IP}:15678|g" .env
     fi
 fi
 

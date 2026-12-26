@@ -24,15 +24,15 @@ jobs:
         with:
           python-version: "3.12"
 
-      - name: Install Gateway dependencies & run tests
+      - name: Install Gateway dependencies & run typecheck + tests
         working-directory: gateway
         run: |
           npm ci --no-audit --no-fund
+          npm run build
           npm test
 
       - name: Verify client-ui JS syntax & DOM IDs
         run: |
-          node --check client-ui/app.js
           node --check client-ui/riyansh-app.js
           node --check client-ui/care-app.js
           node --check client-ui/payments-app.js

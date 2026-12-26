@@ -1347,9 +1347,6 @@ export async function handleRiyanshRoutes(
           return true;
         }
 
-        case 'run-report':
-        case 'export-report':
-        case 'download-zero-orders':
         case 'export-pdf': {
           sendJson(res, 200, { ok: true, action, message: 'अहवाल तयार झाला.' });
           return true;

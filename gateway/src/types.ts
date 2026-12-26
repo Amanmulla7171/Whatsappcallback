@@ -47,6 +47,7 @@ export interface GatewayConfig {
   FORWARD_GROUP_MESSAGES: boolean;
   ALLOW_OUTGOING_FOR_TESTING: boolean;
   FEATURE_FAST_PATH_REPLIES: boolean;
+  CORS_ALLOWED_ORIGINS?: string;
   LOG_LEVEL: 'debug' | 'info' | 'warn' | 'error';
 }
 

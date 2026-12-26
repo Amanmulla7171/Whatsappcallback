@@ -40,9 +40,10 @@ async function main(): Promise<void> {
   const server = createHttpServer(config, client, journal, metrics, settingsStore, db, jobManager);
 
   server.listen(config.PORT, config.HOST, () => {
+    const displayHost = config.HOST === '0.0.0.0' ? '127.0.0.1' : config.HOST;
     logger.info(`CB WhatsApp Gateway listening on http://${config.HOST}:${config.PORT}`);
     if (config.PROVIDER_MODE === 'baileys') {
-      logger.info(`Open http://localhost:${config.PORT} in your browser to scan the WhatsApp QR code.`);
+      logger.info(`Open http://${displayHost}:${config.PORT}/gateway in your browser to scan the WhatsApp QR code.`);
     }
   });
 

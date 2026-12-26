@@ -165,7 +165,7 @@ test('E2E Full Lifecycle & Scale Burst: Auth -> Upload -> Cloud Buttons -> Batch
   });
 
   // 1. Login gate + static assets protection
-  const unauthJs = await originalFetch(`${baseUrl}/app.js`, { redirect: 'manual' });
+  const unauthJs = await originalFetch(`${baseUrl}/riyansh-app.js`, { redirect: 'manual' });
   assert.equal(unauthJs.status, 302);
 
   const loginRes = await originalFetch(`${baseUrl}/login`, {
@@ -178,15 +178,18 @@ test('E2E Full Lifecycle & Scale Burst: Auth -> Upload -> Cloud Buttons -> Batch
   const cookie = (loginRes.headers.get('set-cookie') || '').split(';')[0] || '';
   assert.match(cookie, /^cb_wa_auth_session=/);
 
-  // Authenticated portal assets load cleanly
-  const [htmlRes, jsRes, cssRes] = await Promise.all([
+  // Authenticated portal assets load cleanly & retired /ops-classic redirects to /
+  const [htmlRes, jsRes, careJsRes, classicRes] = await Promise.all([
     originalFetch(`${baseUrl}/`, { headers: { Cookie: cookie } }),
-    originalFetch(`${baseUrl}/app.js`, { headers: { Cookie: cookie } }),
-    originalFetch(`${baseUrl}/styles.css`, { headers: { Cookie: cookie } }),
+    originalFetch(`${baseUrl}/riyansh-app.js`, { headers: { Cookie: cookie } }),
+    originalFetch(`${baseUrl}/care-app.js`, { headers: { Cookie: cookie } }),
+    originalFetch(`${baseUrl}/ops-classic`, { headers: { Cookie: cookie }, redirect: 'manual' }),
   ]);
   assert.equal(htmlRes.status, 200);
   assert.equal(jsRes.status, 200);
-  assert.equal(cssRes.status, 200);
+  assert.equal(careJsRes.status, 200);
+  assert.equal(classicRes.status, 302);
+  assert.equal(classicRes.headers.get('location'), '/');
 
   // 2. Upload, Followup, Report, and Settings proxy endpoints work via cookie
   const form = new FormData();

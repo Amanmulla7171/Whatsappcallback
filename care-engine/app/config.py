@@ -26,8 +26,8 @@ class CareSettings:
     llm_base_url: str
     schema_sql_path: str
     port: int = 8000
-    dograh_base_url: str = "https://191-215-48-107.sslip.io"
-    dograh_trigger_uuid: str = "5660e09b-4f6c-40ce-baf6-8303bda581cd"
+    dograh_base_url: str = ""
+    dograh_trigger_uuid: str = ""
     dograh_workflow_id: int = 1
     dograh_endpoint_mode: str = "test"
     dograh_api_key: str = ""
@@ -59,8 +59,8 @@ def load_settings() -> CareSettings:
         llm_api_key=os.getenv("LLM_API_KEY", "").strip(),
         llm_model=os.getenv("LLM_MODEL", "gpt-4o-mini").strip() or "gpt-4o-mini",
         llm_base_url=os.getenv("LLM_BASE_URL", "https://api.openai.com/v1").rstrip("/"),
-        dograh_base_url=os.getenv("DOGRAH_BASE_URL", "https://191-215-48-107.sslip.io").rstrip("/"),
-        dograh_trigger_uuid=os.getenv("DOGRAH_TRIGGER_UUID", "5660e09b-4f6c-40ce-baf6-8303bda581cd").strip(),
+        dograh_base_url=os.getenv("DOGRAH_BASE_URL", "").rstrip("/"),
+        dograh_trigger_uuid=os.getenv("DOGRAH_TRIGGER_UUID", "").strip(),
         dograh_workflow_id=int(os.getenv("DOGRAH_WORKFLOW_ID", "1") or 1),
         dograh_endpoint_mode=(os.getenv("DOGRAH_ENDPOINT_MODE", "test").strip().lower() or "test"),
         dograh_api_key=os.getenv("DOGRAH_API_KEY", "").strip(),

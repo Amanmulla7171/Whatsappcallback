@@ -294,7 +294,6 @@
     if ($('navPaymentsLink')) $('navPaymentsLink').style.display = isSuper ? '' : 'none';
     if ($('navCareLink')) $('navCareLink').style.display = isSuper ? '' : 'none';
     if ($('navSystemBtn')) $('navSystemBtn').style.display = isSuper ? '' : 'none';
-    if ($('shortcutClassicWrap')) $('shortcutClassicWrap').style.display = isSuper ? '' : 'none';
 
     if (u && $('userBadge')) {
       var statesLabel = (u.allowedStates && u.allowedStates.length) ? ' · ' + u.allowedStates.join(', ') : '';
@@ -1037,8 +1036,7 @@
     var ss = state.data.stateSettings || { states: [], rules: {} };
     var name = $('stateSelect').value || ss.states[0] || 'महाराष्ट्र';
     var rule = ss.rules[name] || {
-      firstDays: 3, secondDays: 5, escalationCallDays: 7, languageCode: 'mr',
-      dayType: 'calendar', skipHolidays: true, stopOnYes: true,
+      firstDays: 3, secondDays: 5, languageCode: 'mr', stopOnYes: true,
       firstTemplate: 'cb_delivery_confirm_v1', secondTemplate: 'cb_delivery_confirm_v1',
       waStart: 9, waEnd: 20, callStart: 10, callEnd: 19
     };
@@ -1055,7 +1053,6 @@
     var cr = currentRule(), r = cr.rule;
     $('firstDays').value = r.firstDays != null ? r.firstDays : 3;
     $('secondDays').value = r.secondDays != null ? r.secondDays : 5;
-    $('escCallDays').value = r.escalationCallDays != null ? r.escalationCallDays : 7;
     $('stateLang').value = r.languageCode || 'mr';
     $('firstTemplate').value = r.firstTemplate || 'cb_delivery_confirm_v1';
     $('secondTemplate').value = r.secondTemplate || 'cb_delivery_confirm_v1';
@@ -1063,17 +1060,12 @@
     $('waEnd').value = r.waEnd != null ? r.waEnd : 20;
     $('callStart').value = r.callStart != null ? r.callStart : 10;
     $('callEnd').value = r.callEnd != null ? r.callEnd : 19;
-    $('skipHolidays').checked = r.skipHolidays !== false;
     $('stopOnYes').checked = r.stopOnYes !== false;
-    $('dayCal').checked = r.dayType !== 'working';
-    $('dayWork').checked = r.dayType === 'working';
     $('statePreview').innerHTML =
       '<div class="kv-row"><span>राज्य</span><strong>' + esc(cr.name) + '</strong></div>' +
       '<div class="kv-row"><span>भाषा</span><strong>' + esc(r.languageCode || 'mr') + '</strong></div>' +
       '<div class="kv-row"><span>पहिला Follow-up</span><strong>' + esc(r.firstDays ?? 3) + ' दिवस</strong></div>' +
       '<div class="kv-row"><span>दुसरा Follow-up</span><strong>' + esc(r.secondDays ?? 5) + ' दिवस</strong></div>' +
-      '<div class="kv-row"><span>No-Reply Mark</span><strong>' + esc(r.escalationCallDays ?? 7) + ' दिवस</strong></div>' +
-      '<div class="kv-row"><span>दिवस प्रकार</span><strong>' + (r.dayType === 'working' ? 'Working Days' : 'Calendar Days') + '</strong></div>' +
       '<div class="kv-row"><span>WhatsApp वेळ</span><strong>' + esc(r.waStart ?? 9) + ':00 – ' + esc(r.waEnd ?? 20) + ':00</strong></div>' +
       '<div class="kv-row"><span>Calling वेळ</span><strong>' + esc(r.callStart ?? 10) + ':00 – ' + esc(r.callEnd ?? 19) + ':00</strong></div>';
   }
@@ -1548,9 +1540,6 @@
         languageCode: $('stateLang').value || 'mr',
         firstDays: Number($('firstDays').value) || 3,
         secondDays: Number($('secondDays').value) || 5,
-        escalationCallDays: Number($('escCallDays').value) || 7,
-        dayType: $('dayWork').checked ? 'working' : 'calendar',
-        skipHolidays: $('skipHolidays').checked,
         stopOnYes: $('stopOnYes').checked,
         firstTemplate: $('firstTemplate').value.trim(),
         secondTemplate: $('secondTemplate').value.trim(),
@@ -1617,7 +1606,7 @@
       openModal('Dograh Browser Voice Test ($0 Telephony)',
         '<p class="card-note" style="margin-top:0">Dograh UI मध्ये <code class="mono">Settings → Add to Website → Voice → Allowed Domains</code> वर सध्याचा डोमेन जोडून embed <code class="mono">&lt;script src="..."&gt;</code> URL येथे पेस्ट करा.</p>' +
         '<div class="form-grid" style="margin-top:10px">' +
-          '<div class="field field-full"><label for="dwScriptUrl">Dograh Widget Script URL</label><input type="url" id="dwScriptUrl" value="' + esc(savedUrl) + '" placeholder="https://191-215-48-107.sslip.io/widget/...js"></div>' +
+          '<div class="field field-full"><label for="dwScriptUrl">Dograh Widget Script URL</label><input type="url" id="dwScriptUrl" value="' + esc(savedUrl) + '" placeholder="https://<your-dograh-domain>/widget/...js"></div>' +
           '<div class="field"><label for="dwMode">Scenario Mode</label><select id="dwMode"><option value="DISPATCH_ALERT">DISPATCH_ALERT (Day 0)</option><option value="PAYMENT_UNPAID">PAYMENT_UNPAID</option><option value="ZERO_ORDER_15D">ZERO_ORDER_15D</option><option value="MANUAL">MANUAL</option></select></div>' +
           '<div class="field"><label for="dwLang">Language</label><select id="dwLang"><option value="Marathi">Marathi</option><option value="Hindi">Hindi</option><option value="Gujarati">Gujarati</option><option value="English">English</option></select></div>' +
           '<div class="field"><label for="dwCust">Customer Name</label><input type="text" id="dwCust" value="Sai Traders"></div>' +

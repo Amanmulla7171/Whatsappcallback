@@ -472,8 +472,7 @@ export function renderApiKeysPageHtml(hasPassword: boolean): string {
 
         <div class="preset-row">
           <button type="button" class="btn btn-ghost btn-sm preset-btn" data-url="http://n8n:5678/webhook/cb-whatsapp-reply">Docker Compose (n8n:5678)</button>
-          <button type="button" class="btn btn-ghost btn-sm preset-btn" data-url="http://host.docker.internal:5678/webhook/cb-whatsapp-reply">Host n8n (host.docker.internal)</button>
-          <button type="button" class="btn btn-ghost btn-sm preset-btn" data-url="http://localhost:5678/webhook/cb-whatsapp-reply">Localhost (127.0.0.1:5678)</button>
+          <button type="button" class="btn btn-ghost btn-sm preset-btn" data-url="http://host.docker.internal:15678/webhook/cb-whatsapp-reply">Host n8n (host.docker.internal:15678)</button>
         </div>
 
         <label for="n8nWebhookInput">n8n CB-03 Webhook URL</label>
@@ -562,16 +561,16 @@ export function renderApiKeysPageHtml(hasPassword: boolean): string {
 
     function renderSnippets(n8nUrl, hasSecret) {
       const apiKeyPlaceholder = lastPlainKey || '<YOUR_GATEWAY_API_KEY>';
-      const port = window.location.port || '3002';
+      const port = window.location.port || (window.location.protocol === 'https:' ? '' : '13002');
       const dockerGwUrl = 'http://whatsapp-gateway:3000';
-      const hostDockerGwUrl = 'http://host.docker.internal:' + port;
+      const hostDockerGwUrl = 'http://host.docker.internal' + (port ? ':' + port : '');
       const browserGwUrl = window.location.origin;
 
       document.getElementById('snippetSend').textContent =
         'Method: POST\\n' +
         'URL (Separate n8n container -> this gateway): ' + hostDockerGwUrl + '/api/messages/send\\n' +
         'URL (Same Docker Compose n8n): ' + dockerGwUrl + '/api/messages/send\\n' +
-        'URL (Localhost): ' + browserGwUrl + '/api/messages/send\\n' +
+        'URL (Public / Browser Origin): ' + browserGwUrl + '/api/messages/send\\n' +
         'Headers:\\n  X-API-Key: ' + apiKeyPlaceholder + '\\n  Content-Type: application/json\\n' +
         'JSON Body Expression (n8n):\\n' +
         '  {{ JSON.stringify({ chatId: $json.chat_id, text: $json.message_body }) }}\\n' +

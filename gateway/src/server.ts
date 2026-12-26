@@ -316,15 +316,28 @@ export function createHttpServer(
 
   const server = http.createServer(async (req, res) => {
     try {
-    const url = new URL(req.url || '/', `http://${req.headers.host || 'localhost'}`);
+    const hostHeader = String(req.headers.host || '127.0.0.1').trim() || '127.0.0.1';
+    const url = new URL(req.url || '/', `http://${hostHeader}`);
     const method = (req.method || 'GET').toUpperCase();
 
-    // Allow standalone HTML/CSS/JS UIs (file://, static server, Nginx) to call gateway APIs
+    // Allow same-origin requests plus explicit CORS_ALLOWED_ORIGINS (or local loopback during dev)
     const origin = req.headers.origin;
-    res.setHeader(
-      'Access-Control-Allow-Origin',
-      typeof origin === 'string' && origin.trim() ? origin : '*'
-    );
+    if (typeof origin === 'string' && origin.trim()) {
+      const allowedList = String(config.CORS_ALLOWED_ORIGINS || '')
+        .split(',')
+        .map(s => s.trim())
+        .filter(Boolean);
+      let isSameHost = false;
+      try {
+        const oUrl = new URL(origin);
+        isSameHost = oUrl.host === req.headers.host || oUrl.hostname === '127.0.0.1' || oUrl.hostname === 'localhost';
+      } catch {
+        isSameHost = false;
+      }
+      if (isSameHost || allowedList.includes(origin) || allowedList.includes('*')) {
+        res.setHeader('Access-Control-Allow-Origin', origin);
+      }
+    }
     res.setHeader('Access-Control-Allow-Methods', 'GET, POST, PUT, DELETE, OPTIONS');
     res.setHeader('Access-Control-Allow-Headers', 'Content-Type, X-API-Key, Authorization');
     res.setHeader('Vary', 'Origin');
@@ -1242,18 +1255,7 @@ export function createHttpServer(
     }
 
     // Serve protected Client Operations Portal (client-ui/) when present
-    if (method === 'GET' && url.pathname === '/styles.css') {
-      if (await serveStaticFile(res, path.join(config.CLIENT_UI_DIR, 'styles.css'), 'text/css; charset=utf-8')) {
-        return;
-      }
-    }
-
-    if (method === 'GET' && url.pathname === '/app.js') {
-      if (await serveStaticFile(res, path.join(config.CLIENT_UI_DIR, 'app.js'), 'application/javascript; charset=utf-8')) {
-        return;
-      }
-    }
-
+    // Serve protected Client Operations Portal (client-ui/) when present
     if (method === 'GET' && url.pathname === '/riyansh-app.js') {
       if (await serveStaticFile(res, path.join(config.CLIENT_UI_DIR, 'riyansh-app.js'), 'application/javascript; charset=utf-8')) {
         return;
@@ -1279,14 +1281,10 @@ export function createHttpServer(
     }
 
     if (method === 'GET' && url.pathname === '/ops-classic') {
-      if (session && !isRoleAllowed(session, ['SUPER_ADMIN'])) {
-        res.writeHead(302, { Location: roleHomePath(session.role) });
-        res.end();
-        return;
-      }
-      if (await serveStaticFile(res, path.join(config.CLIENT_UI_DIR, 'ops-classic.html'), 'text/html; charset=utf-8')) {
-        return;
-      }
+      const dest = session && !isRoleAllowed(session, ['SUPER_ADMIN']) ? roleHomePath(session.role) : '/';
+      res.writeHead(302, { Location: dest });
+      res.end();
+      return;
     }
 
     if (method === 'GET' && (url.pathname === '/callback' || url.pathname === '/callback-portal')) {

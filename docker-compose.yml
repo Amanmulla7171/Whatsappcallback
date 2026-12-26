@@ -84,6 +84,7 @@ services:
       - GATEWAY_API_KEY=${GATEWAY_API_KEY:-}
       - INTERNAL_SERVICE_SECRET=${INTERNAL_SERVICE_SECRET:-cb_internal_service_2026}
       - FEATURE_FAST_PATH_REPLIES=${FEATURE_FAST_PATH_REPLIES:-true}
+      - CORS_ALLOWED_ORIGINS=${CORS_ALLOWED_ORIGINS:-}
       - LOG_LEVEL=${LOG_LEVEL:-info}
       - AUTH_DIR=/app/data/session
       - JOURNAL_DIR=/app/data/journal
@@ -133,8 +134,8 @@ services:
       - LLM_API_KEY=${LLM_API_KEY:-}
       - LLM_MODEL=${LLM_MODEL:-gpt-4o-mini}
       - LLM_BASE_URL=${LLM_BASE_URL:-https://api.openai.com/v1}
-      - DOGRAH_BASE_URL=${DOGRAH_BASE_URL:-https://191-215-48-107.sslip.io}
-      - DOGRAH_TRIGGER_UUID=${DOGRAH_TRIGGER_UUID:-5660e09b-4f6c-40ce-baf6-8303bda581cd}
+      - DOGRAH_BASE_URL=${DOGRAH_BASE_URL:-}
+      - DOGRAH_TRIGGER_UUID=${DOGRAH_TRIGGER_UUID:-}
       - DOGRAH_WORKFLOW_ID=${DOGRAH_WORKFLOW_ID:-1}
       - DOGRAH_ENDPOINT_MODE=${DOGRAH_ENDPOINT_MODE:-test}
       - DOGRAH_API_KEY=${DOGRAH_API_KEY:-}

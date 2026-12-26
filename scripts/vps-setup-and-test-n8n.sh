@@ -47,6 +47,7 @@ POSTGRES_DB=$(read_env_var POSTGRES_DB dispatch_callback)
 N8N_POSTGRES_DB=$(read_env_var N8N_POSTGRES_DB n8n_engine)
 GATEWAY_PORT=$(read_env_var GATEWAY_PORT 13002)
 N8N_PORT=$(read_env_var N8N_PORT 15678)
+N8N_PUBLIC_URL=$(read_env_var N8N_PUBLIC_URL "")
 INTERNAL_SERVICE_SECRET=$(read_env_var INTERNAL_SERVICE_SECRET cb_internal_service_2026)
 N8N_WEBHOOK_SECRET=$(read_env_var N8N_WEBHOOK_SECRET "")
 
@@ -519,8 +520,9 @@ echo ""
 echo "========================================================"
 echo "  Summary: PASS=${PASS}  FAIL=${FAIL}"
 echo "========================================================"
+DISPLAY_N8N_URL="${N8N_PUBLIC_URL:-http://<your-vps-ip>:${N8N_PORT}}"
 echo "Next:"
-echo "  1) Open http://srv2267531.hstgr.cloud:${N8N_PORT} -> refresh workflows"
+echo "  1) Open ${DISPLAY_N8N_URL} -> refresh workflows"
 echo "  2) CB-04 Daily Digest snapshots automatically appear on the portal dashboard & via WhatsApp (no SMTP setup needed)."
 if [ "$FAIL" -gt 0 ]; then
   exit 1

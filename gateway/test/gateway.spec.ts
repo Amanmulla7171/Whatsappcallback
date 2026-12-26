@@ -184,13 +184,13 @@ test('extractCloudApiReplyEvent normalizes Meta webhook payload into CB-03 contr
 
 test('HTTP endpoints: /api/status, /health, /api/messages/send, /api/messages/send-template, and /api/simulate-reply', async t => {
   const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'cb-gw-test-'));
-  let receivedWebhookBody: Record<string, unknown> | null = null;
+  const hookState: { received: Record<string, unknown> | null } = { received: null };
 
   // Mock n8n CB-03 receiver
   const mockN8n = http.createServer(async (req, res) => {
     const chunks: Buffer[] = [];
     for await (const chunk of req) chunks.push(chunk as Buffer);
-    receivedWebhookBody = JSON.parse(Buffer.concat(chunks).toString('utf8'));
+    hookState.received = JSON.parse(Buffer.concat(chunks).toString('utf8')) as Record<string, unknown>;
     res.writeHead(200, { 'Content-Type': 'application/json' });
     res.end(JSON.stringify({ ok: true, recorded: true }));
   });
@@ -265,10 +265,10 @@ test('HTTP endpoints: /api/status, /health, /api/messages/send, /api/messages/se
   assert.equal(simRes.status, 200);
   const simJson = (await simRes.json()) as Record<string, unknown>;
   assert.equal(simJson.n8nStatus, 200);
-  assert.ok(receivedWebhookBody);
-  assert.equal(receivedWebhookBody.fromMe, false);
-  assert.equal(receivedWebhookBody.from, '919876543210@c.us');
-  assert.equal(receivedWebhookBody.text, '1');
+  assert.ok(hookState.received);
+  assert.equal(hookState.received.fromMe, false);
+  assert.equal(hookState.received.from, '919876543210@c.us');
+  assert.equal(hookState.received.text, '1');
 
   // 5. GET /webhook/whatsapp Meta verification
   const verifyRes = await fetch(
@@ -278,7 +278,7 @@ test('HTTP endpoints: /api/status, /health, /api/messages/send, /api/messages/se
   assert.equal(await verifyRes.text(), '998877');
 
   // 6. POST /webhook/whatsapp -> forwards Meta Cloud payload to CB-03
-  receivedWebhookBody = null;
+  hookState.received = null;
   const cloudWebhookRes = await fetch(`${baseUrl}/webhook/whatsapp`, {
     method: 'POST',
     headers: { 'Content-Type': 'application/json' },
@@ -305,9 +305,10 @@ test('HTTP endpoints: /api/status, /health, /api/messages/send, /api/messages/se
   });
   assert.equal(cloudWebhookRes.status, 200);
   await new Promise(resolve => setTimeout(resolve, 100));
-  assert.ok(receivedWebhookBody);
-  assert.equal(receivedWebhookBody.from, '919822223333@c.us');
-  assert.equal(receivedWebhookBody.text, '2');
+  const cloudHookBody = hookState.received as Record<string, unknown> | null;
+  assert.ok(cloudHookBody);
+  assert.equal(cloudHookBody.from, '919822223333@c.us');
+  assert.equal(cloudHookBody.text, '2');
 
   // 7. 400 validation on missing text/phone
   const badRes = await fetch(`${baseUrl}/api/messages/send`, {
@@ -359,7 +360,7 @@ test('API Keys & n8n connection page: create/enforce/revoke API key and save/tes
   let lastMethod = '';
   let lastPath = '';
   let lastSecretHeader = '';
-  let lastWebhookBody: Record<string, unknown> | null = null;
+  const n8nHookState: { body: Record<string, unknown> | null } = { body: null };
 
   const mockN8n = http.createServer(async (req, res) => {
     lastMethod = req.method || '';
@@ -372,7 +373,7 @@ test('API Keys & n8n connection page: create/enforce/revoke API key and save/tes
     }
     const chunks: Buffer[] = [];
     for await (const chunk of req) chunks.push(chunk as Buffer);
-    lastWebhookBody = JSON.parse(Buffer.concat(chunks).toString('utf8'));
+    n8nHookState.body = JSON.parse(Buffer.concat(chunks).toString('utf8')) as Record<string, unknown>;
     res.writeHead(200, { 'Content-Type': 'application/json' });
     res.end(JSON.stringify({ received: true }));
   });
@@ -472,7 +473,7 @@ test('API Keys & n8n connection page: create/enforce/revoke API key and save/tes
   assert.equal(webhookTestRes.status, 200);
   assert.equal(lastPath, '/webhook/cb-whatsapp-reply');
   assert.equal(lastSecretHeader, 'super-secret-n8n');
-  assert.equal(lastWebhookBody?.text, '__gateway_connection_test__');
+  assert.equal(n8nHookState.body?.text, '__gateway_connection_test__');
 
   // 6. Revoke API key -> 401 again, then delete
   const revokeRes = await fetch(`${baseUrl}/api/keys/${created.key.id}/revoke`, {
@@ -1092,8 +1093,11 @@ test('Phase 1 endpoints: state-rules CRUD, concurrent async dispatch job, async 
         day5_template_name: String(input.day5_template_name || 'cb_delivery_confirm_v1'),
         day3_wait_days: input.day3_wait_days ?? null,
         day5_wait_days: input.day5_wait_days ?? null,
+        escalation_call_days: input.escalation_call_days ?? null,
         send_start_hour: input.send_start_hour ?? null,
         send_end_hour: input.send_end_hour ?? null,
+        call_start_hour: input.call_start_hour ?? null,
+        call_end_hour: input.call_end_hour ?? null,
         is_active: true,
         created_at: new Date().toISOString(),
         updated_at: new Date().toISOString(),
@@ -1545,147 +1549,6 @@ test('Dedicated /care portal serves care.html and CARE_MANAGER session preserves
   assert.equal(parsed.assignedDepartment, 'WAREHOUSE');
   assert.equal(isRoleAllowed(parsed, ['SUPER_ADMIN', 'CARE_MANAGER', 'CARE_AGENT']), true);
   assert.equal(isRoleAllowed(parsed, ['SUPER_ADMIN', 'CALLBACK_MANAGER']), false);
-});
-
-test('Classic portal (ops-classic.html) boots app.js with zero null-DOM crashes & working Dark Mode toggle', async () => {
-  const uiDir = path.resolve(import.meta.dirname, '../../client-ui');
-  const appJs = fs.readFileSync(path.join(uiDir, 'app.js'), 'utf8');
-
-  for (const pageFile of ['ops-classic.html']) {
-    const html = fs.readFileSync(path.join(uiDir, pageFile), 'utf8');
-    const idSet = new Set<string>();
-    for (const m of html.matchAll(/\bid="([^"]+)"/g)) {
-      if (m[1]) idSet.add(m[1]);
-    }
-    const tabMatches = [...html.matchAll(/class="tab[^"]*"[^>]*data-tab="([^"]+)"/g)].map(m => m[1] || '');
-
-    const store = new Map<string, string>();
-    const elements = new Map<string, Record<string, unknown>>();
-    const makeEl = (id: string, tabName = '') => {
-      const attrs = new Map<string, string>();
-      if (tabName) attrs.set('data-tab', tabName);
-      const classes = new Set<string>(id.includes('hidden') ? ['hidden'] : []);
-      const listeners = new Map<string, Array<(ev: unknown) => void>>();
-      const el: Record<string, unknown> = {
-        id,
-        value: '',
-        textContent: '',
-        innerHTML: '',
-        checked: false,
-        disabled: false,
-        href: '',
-        src: '',
-        dataset: tabName ? { tab: tabName } : {},
-        style: {},
-        classList: {
-          add: (...c: string[]) => c.forEach(x => classes.add(x)),
-          remove: (...c: string[]) => c.forEach(x => classes.delete(x)),
-          toggle: (c: string, force?: boolean) => {
-            if (force === true) { classes.add(c); return true; }
-            if (force === false) { classes.delete(c); return false; }
-            if (classes.has(c)) { classes.delete(c); return false; }
-            classes.add(c);
-            return true;
-          },
-          contains: (c: string) => classes.has(c),
-        },
-        setAttribute: (k: string, v: string) => attrs.set(k, v),
-        getAttribute: (k: string) => attrs.get(k) ?? null,
-        addEventListener: (ev: string, fn: (e: unknown) => void) => {
-          const list = listeners.get(ev) || [];
-          list.push(fn);
-          listeners.set(ev, list);
-        },
-        querySelectorAll: () => [],
-        removeAttribute: (k: string) => attrs.delete(k),
-        click: () => {
-          for (const fn of listeners.get('click') || []) {
-            fn({ target: el, preventDefault: () => undefined });
-          }
-        },
-      };
-      return el;
-    };
-
-    for (const id of idSet) elements.set(id, makeEl(id));
-    const docAttrs = new Map<string, string>([['data-theme', 'light']]);
-    const tabEls = tabMatches.map(t => makeEl(`tab-btn-${t}`, t));
-
-    const sandbox: Record<string, unknown> = {
-      console,
-      URLSearchParams,
-      URL,
-      Blob: class {},
-      setTimeout,
-      clearTimeout,
-      setInterval: () => 0,
-      clearInterval: () => undefined,
-      encodeURIComponent,
-      decodeURIComponent,
-      TextEncoder,
-      TextDecoder,
-      Date,
-      Math,
-      JSON,
-      Array,
-      Object,
-      Number,
-      String,
-      Boolean,
-      Set,
-      Map,
-      Promise,
-      fetch: async () => ({
-        ok: true,
-        status: 200,
-        text: async () => '{}',
-        json: async () => ({ ok: true, connected: true, provider: 'simulator', vendors: [], metrics: {}, rules: [], tickets: [], faqs: [], macros: [], logs: [], zeroOrderVendors: [], callLogs: [], executive: {} }),
-      }),
-      localStorage: {
-        getItem: (k: string) => store.get(k) ?? null,
-        setItem: (k: string, v: string) => store.set(k, v),
-      },
-      window: {
-        location: { protocol: 'https:', origin: 'https://cb-wa.191-215-48-107.sslip.io', port: '' },
-        matchMedia: () => ({ matches: false }),
-        CBXlsxExport: { buildXlsxBlob: () => ({}) },
-      },
-      document: {
-        documentElement: {
-          setAttribute: (k: string, v: string) => docAttrs.set(k, v),
-          getAttribute: (k: string) => docAttrs.get(k) ?? null,
-        },
-        getElementById: (id: string) => elements.get(id) ?? null,
-        querySelectorAll: (sel: string) => (sel === '.tab' ? tabEls : []),
-        querySelector: () => null,
-        createElement: () => makeEl('dyn'),
-        body: { appendChild: () => undefined, removeChild: () => undefined },
-      },
-    };
-    sandbox.window.document = sandbox.document;
-    sandbox.globalThis = sandbox;
-
-    assert.doesNotThrow(() => {
-      vm.runInNewContext(appJs, sandbox, { filename: `${pageFile}:app.js` });
-    }, `${pageFile} threw during app.js initialization`);
-
-    // Verify Dark Mode button toggles data-theme cleanly on every portal
-    const themeBtn = elements.get('themeToggleBtn') as { click: () => void } | undefined;
-    const themeLabel = elements.get('themeToggleLabel') as { textContent: string } | undefined;
-    assert.ok(themeBtn, `${pageFile} missing #themeToggleBtn`);
-    assert.equal(docAttrs.get('data-theme'), 'light');
-    themeBtn.click();
-    assert.equal(docAttrs.get('data-theme'), 'dark', `${pageFile} dark mode failed to toggle to dark`);
-    assert.equal(themeLabel?.textContent, 'Light Mode');
-    themeBtn.click();
-    assert.equal(docAttrs.get('data-theme'), 'light', `${pageFile} dark mode failed to toggle back to light`);
-    assert.equal(themeLabel?.textContent, 'Dark Mode');
-
-    // Verify clicking every sidebar tab on each portal triggers zero errors
-    for (const tabEl of tabEls) {
-      assert.doesNotThrow(() => (tabEl as { click: () => void }).click(), `${pageFile} tab click crashed`);
-    }
-  }
 });
 
 test('Meta Cloud API preserves captionless damaged-goods images/documents/audio with hasMedia metadata & CB-01 fixes Excel scientific phones', () => {

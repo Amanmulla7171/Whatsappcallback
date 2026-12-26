@@ -17,11 +17,11 @@ export function loadConfig(env: NodeJS.ProcessEnv = process.env): GatewayConfig 
   const waCloudEnabled = parseBool(env.WA_CLOUD_ENABLED, false);
   const providerRaw = (env.PROVIDER_MODE || '').trim().toLowerCase();
   const providerMode: ProviderMode =
-    providerRaw === 'cloud_api' || waCloudEnabled
-      ? 'cloud_api'
+    providerRaw === 'baileys' && !waCloudEnabled
+      ? 'baileys'
       : providerRaw === 'simulator'
         ? 'simulator'
-        : 'baileys';
+        : 'cloud_api';
   const n8nReplyWebhookUrl =
     env.N8N_REPLY_WEBHOOK_URL || 'http://n8n:5678/webhook/cb-whatsapp-reply';
   const n8nWebhookBase = (env.N8N_WEBHOOK_BASE || '').trim()
@@ -78,6 +78,7 @@ export function loadConfig(env: NodeJS.ProcessEnv = process.env): GatewayConfig 
     FORWARD_GROUP_MESSAGES: parseBool(env.FORWARD_GROUP_MESSAGES, false),
     ALLOW_OUTGOING_FOR_TESTING: parseBool(env.ALLOW_OUTGOING_FOR_TESTING, false),
     FEATURE_FAST_PATH_REPLIES: parseBool(env.FEATURE_FAST_PATH_REPLIES, false),
+    CORS_ALLOWED_ORIGINS: (env.CORS_ALLOWED_ORIGINS || '').trim(),
     LOG_LEVEL: (env.LOG_LEVEL as GatewayConfig['LOG_LEVEL']) || 'info',
   };
 }

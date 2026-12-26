@@ -352,7 +352,7 @@ test('Riyansh adapter endpoints (/dashboard, /state-settings, /upload, /action, 
   assert.deepEqual((dashJson.reportRows as unknown[]), []);
   assert.equal(((dashJson.zeroOrders as { rows: Array<{ stateCity: string }> }).rows[0] || {}).stateCity, 'महाराष्ट्र / Pune');
 
-  // 2. State Settings maps मराठी "महाराष्ट्र" -> "Maharashtra" and preserves day_type/skip_holidays/stop_on_yes
+  // 2. State Settings maps मराठी "महाराष्ट्र" -> "Maharashtra" and preserves call/WA hours & stop_on_yes
   const stRes = await fetch(`${baseUrl}/api/riyansh/state-settings`, {
     method: 'POST',
     headers: { 'Content-Type': 'application/json' },
@@ -361,21 +361,21 @@ test('Riyansh adapter endpoints (/dashboard, /state-settings, /upload, /action, 
       languageCode: 'mr',
       firstDays: 4,
       secondDays: 6,
-      escalationCallDays: 9,
-      dayType: 'working',
-      skipHolidays: false,
       stopOnYes: true,
       firstTemplate: 'cb_mr_v1',
       secondTemplate: 'cb_mr_v2',
       waStart: 10,
       waEnd: 19,
+      callStart: 10,
+      callEnd: 18,
     }),
   });
   assert.equal(stRes.status, 200);
   assert.equal(upsertedRules[0]?.state_name, 'Maharashtra');
   assert.equal(upsertedRules[0]?.day3_wait_days, 4);
-  assert.equal(upsertedRules[0]?.day_type, 'working');
-  assert.equal(upsertedRules[0]?.skip_holidays, false);
+  assert.equal(upsertedRules[0]?.stop_on_yes, true);
+  assert.equal(upsertedRules[0]?.call_start_hour, 10);
+  assert.equal(upsertedRules[0]?.call_end_hour, 18);
 
   // 3. Upload translates tenant=riyansh & runDay0=true -> tenant_slug=default-client & auto_call_on_dispatch=true
   const fd = new FormData();
