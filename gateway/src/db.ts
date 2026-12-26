@@ -1444,6 +1444,7 @@ export class DatabasePool {
     uploads: Array<Record<string, unknown>>;
     paymentsSummary: Record<string, unknown>;
     botStats: Record<string, unknown>;
+    dailyDigests: Array<Record<string, unknown>>;
   }> {
     const pool = this.getPool();
     const tenantRes = await pool.query<Record<string, unknown>>(
@@ -1467,6 +1468,7 @@ export class DatabasePool {
         uploads: [],
         paymentsSummary: {},
         botStats: {},
+        dailyDigests: [],
       };
     }
 
@@ -1476,7 +1478,7 @@ export class DatabasePool {
       : [];
     const limit = Math.min(Math.max(Number(opts.rowLimit) || 500, 50), 2000);
 
-    const [groupsRes, callsRes, ticketsRes, faqsRes, rulesRes, uploadsRes, payRes, botRes] = await Promise.all([
+    const [groupsRes, callsRes, ticketsRes, faqsRes, rulesRes, uploadsRes, payRes, botRes, digestRes] = await Promise.all([
       pool.query<Record<string, unknown>>(
         `SELECT id, rmf_code, enterprise_name, whatsapp_no, state, city, distributor_name,
                 TO_CHAR(billing_date, 'YYYY-MM-DD') AS billing_date,
@@ -1571,6 +1573,20 @@ export class DatabasePool {
          WHERE tenant_id = $1::uuid;`,
         [tenantId, opts.dateIso]
       ).catch(() => ({ rows: [{}] })),
+      pool.query<Record<string, unknown>>(
+        `SELECT id,
+                TO_CHAR(report_date, 'YYYY-MM-DD') AS report_date,
+                TO_CHAR(created_at AT TIME ZONE 'Asia/Kolkata', 'DD-MM-YYYY HH12:MI AM') AS created_fmt,
+                subject,
+                digest_text,
+                metrics_json,
+                wa_sent
+         FROM cb_daily_reports
+         WHERE tenant_slug = $1
+         ORDER BY created_at DESC
+         LIMIT 12;`,
+        [opts.tenantSlug]
+      ).catch(() => ({ rows: [] })),
     ]);
 
     return {
@@ -1583,7 +1599,31 @@ export class DatabasePool {
       uploads: uploadsRes.rows,
       paymentsSummary: payRes.rows[0] || {},
       botStats: botRes.rows[0] || {},
+      dailyDigests: digestRes.rows || [],
     };
+  }
+
+  public async listDailyReports(tenantSlug: string, limit = 15): Promise<Array<Record<string, unknown>>> {
+    try {
+      const res = await this.getPool().query<Record<string, unknown>>(
+        `SELECT id,
+                TO_CHAR(report_date, 'YYYY-MM-DD') AS report_date,
+                TO_CHAR(created_at AT TIME ZONE 'Asia/Kolkata', 'DD-MM-YYYY HH12:MI AM') AS created_fmt,
+                subject,
+                digest_text,
+                metrics_json,
+                wa_sent,
+                created_at
+         FROM cb_daily_reports
+         WHERE tenant_slug = $1
+         ORDER BY created_at DESC
+         LIMIT $2::int;`,
+        [tenantSlug, Math.min(Math.max(limit, 1), 50)]
+      );
+      return res.rows;
+    } catch {
+      return [];
+    }
   }
 
   public async searchRiyanshReportRows(opts: {

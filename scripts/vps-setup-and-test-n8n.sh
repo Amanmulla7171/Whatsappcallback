@@ -299,7 +299,7 @@ echo "  Summary: PASS=${PASS}  FAIL=${FAIL}"
 echo "========================================================"
 echo "Next:"
 echo "  1) Open http://srv2267531.hstgr.cloud:${N8N_PORT} -> refresh workflows"
-echo "  2) Note: workflows with Gmail/SMTP alert nodes still need email OAuth in n8n UI if you use Email reports."
+echo "  2) CB-04 Daily Digest snapshots automatically appear on the portal dashboard & via WhatsApp (no SMTP setup needed)."
 if [ "$FAIL" -gt 0 ]; then
   exit 1
 fi

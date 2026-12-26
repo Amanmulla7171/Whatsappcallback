@@ -298,7 +298,8 @@ export function buildRiyanshSnapshot(params: {
   session: AuthenticatedUserSession | null;
 }) {
   const { dateIso, tenantSlug, dbData, zeroOrderRows, zeroOrderDays, gatewayConnected, careHealthy, n8nHealthy, session } = params;
-  const { tenant, groups, calls, tickets, faqs, stateRules, uploads, paymentsSummary, botStats } = dbData;
+  const { tenant, groups, calls, tickets, faqs, stateRules, uploads, paymentsSummary, botStats, dailyDigests } = dbData as typeof dbData & { dailyDigests?: Array<Record<string, unknown>> };
+  const digestsList = Array.isArray(dailyDigests) ? dailyDigests : [];
   const stateSettings = buildStateSettingsPayload(stateRules, tenant);
 
   const reportRows = groups.map(g => {
@@ -631,6 +632,7 @@ export function buildRiyanshSnapshot(params: {
         { label: 'WhatsApp Gateway', value: gatewayConnected ? 'सक्रिय' : 'कनेक्ट करा', tone: gatewayConnected ? 'green' : 'amber' },
         { label: 'Care & Calling Engine', value: careHealthy ? 'सक्रिय' : 'ऑफलाइन', tone: careHealthy ? 'green' : 'red' },
         { label: 'PostgreSQL DB', value: 'जोडलेले', tone: 'green' },
+        { label: '7 PM Daily Digest', value: digestsList[0]?.created_fmt ? String(digestsList[0].created_fmt) : 'अद्याप नाही', tone: digestsList.length ? 'green' : 'amber' },
       ],
     },
     dispatchCalling: {
@@ -713,6 +715,14 @@ export function buildRiyanshSnapshot(params: {
         { title: 'A. Dispatch & Calling', items: ['Daily Dispatch Report', 'Dispatch Calling Report', 'Call Duration Report'] },
         { title: 'B. WhatsApp Reports', items: ['First Follow-up Report', 'Second Follow-up Report', 'Customer Response Report'] },
       ],
+      digests: digestsList.map(d => ({
+        id: String(d.id || ''),
+        reportDate: String(d.report_date || ''),
+        createdFmt: String(d.created_fmt || ''),
+        subject: String(d.subject || 'Daily Dispatch Delivery Report'),
+        digestText: String(d.digest_text || ''),
+        waSent: Boolean(d.wa_sent),
+      })),
     },
     stateSettings,
     zeroOrders: {
@@ -1332,7 +1342,7 @@ export async function handleRiyanshRoutes(
           });
           sendJson(res, n8n.ok ? 200 : n8n.status, {
             ok: n8n.ok,
-            message: n8n.ok ? 'दैनिक Summary WhatsApp वर पाठवले.' : String(n8n.data.error || 'Summary पाठवता आले नाही.'),
+            message: n8n.ok ? 'दैनिक Summary Dashboard वर जतन झाले (आणि WhatsApp वर पाठवले).' : String(n8n.data.error || 'Summary पाठवता आले नाही.'),
           });
           return true;
         }

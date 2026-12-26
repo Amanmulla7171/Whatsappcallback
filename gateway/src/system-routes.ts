@@ -628,6 +628,18 @@ export async function handleSystemRoutes(
     return true;
   }
 
+  // Dashboard Daily Digest Feed (replaces SMTP email reports)
+  if (method === 'GET' && url.pathname === '/api/system/reports/digests') {
+    if (!db?.isConfigured()) {
+      sendJson(res, 200, { ok: true, digests: [] });
+      return true;
+    }
+    const tenantSlug = (url.searchParams.get('tenant_slug') || 'default-client').trim() || 'default-client';
+    const digests = await db.listDailyReports(tenantSlug, 15);
+    sendJson(res, 200, { ok: true, digests });
+    return true;
+  }
+
   // Dedicated state-aware NO_REPLY transition (decoupled from CB-04 daily report)
   if (method === 'POST' && url.pathname === '/api/system/escalations/run') {
     if (!db?.isConfigured()) {

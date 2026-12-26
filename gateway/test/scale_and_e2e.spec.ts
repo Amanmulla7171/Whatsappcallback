@@ -507,6 +507,7 @@ test('All 9 n8n Workflows (CB-00..CB-08): valid JSON, syntax-valid Code nodes, e
       assert.equal(wf.settings?.errorWorkflow, 'cb00GlobalErr001', `${file} must bind global errorWorkflow cb00GlobalErr001`);
     }
     for (const node of wf.nodes) {
+      assert.notEqual(node.type, 'n8n-nodes-base.emailSend', `${file}: SMTP/emailSend node ${node.name} must not exist so workflow publishes cleanly`);
       if (node.type === 'n8n-nodes-base.code' && node.parameters?.jsCode) {
         new Function('$', '$input', `return (async () => { ${node.parameters.jsCode} })`);
         codeCount++;

@@ -943,3 +943,24 @@ ALTER TABLE cb_state_rules
 INSERT INTO cb_schema_migrations (version, description)
 VALUES ('v9_riyansh_ui_adapter', 'State rule calendar/working day mode, skip_holidays, and stop_on_yes options for Riyansh UI')
 ON CONFLICT (version) DO NOTHING;
+
+-- 6m. Dashboard Daily Report Digest Feed (Replaces SMTP Email dependency in CB-04)
+CREATE TABLE IF NOT EXISTS cb_daily_reports (
+  id UUID PRIMARY KEY DEFAULT gen_random_uuid(),
+  tenant_id UUID REFERENCES cb_tenants(id) ON DELETE CASCADE,
+  tenant_slug TEXT NOT NULL DEFAULT 'default-client',
+  report_date DATE NOT NULL DEFAULT (NOW() AT TIME ZONE 'Asia/Kolkata')::date,
+  subject TEXT NOT NULL DEFAULT '',
+  digest_text TEXT NOT NULL DEFAULT '',
+  metrics_json JSONB NOT NULL DEFAULT '{}'::jsonb,
+  wa_sent BOOLEAN NOT NULL DEFAULT FALSE,
+  source TEXT NOT NULL DEFAULT 'CB-04',
+  created_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
+);
+
+CREATE INDEX IF NOT EXISTS idx_cb_daily_reports_tenant_created
+  ON cb_daily_reports (tenant_slug, created_at DESC);
+
+INSERT INTO cb_schema_migrations (version, description)
+VALUES ('v10_daily_report_inbox', 'Persist CB-04 7PM & on-demand daily digests in Postgres for dashboard alert feed (no SMTP needed)')
+ON CONFLICT (version) DO NOTHING;

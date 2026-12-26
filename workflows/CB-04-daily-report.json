@@ -295,54 +295,31 @@
     },
     {
       "parameters": {
-        "conditions": {
-          "options": {
-            "caseSensitive": true,
-            "leftValue": "",
-            "typeValidation": "strict",
-            "version": 2
-          },
-          "conditions": [
-            {
-              "id": "cb04a-can-email",
-              "leftValue": "={{ $('Code: Build Daily Report & Excel Payload').first().json.sendEmailDigest }}",
-              "rightValue": true,
-              "operator": {
-                "type": "boolean",
-                "operation": "equals"
-              }
-            }
-          ],
-          "combinator": "and"
-        },
-        "options": {}
+        "operation": "executeQuery",
+        "query": "INSERT INTO cb_daily_reports (tenant_id, tenant_slug, report_date, subject, digest_text, metrics_json, wa_sent, source)\nSELECT t.id, t.tenant_slug, (NOW() AT TIME ZONE 'Asia/Kolkata')::date, $2, $3, $4::jsonb, $5::boolean, 'CB-04'\nFROM cb_tenants t\nWHERE t.tenant_slug = $1\n  AND NOT $6::boolean\nLIMIT 1;",
+        "options": {
+          "queryReplacement": "={{ [$('Code: Normalize Report Params').first().json.tenant_slug, $('Code: Build Daily Report & Excel Payload').first().json.emailSubject, $('Code: Build Daily Report & Excel Payload').first().json.digestText, JSON.stringify($('Code: Build Daily Report & Excel Payload').first().json.metrics || {}), Boolean($('Code: Build Daily Report & Excel Payload').first().json.sendWhatsappDigest), Boolean($('Code: Build Daily Report & Excel Payload').first().json.dryRun)] }}"
+        }
       },
-      "id": "e4a71b2c-9c8d-4f01-a234-567890abcdef",
-      "name": "IF: Email Report Enabled?",
-      "type": "n8n-nodes-base.if",
-      "typeVersion": 2.2,
+      "id": "cb04-pg-save-digest",
+      "name": "Postgres: Save Daily Digest to Dashboard",
+      "type": "n8n-nodes-base.postgres",
+      "typeVersion": 2.5,
       "position": [
         2752,
         656
-      ]
-    },
-    {
-      "parameters": {
-        "fromEmail": "={{ $env.SMTP_FROM_EMAIL || 'reports@dispatch-automation.local' }}",
-        "toEmail": "={{ $('Code: Build Daily Report & Excel Payload').first().json.reportEmailTo }}",
-        "subject": "={{ $('Code: Build Daily Report & Excel Payload').first().json.emailSubject }}",
-        "html": "={{ $('Code: Build Daily Report & Excel Payload').first().json.emailHtml }}",
-        "options": {}
-      },
-      "id": "e4a71b2c-9c8d-4f01-a234-567890abcdf0",
-      "name": "Email: Send Daily Report",
-      "type": "n8n-nodes-base.emailSend",
-      "typeVersion": 2.1,
-      "position": [
-        2976,
-        544
       ],
-      "onError": "continueRegularOutput"
+      "retryOnFail": true,
+      "maxTries": 2,
+      "waitBetweenTries": 2000,
+      "alwaysOutputData": true,
+      "onError": "continueRegularOutput",
+      "credentials": {
+        "postgres": {
+          "id": "IB6g1iiCDs7UdgL4",
+          "name": "Postgres account 2"
+        }
+      }
     },
     {
       "parameters": {
@@ -526,7 +503,7 @@
         ],
         [
           {
-            "node": "IF: Email Report Enabled?",
+            "node": "Postgres: Save Daily Digest to Dashboard",
             "type": "main",
             "index": 0
           }
@@ -537,32 +514,14 @@
       "main": [
         [
           {
-            "node": "IF: Email Report Enabled?",
+            "node": "Postgres: Save Daily Digest to Dashboard",
             "type": "main",
             "index": 0
           }
         ]
       ]
     },
-    "IF: Email Report Enabled?": {
-      "main": [
-        [
-          {
-            "node": "Email: Send Daily Report",
-            "type": "main",
-            "index": 0
-          }
-        ],
-        [
-          {
-            "node": "Respond Daily Report JSON1",
-            "type": "main",
-            "index": 0
-          }
-        ]
-      ]
-    },
-    "Email: Send Daily Report": {
+    "Postgres: Save Daily Digest to Dashboard": {
       "main": [
         [
           {

@@ -79,7 +79,8 @@
         sections: [
           { title: 'A. Dispatch & Calling', items: ['Daily Dispatch Report', 'Dispatch Calling Report', 'Call Duration Report'] },
           { title: 'B. WhatsApp Reports', items: ['First Follow-up Report', 'Second Follow-up Report', 'Customer Response Report'] }
-        ]
+        ],
+        digests: []
       },
       stateSettings: {
         states: ['महाराष्ट्र', 'गुजरात', 'कर्नाटक', 'मध्य प्रदेश', 'राजस्थान'],
@@ -898,6 +899,23 @@
           return '<li><button class="report-row" type="button" data-action="open-report" data-name="' + esc(it) + '">' + esc(it) + '<span>›</span></button></li>';
         }).join('') + '</ul></div>';
     }).join('');
+    var digEl = $('rpDigestList');
+    if (digEl) {
+      var digests = r.digests || [];
+      if (!digests.length) {
+        digEl.innerHTML = '<p class="empty">अद्याप कोणताही Daily Digest जतन झालेला नाही. दररोज संध्याकाळी 7 वाजता किंवा वरील बटणावरून तयार करा.</p>';
+      } else {
+        digEl.innerHTML = digests.map(function (dg, idx) {
+          return '<div class="kv-row" style="align-items:center;gap:10px">' +
+            '<div style="min-width:0;flex:1">' +
+              '<div style="font-weight:600;white-space:nowrap;overflow:hidden;text-overflow:ellipsis">' + esc(dg.subject || ('Daily Digest · ' + (dg.reportDate || ''))) + '</div>' +
+              '<div style="font-size:12px;color:var(--muted)">' + esc(dg.createdFmt || dg.reportDate || '') + (dg.waSent ? ' · WhatsApp पाठवले' : ' · Dashboard') + '</div>' +
+            '</div>' +
+            '<button class="btn btn-sm btn-ghost" type="button" data-open-digest="' + idx + '">पाहा</button>' +
+          '</div>';
+        }).join('');
+      }
+    }
     initReportFilters();
     renderReport();
   }
@@ -1464,6 +1482,35 @@
       initReportFilters();
       renderReport();
     });
+    if ($('rpGenDigestBtn')) {
+      $('rpGenDigestBtn').addEventListener('click', async function () {
+        var btn = $('rpGenDigestBtn');
+        btn.disabled = true;
+        try {
+          var res = await postAction('send-summary', {});
+          if (res && res.ok) await loadSnapshot(true);
+        } finally {
+          btn.disabled = false;
+        }
+      });
+    }
+    if ($('rpDigestList')) {
+      $('rpDigestList').addEventListener('click', function (e) {
+        var btn = e.target.closest('[data-open-digest]');
+        if (!btn) return;
+        var idx = Number(btn.getAttribute('data-open-digest'));
+        var dg = ((state.data.reports || {}).digests || [])[idx];
+        if (!dg) return;
+        openModal(
+          dg.subject || ('Daily Digest · ' + (dg.reportDate || '')),
+          '<p style="margin:0 0 10px;font-size:12px;color:var(--muted)">दिनांक: ' + esc(dg.createdFmt || dg.reportDate || '-') +
+            (dg.waSent ? ' · WhatsApp अलर्ट पाठवले' : ' · Dashboard Snapshot') + '</p>' +
+          '<pre style="white-space:pre-wrap;font-family:inherit;font-size:13px;line-height:1.55;margin:0;padding:12px;background:var(--bg);border:1px solid var(--line);border-radius:10px;max-height:55vh;overflow:auto">' +
+            esc(dg.digestText || 'No summary text recorded.') +
+          '</pre>'
+        );
+      });
+    }
     ['rpType', 'rpPeriod', 'rpFranchisee', 'rpState'].forEach(function (id) {
       $(id).addEventListener('change', renderReport);
     });
