@@ -58,7 +58,19 @@ POSTGRES_USER=$(read_env_var POSTGRES_USER postgres)
 POSTGRES_DB=$(read_env_var POSTGRES_DB dispatch_callback)
 PORTAL_DOMAIN=$(read_env_var PORTAL_DOMAIN "")
 N8N_DOMAIN=$(read_env_var N8N_DOMAIN "")
+if [ -n "${PORTAL_DOMAIN:-}" ] && [ -z "${N8N_DOMAIN:-}" ]; then
+    case "$PORTAL_DOMAIN" in
+        cb-wa.*) N8N_DOMAIN="cb-n8n.${PORTAL_DOMAIN#cb-wa.}" ;;
+        portal.*) N8N_DOMAIN="n8n.${PORTAL_DOMAIN#portal.}" ;;
+        *) N8N_DOMAIN="n8n.${PORTAL_DOMAIN}" ;;
+    esac
+fi
+export PORTAL_DOMAIN N8N_DOMAIN
 N8N_PUBLIC_URL=$(read_env_var N8N_PUBLIC_URL "")
+if [ -n "${N8N_DOMAIN:-}" ] && [ -z "${N8N_PUBLIC_URL:-}" ]; then
+    N8N_PUBLIC_URL="https://${N8N_DOMAIN}"
+    export N8N_PUBLIC_URL
+fi
 GATEWAY_PORT=$(read_env_var GATEWAY_PORT 13002)
 N8N_PORT=$(read_env_var N8N_PORT 15678)
 
