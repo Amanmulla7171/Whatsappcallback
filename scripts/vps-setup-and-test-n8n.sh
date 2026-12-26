@@ -250,8 +250,8 @@ DUP_IDS=$(printf '%s\n' "$EXISTING_WFS" | docker exec -i \
       }
 
       const colRes = await client.query(
-        `SELECT column_name FROM information_schema.columns WHERE table_schema = $1 AND table_name = 'workflow_entity'`,
-        [schema]
+        `SELECT column_name FROM information_schema.columns WHERE table_schema = $1 AND table_name = $2`,
+        [schema, "workflow_entity"]
       );
       const cols = new Set(colRes.rows.map(r => r.column_name));
       for (const dupId of dups) {
@@ -397,7 +397,20 @@ if [ "$READY" -ne 1 ]; then
   echo "ERROR: n8n failed /healthz check on port ${N8N_PORT}." >&2
   exit 1
 fi
-sleep 3
+
+WH_READY=0
+echo "Waiting for n8n production webhooks to finish mounting..."
+for i in $(seq 1 30); do
+  PROBE=$(curl -sS "http://127.0.0.1:${N8N_PORT}/webhook/cb-daily-report" || true)
+  if echo "$PROBE" | grep -qi "not registered for GET"; then
+    WH_READY=1
+    break
+  fi
+  sleep 2
+done
+if [ "$WH_READY" -ne 1 ]; then
+  echo "WARNING: n8n production webhooks still warming up after 60s (last probe: $PROBE)" >&2
+fi
 
 echo "========================================================"
 echo "  5. Running Non-Destructive Verification Checks"
@@ -421,7 +434,7 @@ assert_ok() {
 GW_STATUS=$(curl -sS "http://127.0.0.1:${GATEWAY_PORT}/api/status" || true)
 if echo "$GW_STATUS" | grep -q '"ok":true'; then assert_ok "Gateway /api/status ready (read-only)" 1; else assert_ok "Gateway /api/status ready ($GW_STATUS)" 0; fi
 
-CARE_HEALTH=$(docker exec -T -e SEC="$INTERNAL_SERVICE_SECRET" "$GW_CONTAINER" node -e '
+CARE_HEALTH=$(docker exec -e SEC="$INTERNAL_SERVICE_SECRET" "$GW_CONTAINER" node -e '
   fetch("http://care-engine:8000/health", { headers: { "X-Internal-Token": process.env.SEC || "" } })
     .then(r => r.text()).then(t => console.log(t)).catch(e => { console.error(e); process.exit(1); });
 ' || true)
@@ -486,7 +499,7 @@ if [ "$WITH_WRITE_TEST" -eq 1 ]; then
     assert_ok "CB-03 reply handler + WAMID dedup (cnt=${LOG_COUNT}, res1=${CB03_1}, res2=${CB03_2})" 0
   fi
 
-  BOT_RES=$(docker exec -T -e SEC="$INTERNAL_SERVICE_SECRET" "$GW_CONTAINER" node -e '
+  BOT_RES=$(docker exec -e SEC="$INTERNAL_SERVICE_SECRET" "$GW_CONTAINER" node -e '
     fetch("http://care-engine:8000/api/care/chatbot", {
       method: "POST",
       headers: { "Content-Type": "application/json", "X-Internal-Token": process.env.SEC || "" },
