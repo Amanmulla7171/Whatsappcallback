@@ -2310,26 +2310,28 @@ def _db_prepare_and_enqueue_calling_batch(
             resolved_city = req.city or ""
             resolved_group_id = req.group_ids[0] if req.group_ids else None
             resolved_docs = ""
+            resolved_rmf = (req.rmf_code or "").strip()
             if not resolved_phone and resolved_group_id:
                 g_row = conn.execute(
-                    "SELECT id, enterprise_name, whatsapp_no, state, city, dispatch_nos FROM cb_vendor_groups WHERE tenant_id = %s::uuid AND id = %s::uuid LIMIT 1",
+                    "SELECT id, rmf_code, enterprise_name, whatsapp_no, state, city, dispatch_nos FROM cb_vendor_groups WHERE tenant_id = %s::uuid AND id = %s::uuid LIMIT 1",
                     (tenant["id"], resolved_group_id),
                 ).fetchone()
                 if g_row:
                     resolved_phone = str(g_row.get("whatsapp_no") or "")
+                    resolved_rmf = resolved_rmf or str(g_row.get("rmf_code") or "")
                     resolved_name = resolved_name or str(g_row.get("enterprise_name") or "")
                     resolved_state = resolved_state or str(g_row.get("state") or "")
                     resolved_city = resolved_city or str(g_row.get("city") or "")
                     resolved_docs = str(g_row.get("dispatch_nos") or "")
-            if not resolved_phone and req.rmf_code:
+            if not resolved_phone and resolved_rmf:
                 r_row = conn.execute(
                     "SELECT id, enterprise_name, whatsapp_no, state, city, dispatch_nos FROM cb_vendor_groups WHERE tenant_id = %s::uuid AND LOWER(TRIM(rmf_code)) = LOWER(TRIM(%s)) AND COALESCE(NULLIF(TRIM(whatsapp_no), ''), '') <> '' ORDER BY billing_date DESC, created_at DESC LIMIT 1",
-                    (tenant["id"], req.rmf_code),
+                    (tenant["id"], resolved_rmf),
                 ).fetchone()
                 if not r_row:
                     r_row = conn.execute(
                         "SELECT NULL::uuid AS id, enterprise_name, whatsapp_no, state, city, '' AS dispatch_nos FROM cb_franchisee_master WHERE tenant_id = %s::uuid AND LOWER(TRIM(rmf_code)) = LOWER(TRIM(%s)) AND COALESCE(NULLIF(TRIM(whatsapp_no), ''), '') <> '' LIMIT 1",
-                        (tenant["id"], req.rmf_code),
+                        (tenant["id"], resolved_rmf),
                     ).fetchone()
                 if r_row:
                     resolved_phone = str(r_row.get("whatsapp_no") or "")
@@ -2340,10 +2342,44 @@ def _db_prepare_and_enqueue_calling_batch(
                     resolved_docs = str(r_row.get("dispatch_nos") or "")
             if not resolved_phone:
                 raise HTTPException(status_code=400, detail="whatsapp_no required for SINGLE_VENDOR calling")
+            if not resolved_docs or not resolved_state or not resolved_rmf:
+                phone_digits_sv = "".join(ch for ch in resolved_phone if ch.isdigit())
+                last10_sv = phone_digits_sv[-10:] if len(phone_digits_sv) >= 10 else phone_digits_sv
+                if last10_sv:
+                    p_row = conn.execute(
+                        """
+                        SELECT id, rmf_code, enterprise_name, state, city, dispatch_nos
+                        FROM cb_vendor_groups
+                        WHERE tenant_id = %s::uuid
+                          AND REGEXP_REPLACE(COALESCE(whatsapp_no, ''), '\\D', '', 'g') LIKE '%%' || %s
+                        ORDER BY billing_date DESC, created_at DESC
+                        LIMIT 1
+                        """,
+                        (tenant["id"], last10_sv),
+                    ).fetchone()
+                    if not p_row:
+                        p_row = conn.execute(
+                            """
+                            SELECT NULL::uuid AS id, rmf_code, enterprise_name, state, city, '' AS dispatch_nos
+                            FROM cb_franchisee_master
+                            WHERE tenant_id = %s::uuid
+                              AND REGEXP_REPLACE(COALESCE(whatsapp_no, ''), '\\D', '', 'g') LIKE '%%' || %s
+                            LIMIT 1
+                            """,
+                            (tenant["id"], last10_sv),
+                        ).fetchone()
+                    if p_row:
+                        resolved_group_id = resolved_group_id or (str(p_row["id"]) if p_row.get("id") else None)
+                        resolved_rmf = resolved_rmf or str(p_row.get("rmf_code") or "")
+                        if not resolved_name or resolved_name == "Vendor":
+                            resolved_name = str(p_row.get("enterprise_name") or resolved_name or "Vendor")
+                        resolved_state = resolved_state or str(p_row.get("state") or "")
+                        resolved_city = resolved_city or str(p_row.get("city") or "")
+                        resolved_docs = resolved_docs or str(p_row.get("dispatch_nos") or "")
             candidates.append(
                 {
                     "group_id": resolved_group_id,
-                    "rmf_code": req.rmf_code or "",
+                    "rmf_code": resolved_rmf,
                     "enterprise_name": resolved_name or "Vendor",
                     "whatsapp_no": resolved_phone,
                     "state": resolved_state,
@@ -2547,14 +2583,28 @@ def _db_prepare_and_enqueue_calling_batch(
                     hist_parts.append(f"WA({pm.get('direction')}): {str(pm.get('body') or '')[:80]}")
 
             order_ref = str(item.get("dispatch_nos") or item.get("invoice_no") or "").strip()
-            init_meta = {
-                "initial_context": {
-                    "company_name": str(tenant.get("brand_name") or "Riyansh Ops"),
-                    "order_id": order_ref,
-                    "callback_mode": str(item.get("trigger_reason") or req.mode),
-                    "previous_call_history": " | ".join(hist_parts)[:400],
-                }
+            init_ctx: dict[str, Any] = {
+                "company_name": str(tenant.get("brand_name") or "Riyansh Ops"),
+                "order_id": order_ref,
+                "callback_mode": str(item.get("trigger_reason") or req.mode),
+                "previous_call_history": " | ".join(hist_parts)[:400],
             }
+            if item.get("rmf_code"):
+                init_ctx["rmf_code"] = str(item["rmf_code"])
+            if item.get("state"):
+                init_ctx["state"] = str(item["state"])
+            if item.get("city"):
+                init_ctx["city"] = str(item["city"])
+            if item.get("courier_names"):
+                init_ctx["courier_name"] = str(item["courier_names"])
+            if item.get("item_count") is not None:
+                init_ctx["item_count"] = str(item["item_count"])
+            amt_val = item.get("pending_amount") if item.get("pending_amount") is not None else item.get("total_amount")
+            if amt_val is not None:
+                init_ctx["amount"] = str(amt_val)
+            if item.get("due_date"):
+                init_ctx["due_date"] = str(item["due_date"])
+            init_meta = {"initial_context": init_ctx}
             session_id = f"cb-call-{item.get('rmf_code') or 'vendor'}-{base_ts}-{idx}"
             row = conn.execute(
                 """
@@ -2687,6 +2737,12 @@ def _db_claim_queued_calls_for_dispatch(
 
 def _db_finalize_dispatch_attempt(call_row: dict[str, Any], trig: dict[str, Any]) -> dict[str, Any]:
     call_status = "INITIATED" if trig.get("ok") else "FAILED"
+    existing_raw = call_row.get("raw_payload_json") if isinstance(call_row.get("raw_payload_json"), dict) else {}
+    merged_raw = {
+        **existing_raw,
+        "sent_payload": trig.get("sent_payload") or existing_raw.get("sent_payload"),
+        "dograh_response": trig.get("raw") or {},
+    }
     with db.connection() as conn:
         updated = conn.execute(
             """
@@ -2710,7 +2766,7 @@ def _db_finalize_dispatch_attempt(call_row: dict[str, Any], trig: dict[str, Any]
                 trig.get("workflow_run_id"),
                 trig.get("workflow_run_name"),
                 trig.get("error"),
-                Jsonb(trig.get("raw") or {}),
+                Jsonb(merged_raw),
                 call_status,
                 call_row["id"],
             ),
@@ -2755,6 +2811,11 @@ async def _dispatch_single_claimed_call(tenant: dict[str, Any], call_row: dict[s
         order_id=str(ctx_meta.get("order_id") or ""),
         callback_mode=str(ctx_meta.get("callback_mode") or call_row.get("trigger_reason") or "MANUAL"),
         previous_call_history=str(ctx_meta.get("previous_call_history") or ""),
+        extra_context={
+            k: ctx_meta[k]
+            for k in ("rmf_code", "state", "city", "courier_name", "item_count", "amount", "due_date")
+            if ctx_meta.get(k) not in (None, "")
+        },
     )
     updated = await asyncio.to_thread(_db_finalize_dispatch_attempt, call_row, trig)
     return {"ok": bool(trig.get("ok")), "callLog": updated}

@@ -315,6 +315,7 @@ def test_webhook_gathered_context_and_rich_initial_context(monkeypatch):
             order_id="INV-707",
             callback_mode="PAYMENT_UNPAID",
             previous_call_history="WA(INBOUND): Kal bhej dunga",
+            extra_context={"amount": "14500.0", "state": "Gujarat", "rmf_code": "RMF-707"},
         )
     )
     assert res["ok"] is True
@@ -322,4 +323,49 @@ def test_webhook_gathered_context_and_rich_initial_context(monkeypatch):
     assert ctx["company_name"] == "Riyansh Ops"
     assert ctx["order_id"] == "INV-707"
     assert ctx["callback_mode"] == "PAYMENT_UNPAID"
+    assert ctx["amount"] == "14500.0"
+    assert ctx["state"] == "Gujarat"
+    assert ctx["rmf_code"] == "RMF-707"
     assert "Kal bhej dunga" in ctx["previous_call_history"]
+    assert res["sent_payload"]["initial_context"]["order_id"] == "INV-707"
+
+    # Missing API key in test/production fails loudly instead of silently simulating
+    no_key_res = asyncio.run(
+        initiate_dograh_call(
+            base_url="https://dograh.example.com",
+            trigger_uuid="uuid-1",
+            workflow_id=1,
+            endpoint_mode="test",
+            api_key="",
+            phone_number="9730971586",
+            customer_name="Patel Traders",
+            call_topic="Payment reminder",
+            language_label="Hindi",
+            session_id="cb-call-2",
+            order_id="INV-708",
+        )
+    )
+    assert no_key_res["ok"] is False
+    assert no_key_res["status_code"] == 400
+    assert "DOGRAH_API_KEY" in no_key_res["error"]
+    assert no_key_res["sent_payload"]["initial_context"]["order_id"] == "INV-708"
+
+    # Explicit simulator mode simulates cleanly even without API key or base_url
+    sim_res = asyncio.run(
+        initiate_dograh_call(
+            base_url="",
+            trigger_uuid="",
+            workflow_id=1,
+            endpoint_mode="simulator",
+            api_key="",
+            phone_number="9730971586",
+            customer_name="Patel Traders",
+            call_topic="Payment reminder",
+            language_label="Hindi",
+            session_id="cb-call-3",
+            order_id="INV-709",
+        )
+    )
+    assert sim_res["ok"] is True
+    assert sim_res["provider"] == "SIMULATOR"
+    assert sim_res["sent_payload"]["initial_context"]["order_id"] == "INV-709"

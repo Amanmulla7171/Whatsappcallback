@@ -116,6 +116,7 @@ async def initiate_dograh_call(
     order_id: str = "",
     callback_mode: str = "",
     previous_call_history: str = "",
+    extra_context: dict[str, Any] | None = None,
     telephony_configuration_id: int | None = None,
     from_phone_number_id: int | None = None,
 ) -> dict[str, Any]:
@@ -125,25 +126,6 @@ async def initiate_dograh_call(
         return {"ok": False, "status_code": 400, "error": "Missing or invalid vendor phone number."}
 
     mode = (endpoint_mode or "test").strip().lower()
-    if mode == "simulator" or not api_key:
-        sim_run_id = int(datetime.now(timezone.utc).timestamp() * 1000) % 900000 + 10000
-        return {
-            "ok": True,
-            "provider": "SIMULATOR",
-            "endpoint_mode": "simulator",
-            "workflow_run_id": sim_run_id,
-            "workflow_run_name": f"WR-SIM-{sim_run_id}",
-            "raw": {
-                "status": "initiated",
-                "workflow_run_id": sim_run_id,
-                "workflow_run_name": f"WR-SIM-{sim_run_id}",
-                "simulated": True,
-            },
-        }
-
-    url = build_dograh_trigger_url(base_url, trigger_uuid, workflow_id, mode)
-    if not url:
-        return {"ok": False, "status_code": 400, "error": "DOGRAH_BASE_URL not configured on server."}
     initial_ctx: dict[str, Any] = {
         "customer_name": customer_name,
         "call_topic": call_topic,
@@ -158,6 +140,10 @@ async def initiate_dograh_call(
         initial_ctx["callback_mode"] = callback_mode
     if previous_call_history:
         initial_ctx["previous_call_history"] = previous_call_history
+    if extra_context:
+        for ek, ev in extra_context.items():
+            if ev not in (None, "") and ek not in initial_ctx:
+                initial_ctx[str(ek)] = str(ev)
 
     payload: dict[str, Any] = {
         "phone_number": e164,
@@ -167,6 +153,41 @@ async def initiate_dograh_call(
         payload["telephony_configuration_id"] = telephony_configuration_id
     if from_phone_number_id is not None:
         payload["from_phone_number_id"] = from_phone_number_id
+
+    if mode == "simulator":
+        sim_run_id = int(datetime.now(timezone.utc).timestamp() * 1000) % 900000 + 10000
+        return {
+            "ok": True,
+            "provider": "SIMULATOR",
+            "endpoint_mode": "simulator",
+            "workflow_run_id": sim_run_id,
+            "workflow_run_name": f"WR-SIM-{sim_run_id}",
+            "sent_payload": payload,
+            "raw": {
+                "status": "initiated",
+                "workflow_run_id": sim_run_id,
+                "workflow_run_name": f"WR-SIM-{sim_run_id}",
+                "simulated": True,
+                "sent_payload": payload,
+            },
+        }
+
+    if not api_key:
+        return {
+            "ok": False,
+            "status_code": 400,
+            "error": "DOGRAH_API_KEY not configured on server (or switch mode to simulator for offline testing).",
+            "sent_payload": payload,
+        }
+
+    url = build_dograh_trigger_url(base_url, trigger_uuid, workflow_id, mode)
+    if not url:
+        return {
+            "ok": False,
+            "status_code": 400,
+            "error": "DOGRAH_BASE_URL not configured on server (set in .env or Dograh Config).",
+            "sent_payload": payload,
+        }
 
     try:
         async with httpx.AsyncClient(timeout=20.0, follow_redirects=True) as client:
@@ -178,18 +199,25 @@ async def initiate_dograh_call(
             data = resp.json() if resp.content else {}
             if not resp.is_success:
                 err_msg = map_http_error_hint(resp.status_code, resp.text or str(data))
-                return {"ok": False, "status_code": resp.status_code, "error": err_msg, "raw": data}
+                return {
+                    "ok": False,
+                    "status_code": resp.status_code,
+                    "error": err_msg,
+                    "sent_payload": payload,
+                    "raw": data,
+                }
             return {
                 "ok": True,
                 "provider": "DOGRAH",
                 "endpoint_mode": mode,
                 "workflow_run_id": data.get("workflow_run_id"),
                 "workflow_run_name": data.get("workflow_run_name"),
+                "sent_payload": payload,
                 "raw": data,
             }
     except Exception as exc:
         logger.warning("Dograh trigger call failed: %s", exc)
-        return {"ok": False, "status_code": 0, "error": str(exc)}
+        return {"ok": False, "status_code": 0, "error": str(exc), "sent_payload": payload}
 
 
 async def fetch_dograh_run_details(

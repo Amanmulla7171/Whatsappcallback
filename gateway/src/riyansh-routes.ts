@@ -423,6 +423,8 @@ export function buildRiyanshSnapshot(params: {
       recordingUrl: c.recording_url ? `/api/system/calling/recording/${encodeURIComponent(String(c.id))}?tenant_slug=${encodeURIComponent(tenantSlug)}` : '',
       transcriptText: String(c.transcript_text || ''),
       summary: String(c.ai_summary || ''),
+      errorMessage: String(c.error_message || ''),
+      rawPayload: (c.raw_payload_json && typeof c.raw_payload_json === 'object') ? c.raw_payload_json : {},
     };
   });
 
@@ -447,6 +449,8 @@ export function buildRiyanshSnapshot(params: {
       duration: formatDurationMmSs(c.duration_sec),
       recordingUrl: c.recording_url ? `/api/system/calling/recording/${encodeURIComponent(String(c.id))}?tenant_slug=${encodeURIComponent(tenantSlug)}` : '',
       transcriptText: String(c.transcript_text || ''),
+      errorMessage: String(c.error_message || ''),
+      rawPayload: (c.raw_payload_json && typeof c.raw_payload_json === 'object') ? c.raw_payload_json : {},
       workflowRunId: c.workflow_run_id || null,
     };
   });
@@ -1144,7 +1148,7 @@ export async function handleRiyanshRoutes(
               whatsapp_no: cleanPhone,
               enterprise_name: String(payload.name || payload.enterprise_name || 'Vendor'),
               call_topic: String(payload.topic || 'Delivery & callback verification'),
-              language_code: String(payload.languageCode || 'mr'),
+              ...(payload.languageCode ? { language_code: String(payload.languageCode) } : {}),
               limit: 1,
             };
           } else {
@@ -1155,12 +1159,26 @@ export async function handleRiyanshRoutes(
             return true;
           }
           const ce = await callCareEngineJson(config, 'POST', '/api/calling/enqueue', userSession, reqBody, 25000);
-          sendJson(res, ce.ok ? 200 : ce.status, {
-            ok: ce.ok,
+          const initCnt = Number(ce.data.initiatedCount ?? 0);
+          const queueCnt = Number(ce.data.queuedCount ?? 0);
+          const failCnt = Number(ce.data.failedCount ?? 0);
+          const callsArr = Array.isArray(ce.data.calls) ? (ce.data.calls as Array<Record<string, unknown>>) : [];
+          const firstErr = String(callsArr.find(c => c.error_message)?.error_message || ce.data.detail || ce.data.error || '');
+          if (ce.ok && ce.data.skipped) {
+            sendJson(res, 200, {
+              ok: false,
+              ...ce.data,
+              message: `कॉल थांबवला: ${String(ce.data.reason || 'skipped')}`,
+            });
+            return true;
+          }
+          const allFailed = !ce.ok || (failCnt > 0 && initCnt === 0 && queueCnt === 0);
+          sendJson(res, allFailed ? (ce.ok ? 502 : ce.status) : 200, {
+            ok: !allFailed,
             ...ce.data,
-            message: ce.ok
-              ? `Dograh कॉल सुरू झाला (${ce.data.initiatedCount ?? 0} initiated, ${ce.data.queuedCount ?? 0} queued).`
-              : String(ce.data.detail || ce.data.error || 'Calling engine त्रुटी.'),
+            message: !allFailed
+              ? `Dograh कॉल सुरू झाला (${initCnt} initiated, ${queueCnt} queued${failCnt ? `, ${failCnt} failed` : ''}).`
+              : `Dograh कॉल अयशस्वी: ${firstErr || 'Calling engine त्रुटी.'}`,
           });
           return true;
         }

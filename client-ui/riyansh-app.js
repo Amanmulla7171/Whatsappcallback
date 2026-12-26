@@ -738,6 +738,14 @@
     var list = src === 'dc' ? (state.data.dispatchCalling.calls || []) : (state.data.aiCalling.calls || []);
     var c = list.filter(function (x) { return String(x.id) === String(callId); })[0];
     if (!c) return;
+    var rp = c.rawPayload && typeof c.rawPayload === 'object' ? c.rawPayload : {};
+    var sentCtx = (rp.sent_payload && rp.sent_payload.initial_context) || rp.initial_context || null;
+    var errHtml = c.errorMessage
+      ? '<div class="kv-row"><span>त्रुटी (Error)</span><strong style="color:var(--red)">' + esc(c.errorMessage) + '</strong></div>'
+      : '';
+    var ctxHtml = sentCtx
+      ? '<div style="margin-top:10px"><label style="font-size:12px;color:var(--muted);display:block;margin-bottom:4px">Dograh ला पाठवलेली माहिती (initial_context):</label><pre class="codeblock" style="max-height:180px;overflow:auto">' + esc(JSON.stringify(sentCtx, null, 2)) + '</pre></div>'
+      : '';
     var audioHtml = c.recordingUrl
       ? '<div style="margin:12px 0"><label style="font-size:13px;color:var(--muted);display:block;margin-bottom:4px">कॉल रेकॉर्डिंग:</label><audio controls style="width:100%" src="' + esc(c.recordingUrl) + '"></audio></div>'
       : '<p class="card-note">या कॉलसाठी ऑडिओ रेकॉर्डिंग उपलब्ध नाही.</p>';
@@ -746,7 +754,9 @@
         '<div class="kv-row"><span>मोबाईल</span><strong class="mono">' + esc(c.mobile || '—') + '</strong></div>' +
         '<div class="kv-row"><span>स्थिती / कालावधी</span><strong>' + esc(c.status) + ' (' + esc(c.duration) + ')</strong></div>' +
         '<div class="kv-row"><span>समरी</span><strong>' + esc(c.summary || '—') + '</strong></div>' +
+        errHtml +
       '</div>' +
+      ctxHtml +
       audioHtml +
       (c.transcriptText ? '<div class="codeblock" style="margin-top:10px">' + esc(c.transcriptText) + '</div>' : '') +
       '<div class="field" style="margin-top:12px"><label for="modalCallWa">कॉलनंतर WhatsApp संदेश</label><textarea id="modalCallWa" rows="2" placeholder="पर्यायी फॉलोअप संदेश…"></textarea></div>' +
@@ -1652,6 +1662,56 @@
         } else {
           mEl('dwStatus').textContent = 'कृपया Dograh मधून Widget Script URL भरा.';
         }
+      };
+    });
+
+    $('aiDograhCfgBtn').addEventListener('click', async function () {
+      var tSlug = state.tenant || 'default-client';
+      var res = await fetch('/api/system/calling/config?tenant_slug=' + encodeURIComponent(tSlug));
+      var d = await res.json().catch(function () { return {}; });
+      var cfg = d.config || {};
+      var keyBadge = cfg.hasApiKey
+        ? '<span style="color:var(--green);font-weight:700">DOGRAH_API_KEY: Configured ✓</span>'
+        : '<span style="color:var(--red);font-weight:700">DOGRAH_API_KEY: Missing (real calls will fail; use simulator or set in .env)</span>';
+      openModal('Dograh Calling Agent Configuration',
+        '<p class="card-note" style="margin-top:0">' + keyBadge + '</p>' +
+        '<div class="form-grid" style="margin-top:10px">' +
+          '<div class="field field-full"><label for="dcBaseUrl">Dograh Base URL</label><input type="url" id="dcBaseUrl" value="' + esc(cfg.baseUrl || '') + '" placeholder="https://your-dograh-domain"></div>' +
+          '<div class="field"><label for="dcTrigUuid">Trigger UUID</label><input type="text" id="dcTrigUuid" value="' + esc(cfg.triggerUuid || '') + '" placeholder="5660e09b-..."></div>' +
+          '<div class="field"><label for="dcWfId">Workflow ID</label><input type="number" id="dcWfId" min="1" value="' + esc(cfg.workflowId || 1) + '"></div>' +
+          '<div class="field"><label for="dcMode">Endpoint Mode</label><select id="dcMode"><option value="test"' + (cfg.endpointMode === 'test' ? ' selected' : '') + '>test (Draft)</option><option value="production"' + (cfg.endpointMode === 'production' ? ' selected' : '') + '>production (Published)</option><option value="simulator"' + (cfg.endpointMode === 'simulator' ? ' selected' : '') + '>simulator ($0 QA)</option></select></div>' +
+          '<div class="field"><label for="dcMaxConc">Max Concurrent Calls</label><input type="number" id="dcMaxConc" min="1" max="20" value="' + esc(cfg.maxConcurrentCalls || 3) + '"></div>' +
+          '<div class="field"><label for="dcStartHr">Start Hour (IST)</label><input type="number" id="dcStartHr" min="0" max="23" value="' + esc(cfg.callStartHour != null ? cfg.callStartHour : 10) + '"></div>' +
+          '<div class="field"><label for="dcEndHr">End Hour (IST)</label><input type="number" id="dcEndHr" min="1" max="24" value="' + esc(cfg.callEndHour != null ? cfg.callEndHour : 19) + '"></div>' +
+        '</div>' +
+        '<div style="display:flex;gap:10px;margin-top:14px;flex-wrap:wrap">' +
+          '<button class="btn btn-primary" type="button" id="dcSaveBtn">Save Dograh Config</button>' +
+        '</div>');
+      var mBody = $('ryModalBody');
+      function mEl(sel) { return mBody ? mBody.querySelector('#' + sel) : null; }
+      mEl('dcSaveBtn').onclick = async function () {
+        var payload = {
+          tenant_slug: tSlug,
+          dograh_base_url: (mEl('dcBaseUrl').value || '').trim(),
+          dograh_trigger_uuid: (mEl('dcTrigUuid').value || '').trim(),
+          dograh_workflow_id: Number(mEl('dcWfId').value) || 1,
+          dograh_endpoint_mode: mEl('dcMode').value || 'test',
+          max_concurrent_calls: Number(mEl('dcMaxConc').value) || 3,
+          call_start_hour: Number(mEl('dcStartHr').value),
+          call_end_hour: Number(mEl('dcEndHr').value) || 19
+        };
+        var r2 = await fetch('/api/system/calling/config', {
+          method: 'PATCH',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify(payload)
+        });
+        var j2 = await r2.json().catch(function () { return {}; });
+        if (!r2.ok || !j2.ok) {
+          toast(j2.detail || j2.error || 'Dograh settings जतन करता आल्या नाहीत (Super Admin आवश्यक).');
+          return;
+        }
+        toast('Dograh Calling Config जतन झाले!');
+        closeModal();
       };
     });
 
