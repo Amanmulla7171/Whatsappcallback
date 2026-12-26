@@ -44,6 +44,7 @@ read_env_var() {
 POSTGRES_USER=$(read_env_var POSTGRES_USER postgres)
 POSTGRES_PASSWORD=$(read_env_var POSTGRES_PASSWORD cb_pg_pass_2026)
 POSTGRES_DB=$(read_env_var POSTGRES_DB dispatch_callback)
+N8N_POSTGRES_DB=$(read_env_var N8N_POSTGRES_DB n8n_engine)
 GATEWAY_PORT=$(read_env_var GATEWAY_PORT 13002)
 N8N_PORT=$(read_env_var N8N_PORT 15678)
 INTERNAL_SERVICE_SECRET=$(read_env_var INTERNAL_SERVICE_SECRET cb_internal_service_2026)
@@ -145,8 +146,53 @@ echo "========================================================"
 ' > "$TMP_WFS"
 
 echo "========================================================"
-echo "  4. Importing & Publishing into ${N8N_CONTAINER}"
+echo "  4. Deduplicating, Importing & Publishing in ${N8N_CONTAINER}"
 echo "========================================================"
+EXISTING_WFS=$(docker exec -u node "$N8N_CONTAINER" n8n list:workflow 2>/dev/null || true)
+DUP_IDS=$(printf '%s\n' "$EXISTING_WFS" | docker exec -i "$GW_CONTAINER" node -e '
+  const fs = require("node:fs");
+  const canonical = new Set([
+    "cb00GlobalErr001",
+    "tCnVyCMyQlBWw7Ym",
+    "Z1vu6mh31C9fdxoA",
+    "0NmCqbmJVVXI121x",
+    "tF3spuxVW6Lb82q6",
+    "cb05ClientSettings01",
+    "CB06CallingAgent01",
+    "cb07PaymentUpload01",
+    "cb08PaymentSweep01"
+  ]);
+  const lines = fs.readFileSync(0, "utf8").split(/\r?\n/);
+  const dups = [];
+  for (const line of lines) {
+    const idx = line.indexOf("|");
+    if (idx <= 0) continue;
+    const id = line.slice(0, idx).trim();
+    const name = line.slice(idx + 1).trim();
+    if (/^CB-0[0-8]:/i.test(name) && !canonical.has(id) && /^[A-Za-z0-9_-]+$/.test(id)) {
+      dups.push(id);
+    }
+  }
+  process.stdout.write(dups.join("\n"));
+')
+if [ -n "$DUP_IDS" ]; then
+  echo "Found duplicate non-canonical CB workflows; unpublishing & archiving so webhook paths never conflict..."
+  while IFS= read -r dup_id; do
+    [ -z "$dup_id" ] && continue
+    echo "  Cleaning duplicate workflow ID: $dup_id"
+    docker exec -u node "$N8N_CONTAINER" n8n unpublish:workflow --id="$dup_id" >/dev/null 2>&1 || \
+      docker exec -u node "$N8N_CONTAINER" n8n update:workflow --id="$dup_id" --active=false >/dev/null 2>&1 || true
+    docker compose exec -T postgres psql -U "${POSTGRES_USER}" -d "${N8N_POSTGRES_DB}" \
+      -v dup_id="$dup_id" -c "DELETE FROM webhook_entity WHERE \"workflowId\" = :'dup_id';" >/dev/null 2>&1 || true
+    docker compose exec -T postgres psql -U "${POSTGRES_USER}" -d "${N8N_POSTGRES_DB}" \
+      -v dup_id="$dup_id" -c "UPDATE workflow_entity SET active = false WHERE id = :'dup_id';" >/dev/null 2>&1 || true
+    docker compose exec -T postgres psql -U "${POSTGRES_USER}" -d "${N8N_POSTGRES_DB}" \
+      -v dup_id="$dup_id" -c "UPDATE workflow_entity SET \"activeVersionId\" = NULL WHERE id = :'dup_id';" >/dev/null 2>&1 || true
+    docker compose exec -T postgres psql -U "${POSTGRES_USER}" -d "${N8N_POSTGRES_DB}" \
+      -v dup_id="$dup_id" -c "UPDATE workflow_entity SET \"isArchived\" = true WHERE id = :'dup_id';" >/dev/null 2>&1 || true
+  done <<< "$DUP_IDS"
+fi
+
 docker cp "$TMP_CREDS" "${N8N_CONTAINER}:/tmp/cb_creds.json"
 docker cp "$TMP_WFS" "${N8N_CONTAINER}:/tmp/cb_wfs.json"
 docker exec -u root "$N8N_CONTAINER" chown node:node /tmp/cb_creds.json /tmp/cb_wfs.json
@@ -229,13 +275,14 @@ else
   assert_ok "CB-05 webhook + n8n Postgres credential ($CB05_RES)" 0
 fi
 
-# Test 3: CB-07 & CB-08 Payment Webhook Registration (non-destructive GET probe)
+# Test 3: CB-04, CB-07 & CB-08 Webhook Registration (non-destructive GET probe)
+CB04_PROBE=$(curl -sS "http://127.0.0.1:${N8N_PORT}/webhook/cb-daily-report" || true)
 CB07_PROBE=$(curl -sS "http://127.0.0.1:${N8N_PORT}/webhook/cb-payment-upload" || true)
 CB08_PROBE=$(curl -sS "http://127.0.0.1:${N8N_PORT}/webhook/cb-payment-dispatch" || true)
-if echo "$CB07_PROBE" | grep -qi "not registered for GET" && echo "$CB08_PROBE" | grep -qi "not registered for GET"; then
-  assert_ok "CB-07 & CB-08 Payment webhooks active & registered (read-only)" 1
+if echo "$CB04_PROBE" | grep -qi "not registered for GET" && echo "$CB07_PROBE" | grep -qi "not registered for GET" && echo "$CB08_PROBE" | grep -qi "not registered for GET"; then
+  assert_ok "CB-04, CB-07 & CB-08 webhooks active & registered (read-only)" 1
 else
-  assert_ok "CB-07 & CB-08 Payment webhook registration (cb07=${CB07_PROBE}, cb08=${CB08_PROBE})" 0
+  assert_ok "CB-04/CB-07/CB-08 webhook registration (cb04=${CB04_PROBE}, cb07=${CB07_PROBE}, cb08=${CB08_PROBE})" 0
 fi
 
 # Test 4: Read-only DB & v5 Concurrency Schema Verification (no dummy rows written)
