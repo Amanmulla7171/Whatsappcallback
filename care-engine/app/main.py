@@ -35,6 +35,7 @@ from .utils import is_small_talk_greeting as _is_small_talk_greeting
 from .utils import match_best_faq as _match_best_faq
 from .utils import render_payment_paid_message as _render_payment_paid_message
 from .utils import render_payment_unpaid_reminder as _render_payment_unpaid_reminder
+from .utils import extract_webhook_call_disposition as _extract_webhook_call_disposition
 from .utils import match_best_faq_scored as _match_best_faq_scored
 from .zero_orders import fetch_zero_order_franchisees
 
@@ -1739,8 +1740,8 @@ class CallingConfigPatchRequest(BaseModel):
 class CallingEnqueueRequest(BaseModel):
     tenant_slug: str = "default-client"
     mode: str = Field(
-        default="NO_REPLY_CALLBACK",
-        pattern="^(DISPATCH_ALERT|NO_REPLY_CALLBACK|ZERO_ORDER_15D|SELECTED_GROUPS|SINGLE_VENDOR|PAYMENT_UNPAID)$",
+        default="ZERO_ORDER_15D",
+        pattern="^(DISPATCH_ALERT|ZERO_ORDER_15D|SELECTED_GROUPS|SINGLE_VENDOR|PAYMENT_UNPAID)$",
     )
     group_ids: list[str] = Field(default_factory=list)
     payment_invoice_ids: list[str] = Field(default_factory=list)
@@ -1774,6 +1775,7 @@ class CallingWebhookRequest(BaseModel):
     transcript_url: str | None = None
     transcript_text: str | None = None
     ai_summary: str | None = None
+    gathered_context: dict[str, Any] = Field(default_factory=dict)
     cost_info: dict[str, Any] = Field(default_factory=dict)
     raw_payload: dict[str, Any] = Field(default_factory=dict)
 
@@ -1782,12 +1784,13 @@ def _load_dograh_runtime(conn, tenant_slug: str) -> tuple[dict[str, Any], dict[s
     tenant = conn.execute(
         """
         SELECT id, tenant_slug,
+               COALESCE(NULLIF(TRIM(brand_name), ''), NULLIF(TRIM(tenant_name), ''), 'Riyansh Ops') AS brand_name,
                COALESCE(NULLIF(TRIM(dograh_base_url), ''), %s) AS dograh_base_url,
                COALESCE(NULLIF(TRIM(dograh_trigger_uuid), ''), %s) AS dograh_trigger_uuid,
                COALESCE(dograh_workflow_id, %s) AS dograh_workflow_id,
                COALESCE(NULLIF(TRIM(dograh_endpoint_mode), ''), %s) AS dograh_endpoint_mode,
                COALESCE(auto_call_on_dispatch, FALSE) AS auto_call_on_dispatch,
-               COALESCE(auto_call_no_reply, FALSE) AS auto_call_no_reply,
+               FALSE AS auto_call_no_reply,
                COALESCE(auto_call_zero_order, FALSE) AS auto_call_zero_order,
                COALESCE(zero_order_days, 15) AS zero_order_days,
                GREATEST(1, COALESCE(escalation_call_days, 7)) AS escalation_call_days,
@@ -2278,8 +2281,6 @@ def _db_prepare_and_enqueue_calling_batch(
         if req.respect_auto_flag:
             if req.mode == "DISPATCH_ALERT" and not tenant["auto_call_on_dispatch"]:
                 return {"skip": {"ok": True, "mode": req.mode, "skipped": True, "reason": "auto_call_on_dispatch disabled", "candidateCount": 0, "initiatedCount": 0, "queuedCount": 0, "failedCount": 0, "calls": []}}
-            if req.mode == "NO_REPLY_CALLBACK" and not tenant["auto_call_no_reply"]:
-                return {"skip": {"ok": True, "mode": req.mode, "skipped": True, "reason": "auto_call_no_reply disabled", "candidateCount": 0, "initiatedCount": 0, "queuedCount": 0, "failedCount": 0, "calls": []}}
             if req.mode == "ZERO_ORDER_15D" and not tenant["auto_call_zero_order"]:
                 return {"skip": {"ok": True, "mode": req.mode, "skipped": True, "reason": "auto_call_zero_order disabled", "candidateCount": 0, "initiatedCount": 0, "queuedCount": 0, "failedCount": 0, "calls": []}}
             if req.mode == "PAYMENT_UNPAID" and not tenant["auto_call_on_unpaid"]:
@@ -2303,17 +2304,51 @@ def _db_prepare_and_enqueue_calling_batch(
         candidates: list[dict[str, Any]] = []
 
         if req.mode == "SINGLE_VENDOR":
-            if not req.whatsapp_no:
+            resolved_phone = (req.whatsapp_no or "").strip()
+            resolved_name = req.enterprise_name or ""
+            resolved_state = req.state or ""
+            resolved_city = req.city or ""
+            resolved_group_id = req.group_ids[0] if req.group_ids else None
+            resolved_docs = ""
+            if not resolved_phone and resolved_group_id:
+                g_row = conn.execute(
+                    "SELECT id, enterprise_name, whatsapp_no, state, city, dispatch_nos FROM cb_vendor_groups WHERE tenant_id = %s::uuid AND id = %s::uuid LIMIT 1",
+                    (tenant["id"], resolved_group_id),
+                ).fetchone()
+                if g_row:
+                    resolved_phone = str(g_row.get("whatsapp_no") or "")
+                    resolved_name = resolved_name or str(g_row.get("enterprise_name") or "")
+                    resolved_state = resolved_state or str(g_row.get("state") or "")
+                    resolved_city = resolved_city or str(g_row.get("city") or "")
+                    resolved_docs = str(g_row.get("dispatch_nos") or "")
+            if not resolved_phone and req.rmf_code:
+                r_row = conn.execute(
+                    "SELECT id, enterprise_name, whatsapp_no, state, city, dispatch_nos FROM cb_vendor_groups WHERE tenant_id = %s::uuid AND LOWER(TRIM(rmf_code)) = LOWER(TRIM(%s)) AND COALESCE(NULLIF(TRIM(whatsapp_no), ''), '') <> '' ORDER BY billing_date DESC, created_at DESC LIMIT 1",
+                    (tenant["id"], req.rmf_code),
+                ).fetchone()
+                if not r_row:
+                    r_row = conn.execute(
+                        "SELECT NULL::uuid AS id, enterprise_name, whatsapp_no, state, city, '' AS dispatch_nos FROM cb_franchisee_master WHERE tenant_id = %s::uuid AND LOWER(TRIM(rmf_code)) = LOWER(TRIM(%s)) AND COALESCE(NULLIF(TRIM(whatsapp_no), ''), '') <> '' LIMIT 1",
+                        (tenant["id"], req.rmf_code),
+                    ).fetchone()
+                if r_row:
+                    resolved_phone = str(r_row.get("whatsapp_no") or "")
+                    resolved_group_id = resolved_group_id or (str(r_row["id"]) if r_row.get("id") else None)
+                    resolved_name = resolved_name or str(r_row.get("enterprise_name") or "")
+                    resolved_state = resolved_state or str(r_row.get("state") or "")
+                    resolved_city = resolved_city or str(r_row.get("city") or "")
+                    resolved_docs = str(r_row.get("dispatch_nos") or "")
+            if not resolved_phone:
                 raise HTTPException(status_code=400, detail="whatsapp_no required for SINGLE_VENDOR calling")
             candidates.append(
                 {
-                    "group_id": req.group_ids[0] if req.group_ids else None,
+                    "group_id": resolved_group_id,
                     "rmf_code": req.rmf_code or "",
-                    "enterprise_name": req.enterprise_name or "Vendor",
-                    "whatsapp_no": req.whatsapp_no,
-                    "state": req.state or "",
-                    "city": req.city or "",
-                    "dispatch_nos": "",
+                    "enterprise_name": resolved_name or "Vendor",
+                    "whatsapp_no": resolved_phone,
+                    "state": resolved_state,
+                    "city": resolved_city,
+                    "dispatch_nos": resolved_docs,
                     "trigger_reason": "MANUAL",
                     "call_topic": req.call_topic or "Callback delivery confirmation check-in",
                 }
@@ -2446,82 +2481,92 @@ def _db_prepare_and_enqueue_calling_batch(
                     }
                 )
         else:
-            # NO_REPLY_CALLBACK (honors state-wise escalation_call_days & max_call_retries)
-            rows = conn.execute(
-                """
-                WITH fallback_rule AS (
-                  SELECT escalation_call_days
-                  FROM cb_state_rules
-                  WHERE tenant_id = %s::uuid
-                    AND is_active = TRUE
-                    AND LOWER(TRIM(state_name)) IN ('other', 'other states', 'default', '*')
-                  ORDER BY CASE LOWER(TRIM(state_name)) WHEN 'other' THEN 1 WHEN 'other states' THEN 2 WHEN 'default' THEN 3 ELSE 4 END
-                  LIMIT 1
-                )
-                SELECT g.id AS group_id, g.rmf_code, g.enterprise_name, g.whatsapp_no, g.state, g.city, g.dispatch_nos, g.status
-                FROM cb_vendor_groups g
-                LEFT JOIN cb_franchisee_master fm
-                  ON fm.tenant_id = g.tenant_id AND fm.rmf_code = g.rmf_code
-                LEFT JOIN cb_state_rules sr
-                  ON sr.tenant_id = g.tenant_id
-                  AND sr.is_active = TRUE
-                  AND LOWER(TRIM(sr.state_name)) = LOWER(TRIM(COALESCE(g.state, '')))
-                LEFT JOIN fallback_rule fr ON TRUE
-                WHERE g.tenant_id = %s::uuid
-                  AND COALESCE(fm.voice_opted_out, FALSE) = FALSE
-                  AND g.status IN ('NO_REPLY', 'NO', 'PARTIAL_ISSUE')
-                  AND COALESCE(NULLIF(TRIM(g.whatsapp_no), ''), '') <> ''
-                  AND g.billing_date <= ((NOW() AT TIME ZONE 'Asia/Kolkata')::date - GREATEST(1, COALESCE(sr.escalation_call_days, fr.escalation_call_days, %s::int)))
-                  AND COALESCE(g.escalation_call_status, 'NONE') IN ('NONE', 'NO_ANSWER', 'FAILED')
-                  AND COALESCE(g.escalation_call_retries, 0) <= %s::int
-                  AND (g.escalation_called_at IS NULL OR g.escalation_called_at < NOW() - INTERVAL '4 hours')
-                  AND (%s = 'ALL' OR LOWER(COALESCE(g.state, '')) = LOWER(%s))
-                  AND (COALESCE(ARRAY_LENGTH(%s::text[], 1), 0) = 0 OR LOWER(COALESCE(g.state, '')) = ANY(%s::text[]))
-                ORDER BY g.billing_date ASC, g.created_at ASC
-                LIMIT %s::int
-                """,
-                (
-                    tenant["id"],
-                    tenant["id"],
-                    int(tenant["escalation_call_days"] or 7),
-                    int(tenant["max_call_retries"] if tenant.get("max_call_retries") is not None else 1),
-                    req.state_filter,
-                    req.state_filter,
-                    allowed_states,
-                    allowed_states,
-                    req.limit,
-                ),
-            ).fetchall()
-            for r in rows:
-                candidates.append(
-                    {
-                        **r,
-                        "trigger_reason": "NO_REPLY" if r.get("status") == "NO_REPLY" else r.get("status"),
-                        "call_topic": f"Delivery callback follow-up for {r.get('dispatch_nos') or '-'}",
-                    }
-                )
+            raise HTTPException(status_code=400, detail=f"Unsupported calling mode: {req.mode}")
 
         conn.execute("SELECT pg_advisory_xact_lock(hashtext(%s::text))", (str(tenant["id"]),))
         _db_reap_stale_calls(conn, tenant["id"], stale_minutes=30)
 
+        # Global 6-hour per-phone cooldown for automated batch campaigns so a vendor is never double-called same day
+        is_batch_auto = req.mode in ("DISPATCH_ALERT", "ZERO_ORDER_15D", "PAYMENT_UNPAID") and not req.simulate_outcome
+        seen_batch_phones: set[str] = set()
         inserted_rows: list[dict[str, Any]] = []
         base_ts = int(datetime.now(timezone.utc).timestamp())
         for idx, item in enumerate(candidates):
+            phone_digits = "".join(ch for ch in str(item.get("whatsapp_no") or "") if ch.isdigit())
+            last10 = phone_digits[-10:] if len(phone_digits) >= 10 else phone_digits
+            if is_batch_auto and last10:
+                if last10 in seen_batch_phones:
+                    continue
+                recent_hit = conn.execute(
+                    """
+                    SELECT 1 FROM cb_call_logs
+                    WHERE tenant_id = %s::uuid
+                      AND REGEXP_REPLACE(COALESCE(whatsapp_no, ''), '\\D', '', 'g') LIKE '%%' || %s
+                      AND call_status IN ('QUEUED', 'INITIATED', 'COMPLETED')
+                      AND created_at >= NOW() - INTERVAL '6 hours'
+                    LIMIT 1
+                    """,
+                    (tenant["id"], last10),
+                ).fetchone()
+                if recent_hit:
+                    continue
+                seen_batch_phones.add(last10)
+
             lang_code, lang_label = resolve_voice_language(item.get("state"), rules_map, req.language_code or "en")
             if req.language_code and req.mode == "SINGLE_VENDOR":
                 lang_code, lang_label = resolve_voice_language("", {}, req.language_code)
+
+            hist_parts: list[str] = []
+            if last10:
+                prev_calls = conn.execute(
+                    """
+                    SELECT trigger_reason, COALESCE(call_disposition, call_status) AS outcome, COALESCE(ai_summary, '') AS summary
+                    FROM cb_call_logs
+                    WHERE tenant_id = %s::uuid
+                      AND REGEXP_REPLACE(COALESCE(whatsapp_no, ''), '\\D', '', 'g') LIKE '%%' || %s
+                    ORDER BY created_at DESC
+                    LIMIT 2
+                    """,
+                    (tenant["id"], last10),
+                ).fetchall()
+                for pc in prev_calls:
+                    hist_parts.append(f"PrevCall({pc.get('trigger_reason')}:{pc.get('outcome')}): {str(pc.get('summary') or '')[:90]}")
+                prev_msgs = conn.execute(
+                    """
+                    SELECT direction, COALESCE(message_body, '') AS body
+                    FROM cb_message_logs
+                    WHERE tenant_id = %s::uuid
+                      AND REGEXP_REPLACE(COALESCE(whatsapp_no, ''), '\\D', '', 'g') LIKE '%%' || %s
+                      AND COALESCE(message_body, '') <> ''
+                    ORDER BY created_at DESC
+                    LIMIT 2
+                    """,
+                    (tenant["id"], last10),
+                ).fetchall()
+                for pm in prev_msgs:
+                    hist_parts.append(f"WA({pm.get('direction')}): {str(pm.get('body') or '')[:80]}")
+
+            order_ref = str(item.get("dispatch_nos") or item.get("invoice_no") or "").strip()
+            init_meta = {
+                "initial_context": {
+                    "company_name": str(tenant.get("brand_name") or "Riyansh Ops"),
+                    "order_id": order_ref,
+                    "callback_mode": str(item.get("trigger_reason") or req.mode),
+                    "previous_call_history": " | ".join(hist_parts)[:400],
+                }
+            }
             session_id = f"cb-call-{item.get('rmf_code') or 'vendor'}-{base_ts}-{idx}"
             row = conn.execute(
                 """
                 INSERT INTO cb_call_logs (
                   tenant_id, group_id, payment_invoice_id, rmf_code, enterprise_name, whatsapp_no, state, city,
                   trigger_reason, language_code, language_label, provider, endpoint_mode,
-                  workflow_id, session_id, call_topic, call_status
+                  workflow_id, session_id, call_topic, call_status, raw_payload_json
                 )
                 VALUES (
                   %s::uuid, %s::uuid, %s::uuid, %s, %s, %s, %s, %s,
                   %s, %s, %s, 'DOGRAH', %s,
-                  %s, %s, %s, 'QUEUED'
+                  %s, %s, %s, 'QUEUED', %s::jsonb
                 )
                 RETURNING *
                 """,
@@ -2541,6 +2586,7 @@ def _db_prepare_and_enqueue_calling_batch(
                     int(tenant["dograh_workflow_id"] or 1),
                     session_id,
                     item.get("call_topic") or "",
+                    Jsonb(init_meta),
                 ),
             ).fetchone()
             assert row is not None
@@ -2692,6 +2738,8 @@ def _db_finalize_dispatch_attempt(call_row: dict[str, Any], trig: dict[str, Any]
 
 async def _dispatch_single_claimed_call(tenant: dict[str, Any], call_row: dict[str, Any]) -> dict[str, Any]:
     e164_phone = format_e164_phone(call_row.get("whatsapp_no"))
+    raw_meta = call_row.get("raw_payload_json") if isinstance(call_row.get("raw_payload_json"), dict) else {}
+    ctx_meta = raw_meta.get("initial_context") if isinstance(raw_meta.get("initial_context"), dict) else {}
     trig = await initiate_dograh_call(
         base_url=tenant["dograh_base_url"],
         trigger_uuid=tenant["dograh_trigger_uuid"],
@@ -2703,6 +2751,10 @@ async def _dispatch_single_claimed_call(tenant: dict[str, Any], call_row: dict[s
         call_topic=str(call_row.get("call_topic") or "Dispatch confirmation"),
         language_label=str(call_row.get("language_label") or "English"),
         session_id=str(call_row.get("session_id") or f"cb-call-{call_row['id']}"),
+        company_name=str(ctx_meta.get("company_name") or tenant.get("brand_name") or "Riyansh Ops"),
+        order_id=str(ctx_meta.get("order_id") or ""),
+        callback_mode=str(ctx_meta.get("callback_mode") or call_row.get("trigger_reason") or "MANUAL"),
+        previous_call_history=str(ctx_meta.get("previous_call_history") or ""),
     )
     updated = await asyncio.to_thread(_db_finalize_dispatch_attempt, call_row, trig)
     return {"ok": bool(trig.get("ok")), "callLog": updated}
@@ -3050,18 +3102,30 @@ async def ingest_calling_webhook(req: CallingWebhookRequest) -> dict[str, Any]:
         except Exception:
             pass
 
+    best_disp, merged_ctx = _extract_webhook_call_disposition(
+        call_disposition=req.call_disposition,
+        outcome=req.outcome,
+        call_status=req.call_status,
+        raw_payload=req.raw_payload,
+        gathered_context=req.gathered_context,
+    )
+    merged_raw = dict(req.raw_payload or req.model_dump())
+    if merged_ctx:
+        merged_raw["gathered_context"] = merged_ctx
+    ai_sum = req.ai_summary or str(merged_ctx.get("concern_summary") or merged_ctx.get("summary") or "").strip() or None
+
     completed = await _apply_call_completion(
         tenant_slug=req.tenant_slug,
         call_row=call_row,
         call_status=req.call_status or "COMPLETED",
-        raw_disposition=req.call_disposition or req.outcome,
+        raw_disposition=best_disp,
         recording_url=(req.recording_url or "").strip(),
         transcript_url=(req.transcript_url or "").strip(),
         transcript_text=transcript_txt,
-        ai_summary=req.ai_summary,
+        ai_summary=ai_sum,
         duration_sec=req.duration_sec,
         cost_info=req.cost_info,
-        raw_payload=req.raw_payload or req.model_dump(),
+        raw_payload=merged_raw,
     )
     return {"ok": True, **completed}
 

@@ -108,6 +108,10 @@ async def initiate_dograh_call(
     call_topic: str,
     language_label: str,
     session_id: str,
+    company_name: str = "",
+    order_id: str = "",
+    callback_mode: str = "",
+    previous_call_history: str = "",
     telephony_configuration_id: int | None = None,
     from_phone_number_id: int | None = None,
 ) -> dict[str, Any]:
@@ -134,14 +138,24 @@ async def initiate_dograh_call(
         }
 
     url = build_dograh_trigger_url(base_url, trigger_uuid, workflow_id, mode)
+    initial_ctx: dict[str, Any] = {
+        "customer_name": customer_name,
+        "call_topic": call_topic,
+        "language": language_label,
+        "session_id": session_id,
+    }
+    if company_name:
+        initial_ctx["company_name"] = company_name
+    if order_id:
+        initial_ctx["order_id"] = order_id
+    if callback_mode:
+        initial_ctx["callback_mode"] = callback_mode
+    if previous_call_history:
+        initial_ctx["previous_call_history"] = previous_call_history
+
     payload: dict[str, Any] = {
         "phone_number": e164,
-        "initial_context": {
-            "customer_name": customer_name,
-            "call_topic": call_topic,
-            "language": language_label,
-            "session_id": session_id,
-        },
+        "initial_context": initial_ctx,
     }
     if telephony_configuration_id is not None:
         payload["telephony_configuration_id"] = telephony_configuration_id

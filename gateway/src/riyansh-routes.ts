@@ -1123,6 +1123,7 @@ export async function handleRiyanshRoutes(
               tenant_slug: tenantSlug,
               mode: 'SINGLE_VENDOR',
               rmf_code: rmfCode,
+              ...(cleanPhone ? { whatsapp_no: cleanPhone } : {}),
               call_topic: String(payload.topic || 'Dormant franchisee reactivation & order check-in'),
               limit: 1,
             };
@@ -1137,11 +1138,11 @@ export async function handleRiyanshRoutes(
               limit: 1,
             };
           } else {
-            reqBody = {
-              tenant_slug: tenantSlug,
-              mode: 'NO_REPLY_CALLBACK',
-              limit: 10,
-            };
+            sendJson(res, 400, {
+              ok: false,
+              message: 'कॉल करण्यासाठी वैध मोबाईल नंबर किंवा RMF कोड आवश्यक आहे.',
+            });
+            return true;
           }
           const ce = await callCareEngineJson(config, 'POST', '/api/calling/enqueue', userSession, reqBody, 25000);
           sendJson(res, ce.ok ? 200 : ce.status, {

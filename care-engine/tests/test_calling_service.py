@@ -258,7 +258,68 @@ def test_payment_unpaid_reminder_rendering():
     assert "INV-909" in rem
     assert "14,500.00" in rem
     assert "2026-12-26" in rem
-
     paid_msg = render_payment_paid_message("", inv)
     assert "INV-909" in paid_msg
     assert "14,500.00" in paid_msg
+
+
+def test_webhook_gathered_context_and_rich_initial_context(monkeypatch):
+    from app.utils import extract_webhook_call_disposition
+
+    best_disp, merged = extract_webhook_call_disposition(
+        call_disposition=None,
+        outcome=None,
+        call_status="COMPLETED",
+        raw_payload={"gathered_context": {"call_disposition": "ALREADY_PAID_UTR", "utr_number": "UTR778899"}},
+        gathered_context={"concern_summary": "Paid via NEFT yesterday"},
+    )
+    assert best_disp == "ALREADY_PAID_UTR"
+    assert merged["utr_number"] == "UTR778899"
+    assert merged["concern_summary"] == "Paid via NEFT yesterday"
+
+    captured = []
+
+    class MockResp:
+        status_code = 200
+        is_success = True
+        content = b"{}"
+        text = "{}"
+        def json(self):
+            return {"status": "initiated", "workflow_run_id": 91, "workflow_run_name": "WR-91"}
+
+    class MockClient:
+        def __init__(self, **kwargs):
+            pass
+        async def __aenter__(self):
+            return self
+        async def __aexit__(self, *args):
+            return False
+        async def post(self, url, headers=None, json=None):
+            captured.append(json)
+            return MockResp()
+
+    monkeypatch.setattr(httpx, "AsyncClient", MockClient)
+    res = asyncio.run(
+        initiate_dograh_call(
+            base_url="https://191-215-48-107.sslip.io",
+            trigger_uuid="5660e09b-4f6c-40ce-baf6-8303bda581cd",
+            workflow_id=1,
+            endpoint_mode="test",
+            api_key="dograh_secret_key",
+            phone_number="9730971586",
+            customer_name="Patel Traders",
+            call_topic="Payment reminder",
+            language_label="Hindi",
+            session_id="cb-call-1",
+            company_name="Riyansh Ops",
+            order_id="INV-707",
+            callback_mode="PAYMENT_UNPAID",
+            previous_call_history="WA(INBOUND): Kal bhej dunga",
+        )
+    )
+    assert res["ok"] is True
+    ctx = captured[0]["initial_context"]
+    assert ctx["company_name"] == "Riyansh Ops"
+    assert ctx["order_id"] == "INV-707"
+    assert ctx["callback_mode"] == "PAYMENT_UNPAID"
+    assert "Kal bhej dunga" in ctx["previous_call_history"]

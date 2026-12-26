@@ -269,6 +269,29 @@ def render_payment_paid_message(template_str: str, inv: dict[str, Any]) -> str:
     return msg
 
 
+def extract_webhook_call_disposition(
+    call_disposition: str | None = None,
+    outcome: str | None = None,
+    call_status: str | None = None,
+    raw_payload: dict[str, Any] | None = None,
+    gathered_context: dict[str, Any] | None = None,
+) -> tuple[str | None, dict[str, Any]]:
+    """Merge Dograh gathered_context and pick best disposition across top-level and nested payload."""
+    raw = raw_payload if isinstance(raw_payload, dict) else {}
+    raw_ctx = raw.get("gathered_context") if isinstance(raw.get("gathered_context"), dict) else {}
+    req_ctx = gathered_context if isinstance(gathered_context, dict) else {}
+    merged_ctx: dict[str, Any] = {**raw_ctx, **req_ctx}
+    best_disp = (
+        (call_disposition or "").strip()
+        or (outcome or "").strip()
+        or str(merged_ctx.get("call_disposition") or merged_ctx.get("outcome") or "").strip()
+        or str(raw.get("call_disposition") or raw.get("outcome") or "").strip()
+        or (call_status or "").strip()
+        or None
+    )
+    return best_disp, merged_ctx
+
+
 def render_payment_unpaid_reminder(inv: dict[str, Any], custom_template: str | None = None) -> str:
     """Render polite UNPAID / PTP-due WhatsApp payment reminder before Voice call escalation."""
     pending_val = float(inv.get("balance_due") or inv.get("pending_amount") or inv.get("total_amount") or 0)
@@ -290,3 +313,26 @@ def render_payment_unpaid_reminder(inv: dict[str, Any], custom_template: str | N
     for token, value in replacements.items():
         msg = msg.replace(token, value)
     return msg
+
+
+def extract_webhook_call_disposition(
+    call_disposition: str | None = None,
+    outcome: str | None = None,
+    call_status: str | None = None,
+    raw_payload: dict[str, Any] | None = None,
+    gathered_context: dict[str, Any] | None = None,
+) -> tuple[str | None, dict[str, Any]]:
+    """Merge Dograh gathered_context and pick best disposition across top-level and nested payload."""
+    raw = raw_payload if isinstance(raw_payload, dict) else {}
+    raw_ctx = raw.get("gathered_context") if isinstance(raw.get("gathered_context"), dict) else {}
+    req_ctx = gathered_context if isinstance(gathered_context, dict) else {}
+    merged_ctx: dict[str, Any] = {**raw_ctx, **req_ctx}
+    best_disp = (
+        (call_disposition or "").strip()
+        or (outcome or "").strip()
+        or str(merged_ctx.get("call_disposition") or merged_ctx.get("outcome") or "").strip()
+        or str(raw.get("call_disposition") or raw.get("outcome") or "").strip()
+        or (call_status or "").strip()
+        or None
+    )
+    return best_disp, merged_ctx

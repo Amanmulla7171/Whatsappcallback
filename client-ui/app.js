@@ -1149,7 +1149,6 @@
     setVal('custMaxCallRetries', s.max_call_retries);
     setVal('custZeroOrderDays', s.zero_order_days);
     setChk('custAutoCallDispatch', s.auto_call_on_dispatch);
-    setChk('custAutoCallNoReply', s.auto_call_no_reply);
     if (s.department_contacts_json && typeof s.department_contacts_json === 'object') {
       const dc = s.department_contacts_json;
       setVal('custDeptLogistics', dc.LOGISTICS || '');
@@ -1203,7 +1202,7 @@
       call_end_hour: Number(getVal('custCallEndHour', 19) || 19),
       max_call_retries: Number(getVal('custMaxCallRetries', 1) || 1),
       auto_call_on_dispatch: getChk('custAutoCallDispatch', false),
-      auto_call_no_reply: getChk('custAutoCallNoReply', false),
+      auto_call_no_reply: false,
       ...(document.getElementById('custZeroOrderDays') ? { zero_order_days: Number(getVal('custZeroOrderDays', 15) || 15) } : {}),
       ...(deptContacts ? { department_contacts_json: deptContacts } : {})
     };
@@ -2610,9 +2609,6 @@
       if (cfg.endpointMode && document.getElementById('callDograhModeSelect')) {
         document.getElementById('callDograhModeSelect').value = cfg.endpointMode;
       }
-      if (document.getElementById('callAutoNoReply')) {
-        document.getElementById('callAutoNoReply').checked = Boolean(cfg.autoCallNoReply);
-      }
       if (document.getElementById('callAutoZeroOrder')) {
         document.getElementById('callAutoZeroOrder').checked = Boolean(cfg.autoCallZeroOrder);
       }
@@ -2802,7 +2798,6 @@
     const baseUrl = document.getElementById('callDograhWebhookUrl')?.value.trim();
     const triggerUuid = document.getElementById('callDograhTriggerUuid')?.value.trim();
     const endpointMode = document.getElementById('callDograhModeSelect')?.value || 'test';
-    const autoCallNoReply = document.getElementById('callAutoNoReply')?.checked || false;
     const autoCallZeroOrder = document.getElementById('callAutoZeroOrder')?.checked || false;
     try {
       const res = await fetch(`${state.config.gatewayUrl}/api/system/calling/config`, {
@@ -2814,7 +2809,7 @@
           dograh_base_url: baseUrl || undefined,
           dograh_trigger_uuid: triggerUuid || undefined,
           dograh_endpoint_mode: endpointMode,
-          auto_call_no_reply: autoCallNoReply,
+          auto_call_no_reply: false,
           auto_call_zero_order: autoCallZeroOrder
         })
       });
@@ -2902,10 +2897,6 @@
   document.getElementById('callPlayPreviewBtn')?.addEventListener('click', () => {
     const summaryText = document.getElementById('callSummaryBox')?.textContent || 'Dograh voice agent ready.';
     showToast(`Summary: ${summaryText.slice(0, 110)}`, 'info');
-  });
-
-  document.getElementById('callRunQueueBtn')?.addEventListener('click', async () => {
-    await enqueueCallingBatch({ mode: 'NO_REPLY_CALLBACK', limit: 20 });
   });
 
   document.getElementById('callRunDispatchBatchBtn')?.addEventListener('click', async () => {

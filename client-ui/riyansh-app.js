@@ -1054,7 +1054,7 @@
       '<div class="kv-row"><span>भाषा</span><strong>' + esc(r.languageCode || 'mr') + '</strong></div>' +
       '<div class="kv-row"><span>पहिला Follow-up</span><strong>' + esc(r.firstDays ?? 3) + ' दिवस</strong></div>' +
       '<div class="kv-row"><span>दुसरा Follow-up</span><strong>' + esc(r.secondDays ?? 5) + ' दिवस</strong></div>' +
-      '<div class="kv-row"><span>AI Call Escalation</span><strong>' + esc(r.escalationCallDays ?? 7) + ' दिवस</strong></div>' +
+      '<div class="kv-row"><span>No-Reply Mark</span><strong>' + esc(r.escalationCallDays ?? 7) + ' दिवस</strong></div>' +
       '<div class="kv-row"><span>दिवस प्रकार</span><strong>' + (r.dayType === 'working' ? 'Working Days' : 'Calendar Days') + '</strong></div>' +
       '<div class="kv-row"><span>WhatsApp वेळ</span><strong>' + esc(r.waStart ?? 9) + ':00 – ' + esc(r.waEnd ?? 20) + ':00</strong></div>' +
       '<div class="kv-row"><span>Calling वेळ</span><strong>' + esc(r.callStart ?? 10) + ':00 – ' + esc(r.callEnd ?? 19) + ':00</strong></div>';
@@ -1562,6 +1562,61 @@
 
     $('sampleBtn').addEventListener('click', function () {
       toast('कॉलम: RMF, Enterprise Name, WhatsApp No, State, City, Billing Date, Invoice No, Product, Qty, Amount, Dispatch Doc');
+    });
+
+    $('aiWebrtcTestBtn').addEventListener('click', function () {
+      var savedUrl = '';
+      try { savedUrl = localStorage.getItem('cb_dograh_widget_script') || ''; } catch (e) {}
+      openModal('Dograh Browser Voice Test ($0 Telephony)',
+        '<p class="card-note" style="margin-top:0">Dograh UI मध्ये <code class="mono">Settings → Add to Website → Voice → Allowed Domains</code> वर सध्याचा डोमेन जोडून embed <code class="mono">&lt;script src="..."&gt;</code> URL येथे पेस्ट करा.</p>' +
+        '<div class="form-grid" style="margin-top:10px">' +
+          '<div class="field field-full"><label for="dwScriptUrl">Dograh Widget Script URL</label><input type="url" id="dwScriptUrl" value="' + esc(savedUrl) + '" placeholder="https://191-215-48-107.sslip.io/widget/...js"></div>' +
+          '<div class="field"><label for="dwMode">Scenario Mode</label><select id="dwMode"><option value="DISPATCH_ALERT">DISPATCH_ALERT (Day 0)</option><option value="PAYMENT_UNPAID">PAYMENT_UNPAID</option><option value="ZERO_ORDER_15D">ZERO_ORDER_15D</option><option value="MANUAL">MANUAL</option></select></div>' +
+          '<div class="field"><label for="dwLang">Language</label><select id="dwLang"><option value="Marathi">Marathi</option><option value="Hindi">Hindi</option><option value="Gujarati">Gujarati</option><option value="English">English</option></select></div>' +
+          '<div class="field"><label for="dwCust">Customer Name</label><input type="text" id="dwCust" value="Sai Traders"></div>' +
+          '<div class="field"><label for="dwOrder">Order / Invoice Ref</label><input type="text" id="dwOrder" value="INV-2026-101"></div>' +
+          '<div class="field field-full"><label for="dwTopic">Call Topic</label><input type="text" id="dwTopic" value="Delivery & payment follow-up test"></div>' +
+        '</div>' +
+        '<div style="display:flex;gap:10px;margin-top:14px;flex-wrap:wrap">' +
+          '<button class="btn btn-primary" type="button" id="dwLaunchBtn">Load Widget &amp; Set Context</button>' +
+        '</div>' +
+        '<div class="codeblock" id="dwStatus" style="margin-top:12px">तयार. URL देऊन Load बटण दाबा.</div>');
+      var mBody = $('ryModalBody');
+      function mEl(sel) { return mBody ? mBody.querySelector('#' + sel) : null; }
+      mEl('dwLaunchBtn').onclick = function () {
+        var u = (mEl('dwScriptUrl').value || '').trim();
+        var ctx = {
+          company_name: ($('brandTitle') && $('brandTitle').textContent) || 'Riyansh Ops',
+          callback_mode: mEl('dwMode').value || 'MANUAL',
+          language: mEl('dwLang').value || 'Marathi',
+          customer_name: (mEl('dwCust').value || '').trim() || 'Sai Traders',
+          order_id: (mEl('dwOrder').value || '').trim() || 'INV-2026-101',
+          call_topic: (mEl('dwTopic').value || '').trim() || 'Test call'
+        };
+        if (u) {
+          try { localStorage.setItem('cb_dograh_widget_script', u); } catch (e) {}
+          var s = document.createElement('script');
+          s.src = u;
+          s.async = true;
+          s.onload = function () {
+            if (window.DograhWidget && typeof window.DograhWidget.setContext === 'function') {
+              window.DograhWidget.setContext(ctx);
+              mEl('dwStatus').textContent = 'Dograh Widget loaded! Context injected:\n' + JSON.stringify(ctx, null, 2);
+            } else {
+              mEl('dwStatus').textContent = 'Script loaded, waiting for window.DograhWidget... Context:\n' + JSON.stringify(ctx, null, 2);
+            }
+          };
+          s.onerror = function () {
+            mEl('dwStatus').textContent = 'Widget script load failed. Check Allowed Domains & URL in Dograh.';
+          };
+          document.body.appendChild(s);
+        } else if (window.DograhWidget && typeof window.DograhWidget.setContext === 'function') {
+          window.DograhWidget.setContext(ctx);
+          mEl('dwStatus').textContent = 'Context updated on active DograhWidget:\n' + JSON.stringify(ctx, null, 2);
+        } else {
+          mEl('dwStatus').textContent = 'कृपया Dograh मधून Widget Script URL भरा.';
+        }
+      };
     });
 
     $('botAskBtn').addEventListener('click', async function () {

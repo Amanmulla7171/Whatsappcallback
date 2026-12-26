@@ -594,13 +594,7 @@
                   <option value="en">English (en) &mdash; Dograh Agent Rohan</option>
                 </select>
               </div>
-              <div style="display:flex;align-items:center;padding-top:16px;">
-                <label class="checkbox-row" style="margin:0;">
-                  <input id="callAutoNoReply" type="checkbox" />
-                  <span>Auto-call Day+5 No Reply</span>
-                </label>
-              </div>
-              <div style="display:flex;align-items:center;gap:10px;padding-top:16px;justify-content:space-between;">
+              <div style="display:flex;align-items:center;gap:10px;padding-top:16px;justify-content:space-between;grid-column:span 2;">
                 <label class="checkbox-row" style="margin:0;">
                   <input id="callAutoZeroOrder" type="checkbox" />
                   <span>Auto-call 15d Zero-Orders</span>
@@ -662,7 +656,6 @@
                 <div class="actions-row">
                   <button id="callRefreshBtn" class="btn btn-ghost btn-sm" type="button">Refresh</button>
                   <button id="callRunDispatchBatchBtn" class="btn btn-primary btn-sm" type="button">Call Day-0 Dispatch</button>
-                  <button id="callRunQueueBtn" class="btn btn-green btn-sm" type="button">Call No-Reply Batch</button>
                   <button id="callRunZeroOrderBtn" class="btn btn-primary btn-sm" type="button">Call Zero-Order
                     Batch</button>
                 </div>
@@ -1347,7 +1340,7 @@
                   <input id="custDay5Days" type="number" min="1" max="90" value="5" />
                 </div>
                 <div>
-                  <label for="custEscCallDays">Escalation Call (Day 7/9)</label>
+                  <label for="custEscCallDays">No-Reply Mark (Days)</label>
                   <input id="custEscCallDays" type="number" min="1" max="120" value="7" />
                 </div>
                 <div>
@@ -1372,10 +1365,6 @@
                 <label class="checkbox-row">
                   <input id="custAutoCallDispatch" type="checkbox" />
                   <span>Auto-Call on Excel Upload (Day 0)</span>
-                </label>
-                <label class="checkbox-row">
-                  <input id="custAutoCallNoReply" type="checkbox" />
-                  <span>Auto-Call No-Reply Escalations</span>
                 </label>
               </div>
 
